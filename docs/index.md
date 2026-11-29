@@ -1,6 +1,6 @@
 # Folio
 
-_An open-source product by [KindTech](https://github.com/KindTechUK)._
+_An open-source product by [Kindtech](https://github.com/KindTechUK)._
 
 **Private, fully-local transcription and human review for sensitive recordings.** A
 desktop app that turns audio into a timestamped, editable transcript (optionally

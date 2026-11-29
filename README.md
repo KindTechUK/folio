@@ -25,7 +25,7 @@ says what to do.
 
 ## About
 
-_An open-source product by [KindTech](https://github.com/KindTechUK)._
+_An open-source product by [Kindtech](https://github.com/KindTechUK)._
 
 **Private, fully-local transcription and human review for organisations that
 handle sensitive recordings.** Audio and transcripts are processed entirely on
