@@ -11,6 +11,8 @@ Grab the installer for your OS from the
 | Windows x64 | `Folio_<version>_x64-setup.exe` (NSIS) |
 | Linux x64 | `Folio_<version>_amd64.AppImage` or `Folio_<version>_amd64.deb` |
 
+There is no build for Intel Macs yet.
+
 ### First-launch notes (unsigned builds)
 
 The releases are currently **not code-signed/notarized**, so the OS will warn on first
