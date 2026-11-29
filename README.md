@@ -4,10 +4,6 @@ A transcription app that runs entirely on your own computer: an interview or a m
 
 [Docs](https://kindtechuk.github.io/folio/) · [Questions and ideas](https://github.com/KindTechUK/uk-open-data/discussions) · [Contribute](CONTRIBUTING.md)
 
-[Billy: Discussions is off on every Kindtech repo today. Turn it on in uk-open-data before this merges, or this link leads nowhere.]
-
-[Billy: add one screenshot here: the review editor on an invented recording, with a caption that says it is invented.]
-
 ## Try it
 
 1. Download the installer for your computer from the
