@@ -1,5 +1,30 @@
 # Folio
 
+A transcription app that runs entirely on your own computer: an interview or a meeting becomes text, and the recording never leaves your machine.
+
+[Docs](https://kindtechuk.github.io/folio/) · [Questions and ideas](https://github.com/KindTechUK/uk-open-data/discussions) · [Contribute](CONTRIBUTING.md)
+
+[Billy: Discussions is off on every Kindtech repo today. Turn it on in uk-open-data before this merges, or this link leads nowhere.]
+
+[Billy: add one screenshot here: the review editor on an invented recording, with a caption that says it is invented.]
+
+## Try it
+
+1. Download the installer for your computer from the
+   [latest release](https://github.com/KindTechUK/folio/releases/latest):
+   macOS on Apple Silicon (`.dmg`), Windows (`-setup.exe`) or Linux
+   (`.AppImage` or `.deb`).
+2. From the same release, download the Parakeet model pack
+   (`asr-parakeet-tdt-0.6b-v2.zip`, about 480 MB) and unzip it.
+3. Open Folio, go to **Models**, and import the unzipped folder.
+4. Open an audio file and transcribe it.
+
+The installers are not signed yet, so your computer warns you the first time
+you open Folio. The [install guide](https://kindtechuk.github.io/folio/install/)
+says what to do.
+
+## About
+
 _An open-source product by [KindTech](https://github.com/KindTechUK)._
 
 **Private, fully-local transcription and human review for organisations that
