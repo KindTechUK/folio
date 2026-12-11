@@ -143,8 +143,9 @@ export function useImportQueue(onTranscribed: (saved: boolean) => void) {
       void run();
     },
     stopAfterCurrent: () => setStop(true),
+    // A stop asked for while running still holds: the retried recording then
+    // waits with the rest, for "Transcribe the rest".
     retry(path: string) {
-      setStop(false);
       patch(path, { status: "waiting", error: undefined });
       void run();
     },

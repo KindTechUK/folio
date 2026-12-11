@@ -625,6 +625,28 @@ describe("Importing several recordings", () => {
     expect(savedAudioPaths()).toEqual([CHOSEN[0]]);
     expect(transcribedPaths()).toEqual([CHOSEN[0]]);
   });
+
+  it("still stops after the current recording when a failed one is tried again", async () => {
+    const finish: (() => void)[] = [];
+    let calls = 0;
+    transcribe = () => {
+      calls += 1;
+      if (calls === 1) return Promise.reject("the file stops partway through.");
+      return new Promise((resolve) =>
+        finish.push(() => resolve({ transcript, speakersLabelled: false, note: null })),
+      );
+    };
+    await chooseThreeAndTranscribe();
+    await waitFor(() => expect(finish).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop after this one" }));
+    const rows = screen.getAllByTestId("queue-row");
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "Try again" }));
+    await act(async () => finish[0]!());
+
+    await waitFor(() => expect(within(rows[2]!).getByText("Not started")).toBeInTheDocument());
+    expect(transcribedPaths()).toEqual([CHOSEN[0], CHOSEN[1]]);
+  });
 });
 
 describe("speaker count", () => {
