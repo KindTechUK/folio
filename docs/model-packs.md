@@ -91,8 +91,9 @@ The full installers include `asr-parakeet-tdt-0.6b-v2` and `diarization-pyannote
 unzipped, in the app's resources (`included-models/`). On first launch the app copies each
 one into its packs folder through a hidden staging folder, verifies the copy and only then
 moves it into place, so the packs survive an update with the app-only installer. It skips a
-pack whose folder already holds a verified copy of the same or a newer version, so a pack you
-imported from a newer release stays, and a damaged one is replaced. A copy that doesn't verify is deleted, as an import is. Models &
+pack whose folder already holds the copy it came with, or a verified pack of the same or a newer
+version, so a pack you imported from a newer release stays, and one that's lost its weights is
+replaced. A copy that doesn't verify is deleted, as an import is. Models &
 settings marks the packs it copied as **Came with Folio**. For a dev build, set
 `KINDTECH_INCLUDED_PACKS_DIR` to a folder of unzipped packs to do the same.
 

@@ -83,21 +83,26 @@ function cardFor(pack: PackStatus): Card {
   return pack.task === "diarization" ? "speakers" : "speech";
 }
 
-export function selectAsrModel(packs: PackStatus[]): string | null {
-  const ids = packs
-    .filter((pack) => pack.verified && pack.task === "asr")
-    .map((pack) => pack.id.toLocaleLowerCase());
-  if (ids.some((id) => id.includes("parakeet"))) return "parakeet";
-  if (ids.some((id) => id.includes("small"))) return "small.en";
-  if (ids.some((id) => id.includes("medium"))) return "medium.en";
-  return null;
+/** The speech models Folio can use, best first: the part of a pack's id that
+ *  names it, and the model to ask the engine for. */
+const ASR_MODELS = [
+  { idPart: "parakeet", model: "parakeet" },
+  { idPart: "small", model: "small.en" },
+  { idPart: "medium", model: "medium.en" },
+];
+
+/** The verified speech pack Folio uses, and its model. */
+function speechPack(packs: PackStatus[]): { pack: PackStatus; model: string } | undefined {
+  const asr = packs.filter((pack) => pack.verified && pack.task === "asr");
+  for (const { idPart, model } of ASR_MODELS) {
+    const pack = asr.find((p) => p.id.toLocaleLowerCase().includes(idPart));
+    if (pack) return { pack, model };
+  }
+  return undefined;
 }
 
-/** The verified speech pack Folio uses: the one `selectAsrModel` picks. */
-function speechPack(packs: PackStatus[]): PackStatus | undefined {
-  const part = selectAsrModel(packs)?.replace(".en", "");
-  if (!part) return undefined;
-  return packs.find((pack) => pack.verified && pack.task === "asr" && pack.id.toLocaleLowerCase().includes(part));
+export function selectAsrModel(packs: PackStatus[]): string | null {
+  return speechPack(packs)?.model ?? null;
 }
 
 function speechModelName(packs: PackStatus[]): string | null {
@@ -232,7 +237,7 @@ export default function Models({
   }
 
   const speechModel = speechModelName(packs);
-  const speechIncluded = speechPack(packs)?.included === true;
+  const speechIncluded = speechPack(packs)?.pack.included === true;
   const speakersInstalled = packs.some((p) => p.verified && p.task === "diarization");
   const speakersIncluded = packs.some((p) => p.verified && p.task === "diarization" && p.included);
   const speechJob = job?.card === "speech" ? job : null;

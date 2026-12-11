@@ -220,15 +220,15 @@ fn included_packs_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 /// Copy each pack in `included` (the packs Folio came with) into `packs_dir`,
-/// unless `packs_dir` already holds that pack, verified, at the same or a
-/// newer version. Folio then has its own copy, which an app-only update (one
-/// that replaces the app's folder, and `included` with it) keeps. Each pack is
-/// copied into a hidden staging folder and verified there; only a verified
-/// copy is moved into place, and one that isn't verified is deleted (fail
-/// closed). Does nothing when `included` doesn't exist. Returns false when a
-/// pack couldn't be copied or moved into place (a full disk, say), so a later
-/// call should try again; a pack that isn't verified won't be on a second
-/// try, so it doesn't count.
+/// unless `packs_dir` already holds that pack at the same or a newer version:
+/// the very copy Folio came with (see [`same_copy`]), or another that's
+/// verified. Folio then has its own copy, which an app-only update (one that
+/// replaces the app's folder, and `included` with it) keeps. Each pack is
+/// imported as a pack folder is (see [`import_pack_folder_in`]): only a
+/// verified copy is moved into place (fail closed). Does nothing when
+/// `included` doesn't exist. Returns false when a pack couldn't be copied or
+/// moved into place (a full disk, say), so a later call should try again; a
+/// pack that isn't verified won't be on a second try, so it doesn't count.
 pub fn install_included_packs_in(
     included: &Path,
     packs_dir: &Path,
@@ -242,19 +242,20 @@ pub fn install_included_packs_in(
         };
         let dest = packs_dir.join(&name);
         if let (Some(have), Some(came)) = (declared(&dest, "version"), declared(&src, "version")) {
-            // A damaged pack (an import that stopped half way, say) is replaced.
-            if compare_semver(&have, &came) != std::cmp::Ordering::Less
-                && verify_pack_dir(&dest, pubkey, engine_versions).verified
+            // A damaged pack (one missing its weights, say) is replaced.
+            if compare_semver(&have, &came).is_ge()
+                && (same_copy(&dest, &src) || verify_pack_dir(&dest, pubkey, engine_versions).verified)
             {
                 continue;
             }
         }
-        match install_included_pack(&src, packs_dir, &name, pubkey, engine_versions) {
-            Ok(()) => {}
-            Err(NotInstalled::Refused(reason)) => {
+        match import_pack_folder_in(&src, packs_dir, pubkey, engine_versions) {
+            Ok(status) if !status.verified => {
+                let reason = status.reason.unwrap_or_default();
                 eprintln!("folio: the {name} pack Folio came with isn't genuine: {reason}");
             }
-            Err(NotInstalled::Failed(e)) => {
+            Ok(_) => {}
+            Err(e) => {
                 eprintln!("folio: the {name} pack Folio came with wasn't installed: {e}");
                 done = false;
             }
@@ -263,42 +264,15 @@ pub fn install_included_packs_in(
     done
 }
 
-/// Why a pack Folio came with wasn't installed.
-enum NotInstalled {
-    /// It isn't verified, and trying again won't change that.
-    Refused(String),
-    /// It couldn't be copied or moved into place.
-    Failed(String),
-}
-
-/// Copy the pack `src` into `packs_dir/.installing-<name>`, verify the copy
-/// and, if it's verified, install it as `packs_dir/<name>` the way an import
-/// does (see [`install`]). The staging folder is deleted either way.
-fn install_included_pack(
-    src: &Path,
-    packs_dir: &Path,
-    name: &str,
-    pubkey: &PublicKey<'_>,
-    engine_versions: &BTreeMap<String, String>,
-) -> Result<(), NotInstalled> {
-    let staging = packs_dir.join(format!(".installing-{name}"));
-    let Some(_claim) = StagingClaim::take(&staging) else {
-        return Err(NotInstalled::Failed("it's already being installed".to_string()));
-    };
-    let _ = std::fs::remove_dir_all(&staging); // left by a run that stopped
-    std::fs::create_dir_all(&staging)
-        .map_err(|e| NotInstalled::Failed(format!("cannot create {}: {e}", staging.display())))?;
-    ["manifest.json", "weights.bin"]
-        .iter()
-        .try_for_each(|file| std::fs::copy(src.join(file), staging.join(file)).map(drop))
-        .map_err(|e| NotInstalled::Failed(format!("cannot copy it: {e}")))?;
-    let status = verify_pack_dir(&staging, pubkey, engine_versions);
-    if !status.verified {
-        return Err(NotInstalled::Refused(status.reason.unwrap_or_default()));
-    }
-    let dest = packs_dir.join(name);
-    install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
-        .map_err(|e| NotInstalled::Failed(format!("cannot install it into {}: {e}", dest.display())))
+/// Whether the pack folder `dest` looks like a copy of the pack folder `src`:
+/// its manifest declares the same weights hash, and its weights are the same
+/// size. Reads no weights, so a launch doesn't hash the packs it installed
+/// once to check them and again to list them; a copy that only looks right is
+/// still refused wherever it's used.
+fn same_copy(dest: &Path, src: &Path) -> bool {
+    let size = |dir: &Path| std::fs::metadata(dir.join("weights.bin")).map(|m| m.len()).ok();
+    let sha = declared(dest, "sha256");
+    sha.is_some() && sha == declared(src, "sha256") && size(dest).is_some() && size(dest) == size(src)
 }
 
 /// The pack folders in `packs_dir`: every folder but hidden ones, such as the
@@ -399,8 +373,8 @@ const CHECK_END: f64 = 0.95;
 #[tauri::command]
 pub async fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result<PackStatus, String> {
     use tauri::Emitter;
-    let packs = packs_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let packs = packs_dir(&app)?;
         let src = Path::new(&src_dir);
         let pubkey = PublicKey::SpkiPem(vendor_pubkey_pem());
         let versions = engine_versions();
@@ -421,33 +395,45 @@ pub async fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result
     .map_err(|e| format!("the import stopped: {e}"))?
 }
 
-/// Verify the pack folder `src`; if verified, copy it into `packs_dir` under
-/// its own name, replacing that pack's files if it's already there.
+/// Import the pack folder `src` as a zip is imported (see
+/// [`import_pack_zip_in`]): its two files are copied into the staging folder
+/// `packs_dir/.importing-<name>` and verified there. Verified: the staging
+/// folder is renamed to `packs_dir/<name>`, replacing that pack whole when
+/// it's already installed (see [`install`]), and the verified status is
+/// returned. Rejected: the staging folder is deleted and the rejected status
+/// returned (fail closed). `Err` when it couldn't be copied or moved into
+/// place. `<name>` is `src`'s folder name.
 fn import_pack_folder_in(
     src: &Path,
     packs_dir: &Path,
     pubkey: &PublicKey<'_>,
     engine_versions: &BTreeMap<String, String>,
 ) -> Result<PackStatus, String> {
-    let status = verify_pack_dir(src, pubkey, engine_versions);
-    if !status.verified {
-        return Ok(status); // rejected → surface reason, install nothing.
-    }
-
     let name = src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| "source directory has no name".to_string())?;
-    let dest = packs_dir.join(&name);
-    std::fs::create_dir_all(&dest)
-        .map_err(|e| format!("cannot create packs dir {}: {e}", dest.display()))?;
+    let staging = packs_dir.join(format!(".importing-{name}"));
+    let Some(_claim) = StagingClaim::take(&staging) else {
+        return Err(format!("Folio is already adding {name}. Wait for it to finish, then try again."));
+    };
+    let _ = std::fs::remove_dir_all(&staging); // left by an import that stopped
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
     for file in ["manifest.json", "weights.bin"] {
         let from = src.join(file);
         if from.exists() {
-            std::fs::copy(&from, dest.join(file))
+            std::fs::copy(&from, staging.join(file))
                 .map_err(|e| format!("cannot copy {file}: {e}"))?;
         }
     }
+    let status = PackStatus { dir: name.clone(), ..verify_pack_dir(&staging, pubkey, engine_versions) };
+    if !status.verified {
+        return Ok(status);
+    }
+    let dest = packs_dir.join(&name);
+    install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
+        .map_err(|e| format!("cannot install the pack into {}: {e}", dest.display()))?;
     Ok(status)
 }
 
@@ -746,9 +732,10 @@ fn manifest_sha256(dir: &Path) -> Result<String, String> {
 /// The string `field` of a pack's manifest, read WITHOUT verifying it. Used
 /// only to skip work before hashing the weights (a multi-GB LLM pack takes
 /// seconds): a resolver skips packs whose `task` it can't use, and installing
-/// the included packs replaces an older `version` without verifying it. Every
-/// pack that's used is still fully verified, so a forged field can only make
-/// a pack be skipped or replaced.
+/// the included packs replaces an older `version` without verifying it and
+/// keeps a [`same_copy`] of one. Every pack that's used is still fully
+/// verified, so a forged field can only make a pack be skipped, replaced or
+/// kept and then refused.
 fn declared(dir: &Path, field: &str) -> Option<String> {
     let bytes = std::fs::read(dir.join("manifest.json")).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;

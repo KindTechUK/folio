@@ -72,6 +72,8 @@ jobs:
             dist-packs/diarization-pyannote-campplus/
           retention-days: 1
           if-no-files-found: error
+          # weights.bin is a zip already.
+          compression-level: 0
       - name: Upload packs to release
         uses: softprops/action-gh-release@28ab305d0ffa26d60ec4bd614126329e26c7a0ec # v3.0.4
         with:
