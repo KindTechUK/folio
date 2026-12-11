@@ -16,17 +16,37 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::Manager;
 
-/// Resolve the library directory: `KINDTECH_LIBRARY_DIR` env (dev/test) else the
-/// per-user app-data `library/` dir. Created on demand by `save_session_in`.
+/// Folio's per-user data folder: model packs, the library, the vocabulary.
+///
+/// On Windows this is `AppData\Local`, which roaming profiles don't copy to a
+/// server. Earlier versions used `AppData\Roaming`; see
+/// [`move_data_from_roaming`]. On macOS and Linux the two are the same folder.
+pub(crate) fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))
+}
+
+/// Resolve the library directory: `KINDTECH_LIBRARY_DIR` env (dev/test) else
+/// `library/` in [`data_dir`]. Created on demand by `save_session_in`.
 pub(crate) fn library_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(dir) = std::env::var("KINDTECH_LIBRARY_DIR") {
         return Ok(PathBuf::from(dir));
     }
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
-    Ok(base.join("library"))
+    Ok(data_dir(app)?.join("library"))
+}
+
+/// Move data that earlier versions of Folio left in `AppData\Roaming` into
+/// [`data_dir`]. Runs at start-up, before anything reads the data. Problems
+/// are logged and the move is tried again at the next launch; it never stops
+/// the app.
+pub(crate) fn move_data_from_roaming(app: &tauri::AppHandle) {
+    let (Ok(old), Ok(new)) = (app.path().app_data_dir(), data_dir(app)) else {
+        return;
+    };
+    for problem in move_data_in(&old, &new) {
+        eprintln!("moving Folio's data to {}: {problem}", new.display());
+    }
 }
 
 /// True iff `id` is a safe single filename component: non-empty and free of
@@ -203,11 +223,259 @@ pub fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     delete_session_in(&dir, &id)
 }
 
+/// Move everything in `old` into `new`, one item at a time, then point saved
+/// recording paths at the new library. `new` may already hold other things
+/// (WebView2 keeps its data there on Windows); an item already in `new` is
+/// never overwritten. Returns what couldn't be done; whatever didn't move stays
+/// in `old`, and a second call finishes the job. Once `old` is gone there is
+/// nothing to do, so later launches cost nothing.
+pub(crate) fn move_data_in(old: &Path, new: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    if old == new {
+        return problems;
+    }
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return problems;
+    };
+    if let Err(e) = std::fs::create_dir_all(new) {
+        problems.push(format!("cannot create {}: {e}", new.display()));
+        return problems;
+    }
+    for entry in entries.filter_map(Result::ok) {
+        let (from, to) = (entry.path(), new.join(entry.file_name()));
+        if std::fs::symlink_metadata(&to).is_ok() {
+            problems.push(format!("{} is in both folders; kept both", to.display()));
+        } else if let Err(e) = move_item(&from, &to) {
+            problems.push(e);
+        }
+    }
+    problems.extend(repoint_recordings_in(&old.join("library"), &new.join("library")));
+    // Last, so a move interrupted before the paths were repointed leaves `old`
+    // behind and the next launch repoints them. Only succeeds once it's empty.
+    let _ = std::fs::remove_dir(old);
+    problems
+}
+
+/// Rename `from` to `to`; across drives (redirected AppData), copy and then
+/// remove the original. A failed copy is removed again, leaving `from` as it was.
+fn move_item(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(e) = copy_all(from, to) {
+        let _ = remove_all(to);
+        return Err(format!("cannot move {}: {e}", from.display()));
+    }
+    remove_all(from).map_err(|e| format!("copied {} but cannot remove it: {e}", from.display()))
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if kind.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if kind.is_file() {
+        std::fs::copy(from, to).map(|_| ())
+    } else {
+        Err(std::io::Error::other("not a file or folder"))
+    }
+}
+
+fn remove_all(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+/// Point paths that lead into `old_library` at `new_library`: each saved
+/// transcript's `audioPath`, and the approved-recordings registry (which holds
+/// canonical paths, `\\?\C:\...` on Windows). Other paths are left alone.
+fn repoint_recordings_in(old_library: &Path, new_library: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let (old_prefix, new_prefix) = (old_library.to_string_lossy(), new_library.to_string_lossy());
+    let repoint = |path: &str| -> Option<String> {
+        let (verbatim, rest) = match path.strip_prefix(r"\\?\") {
+            Some(rest) => (r"\\?\", rest),
+            None => ("", path),
+        };
+        let tail = rest.strip_prefix(&*old_prefix)?;
+        (tail.is_empty() || tail.starts_with(['\\', '/'])).then(|| format!("{verbatim}{new_prefix}{tail}"))
+    };
+
+    let Ok(entries) = std::fs::read_dir(new_library) else {
+        return problems;
+    };
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(mut session) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            continue;
+        };
+        let Some(moved) = repoint(&str_field(&session, "audioPath")) else {
+            continue;
+        };
+        session["audioPath"] = Value::String(moved);
+        let tmp = path.with_extension("json.tmp");
+        let written = serde_json::to_vec_pretty(&session)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| std::fs::write(&tmp, bytes).map_err(|e| e.to_string()))
+            .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            problems.push(format!("cannot update {}: {e}", path.display()));
+        }
+    }
+
+    match crate::system::approved_recordings_in(new_library) {
+        Ok(approved) => {
+            let mut changed = false;
+            let repointed: std::collections::BTreeSet<PathBuf> = approved
+                .into_iter()
+                .map(|p| match repoint(&p.to_string_lossy()) {
+                    Some(moved) => {
+                        changed = true;
+                        PathBuf::from(moved)
+                    }
+                    None => p,
+                })
+                .collect();
+            if changed {
+                if let Err(e) = crate::system::write_approved_recordings_in(new_library, &repointed) {
+                    problems.push(e);
+                }
+            }
+        }
+        Err(e) => problems.push(e),
+    }
+    problems
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    /// Folio's data as earlier versions left it in AppData\Roaming: a library holding a
+    /// recording, its transcript and its deletion approval, a transcript of an
+    /// imported file elsewhere, a model pack and a vocabulary.
+    fn data_left_in_roaming(old: &Path, imported: &Path) {
+        let library = old.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        fs::create_dir_all(recording.parent().unwrap()).unwrap();
+        fs::write(&recording, b"RIFF").unwrap();
+        fs::write(imported, b"ID3").unwrap();
+        let session = |id: &str, audio: &Path| {
+            json!({ "id": id, "updatedAt": "2026-11-20T10:00:00Z", "audioPath": audio.to_string_lossy() })
+        };
+        save_session_in(&library, &session("recorded", &recording)).unwrap();
+        save_session_in(&library, &session("imported", imported)).unwrap();
+        fs::write(
+            library.join(".approved-recordings"),
+            serde_json::to_vec(&[&recording, imported]).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(old.join("packs").join("asr-parakeet-tdt-0.6b-v2")).unwrap();
+        fs::write(old.join("packs").join("asr-parakeet-tdt-0.6b-v2").join("manifest.json"), "{}").unwrap();
+        fs::write(old.join("vocabulary.txt"), "Kindtech\n").unwrap();
+    }
+
+    fn audio_path(library: &Path, id: &str) -> String {
+        str_field(&load_session_in(library, id).unwrap().session, "audioPath")
+    }
+
+    /// The bug: Folio kept everything in AppData\Roaming, which roaming
+    /// profiles copy to a server. Moving it must keep every recording findable
+    /// and deletable, and leave WebView2's own folder alone.
+    #[test]
+    fn moves_data_out_of_roaming_and_repoints_recordings() {
+        let root = unique_tmp("move");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&old, &imported);
+        fs::create_dir_all(new.join("EBWebView")).unwrap();
+        fs::write(new.join("EBWebView").join("Local State"), "webview").unwrap();
+
+        let problems = move_data_in(&old, &new);
+
+        assert!(problems.is_empty(), "{problems:?}");
+        let library = new.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        assert!(recording.is_file());
+        assert!(new.join("packs").join("asr-parakeet-tdt-0.6b-v2").join("manifest.json").is_file());
+        assert_eq!(fs::read_to_string(new.join("vocabulary.txt")).unwrap(), "Kindtech\n");
+        assert_eq!(fs::read_to_string(new.join("EBWebView").join("Local State")).unwrap(), "webview");
+        assert_eq!(audio_path(&library, "recorded"), recording.to_string_lossy());
+        assert_eq!(audio_path(&library, "imported"), imported.to_string_lossy());
+        let approved = crate::system::approved_recordings_in(&library).unwrap();
+        assert_eq!(approved, [recording, imported].into_iter().collect());
+        assert!(!old.exists());
+    }
+
+    /// A move interrupted after `library` (but before the rest, and before
+    /// the paths were repointed) is finished by the next launch; a further
+    /// launch changes nothing.
+    #[test]
+    fn an_interrupted_move_is_finished_next_time() {
+        let root = unique_tmp("move-resume");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&old, &imported);
+        fs::create_dir_all(&new).unwrap();
+        fs::rename(old.join("library"), new.join("library")).unwrap();
+
+        assert!(move_data_in(&old, &new).is_empty());
+        assert!(move_data_in(&old, &new).is_empty());
+
+        let library = new.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        assert_eq!(audio_path(&library, "recorded"), recording.to_string_lossy());
+        let approved = crate::system::approved_recordings_in(&library).unwrap();
+        assert_eq!(approved, [recording, imported].into_iter().collect());
+        assert!(new.join("packs").join("asr-parakeet-tdt-0.6b-v2").join("manifest.json").is_file());
+        assert_eq!(fs::read_to_string(new.join("vocabulary.txt")).unwrap(), "Kindtech\n");
+        assert_eq!(fs::read_dir(&library).unwrap().count(), 4, "recordings/, two transcripts, the registry");
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn an_item_in_both_folders_is_not_overwritten() {
+        let root = unique_tmp("move-both");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("vocabulary.txt"), "older words\n").unwrap();
+        fs::write(new.join("vocabulary.txt"), "newer words\n").unwrap();
+
+        let problems = move_data_in(&old, &new);
+
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(fs::read_to_string(new.join("vocabulary.txt")).unwrap(), "newer words\n");
+        assert_eq!(fs::read_to_string(old.join("vocabulary.txt")).unwrap(), "older words\n");
+    }
+
+    /// macOS and Linux: the old and new folders are the same.
+    #[test]
+    fn the_same_folder_is_left_alone() {
+        let root = unique_tmp("move-same");
+        let data = root.join("uk.kindtech.folio");
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&data, &imported);
+
+        assert!(move_data_in(&data, &data).is_empty());
+
+        let recording = data.join("library").join("recordings").join("Recording 1.wav");
+        assert!(recording.is_file());
+        assert_eq!(audio_path(&data.join("library"), "recorded"), recording.to_string_lossy());
+        assert!(data.join("vocabulary.txt").is_file());
+    }
 
     fn unique_tmp(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

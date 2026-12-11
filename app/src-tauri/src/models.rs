@@ -14,7 +14,6 @@ use std::path::{Component, Path, PathBuf};
 use modelpack::{compare_semver, verify_model_pack_reader, PublicKey};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::Manager;
 
 /// Committed dev/test SPKI key; never the production signing key (release
 /// builds reject it, see `vendor_pubkey_pem`).
@@ -464,11 +463,9 @@ pub fn resolve_verified_speaker_dir(app: &tauri::AppHandle) -> Result<Option<Pat
     with_installed(app, resolve_verified_speaker_dir_in)
 }
 
-/// The per-user app-data dir: where packs are installed and unpacked.
+/// The per-user data dir: where packs are installed and unpacked.
 fn app_cache_base(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map_err(|e| format!("cannot resolve app data dir: {e}"))
+    crate::library::data_dir(app)
 }
 
 /// Run a `_in` resolver against this app's packs folder, cache folder, trusted

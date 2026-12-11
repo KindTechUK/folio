@@ -25,6 +25,9 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(recorder::RecorderState::default())
         .setup(|app| {
+            // Before anything reads Folio's data: bring over what earlier
+            // versions left in AppData\Roaming (Windows only in practice).
+            library::move_data_from_roaming(app.handle());
             // Recordings live in app data; playback is granted for that folder
             // only, at runtime (the static config never names app data).
             if let Err(e) = recorder::allow_playback(app.handle()) {

@@ -47,6 +47,18 @@ primary control; the in-app banner is a backstop, not a substitute.
 
 ## Where data is stored
 
+`app_data` below is Folio's per-user data folder:
+
+- **Windows:** `%LOCALAPPDATA%\uk.kindtech.folio` (`AppData\Local`), which roaming
+  profiles and folder redirection don't copy to a server. Earlier versions used
+  `%APPDATA%\uk.kindtech.folio` (`AppData\Roaming`). The first launch of a
+  version with this change moves everything from there into `AppData\Local`
+  and updates the saved paths of recordings made in Folio
+  (`app/src-tauri/src/library.rs`). If a roaming profile was in use, copies
+  already taken to the profile server are not removed by this.
+- **macOS:** `~/Library/Application Support/uk.kindtech.folio`.
+- **Linux:** `~/.local/share/uk.kindtech.folio`.
+
 | Data | Location | Notes |
 | --- | --- | --- |
 | Input audio | Wherever the user keeps it | Read in place; not copied to a vendor-controlled location. |

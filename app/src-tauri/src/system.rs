@@ -111,7 +111,7 @@ pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<Path
     })
 }
 
-fn write_approved_recordings_in(
+pub(crate) fn write_approved_recordings_in(
     library_dir: &Path,
     recordings: &BTreeSet<PathBuf>,
 ) -> Result<(), String> {
