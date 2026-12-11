@@ -127,6 +127,9 @@ to unzip it.
 If you saved the file somewhere else, click **Choose the file…** (or **Choose a different
 file…**), find `asr-parakeet-tdt-0.6b-v2.zip` and click **Open**.
 
+If Safari unzipped the file into a folder called `asr-parakeet-tdt-0.6b-v2`, that's fine:
+Folio finds the folder in Downloads too.
+
 Folio checks the model is the genuine one before using it. After a moment, it says
 **Speech model added**, and the model appears in the table marked **✓ verified**. You can
 now delete the `.zip` file from Downloads; Folio has its own copy.
