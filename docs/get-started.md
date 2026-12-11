@@ -44,15 +44,12 @@ Folio needs the speech model before it can transcribe. You add it once, and ther
 to unzip it.
 
 1. In Folio, click **Models & settings** at the bottom of the left-hand menu.
-2. Folio looks in **Downloads** and says **Found in your Downloads:
-   asr-parakeet-tdt-0.6b-v2.zip**. Click **Add speech model**.
-
-If you saved the file somewhere else, click **Choose the file…** (or **Choose a different
-file…**), find `asr-parakeet-tdt-0.6b-v2.zip` and click **Open**.
+2. Click **Choose the file…**. Go to **Downloads**, click `asr-parakeet-tdt-0.6b-v2.zip`
+   and click **Open**.
 
 Folio checks the model is the genuine one before using it. After a moment, it says
 **Speech model added**, and the model appears in the table marked **✓ verified**. You can
-now delete the `.zip` file from Downloads; Folio has its own copy.
+now delete the `.zip` file; Folio has its own copy.
 
 ### 4. Make a test recording
 
@@ -121,18 +118,16 @@ Folio needs the speech model before it can transcribe. You add it once, and ther
 to unzip it.
 
 1. In Folio, click **Models & settings** at the bottom of the left-hand menu.
-2. Folio looks in **Downloads** and says **Found in your Downloads:
-   asr-parakeet-tdt-0.6b-v2.zip**. Click **Add speech model**.
+2. Click **Choose the file…**. Go to **Downloads**, click `asr-parakeet-tdt-0.6b-v2.zip`
+   and click **Open**.
 
-If you saved the file somewhere else, click **Choose the file…** (or **Choose a different
-file…**), find `asr-parakeet-tdt-0.6b-v2.zip` and click **Open**.
-
-If Safari unzipped the file into a folder called `asr-parakeet-tdt-0.6b-v2`, that's fine:
-Folio finds the folder in Downloads too.
+If Safari unzipped the file into a folder called `asr-parakeet-tdt-0.6b-v2`, right-click
+that folder and choose **Compress "asr-parakeet-tdt-0.6b-v2"**, then choose the `.zip` it
+makes.
 
 Folio checks the model is the genuine one before using it. After a moment, it says
 **Speech model added**, and the model appears in the table marked **✓ verified**. You can
-now delete the `.zip` file from Downloads; Folio has its own copy.
+now delete the `.zip` file; Folio has its own copy.
 
 ### 4. Make a test recording
 

@@ -57,9 +57,8 @@ installed, otherwise `small.en`, then `medium.en`.
 Then:
 
 1. Leave the `.zip` files as they are: there's nothing to unzip.
-2. Open the app's **Models & settings** screen. It finds pack zips in your Downloads folder:
-   click **Add speech model**, or **Add speaker labels** for the diarization pack. For a
-   zip saved somewhere else, use **Choose the file…** and pick the `.zip`.
+2. Open the app's **Models & settings** screen, click **Choose the file…** (or **Add speaker
+   labels…** for the diarization pack) and pick the `.zip`.
 3. The app verifies the pack (signature + checksum + engine-version gate) and shows
    **Speech model added** — or a rejection reason if it fails. Nothing is installed unless
    it verifies.
