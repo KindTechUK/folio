@@ -10,11 +10,13 @@
 //! Filesystem logic lives in `*_in(dir, …)` cores that never panic on bad
 //! input; the `#[tauri::command]` wrappers only resolve the library dir.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 
 /// Folio's per-user data folder: model packs, the library, the vocabulary.
 ///
@@ -67,17 +69,23 @@ pub struct SessionMeta {
     pub audio_filename: String,
     pub diarized: bool,
     pub segments: u64,
-    /// True iff the session's `audioPath` is non-empty and still exists on disk.
+    /// True iff the player can load the recording: see [`playable_recording`].
     pub audio_available: bool,
+    /// True iff the session's `audioPath` is non-empty and something is there.
+    /// A recording that exists but isn't playable is one an older version of
+    /// Folio saved without approving it.
+    pub audio_exists: bool,
 }
 
-/// A fully-loaded session: the opaque stored body plus whether its audio file is
-/// still present (so the UI can offer "re-link audio" when it has moved).
+/// A fully-loaded session: the opaque stored body plus whether its recording
+/// can be played, and if not, whether it is still there (so the UI can say why
+/// and offer "Find the file…").
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedSession {
     pub session: Value,
     pub audio_available: bool,
+    pub audio_exists: bool,
 }
 
 /// Read a top-level string field, defaulting to `""` when missing/non-string.
@@ -85,9 +93,36 @@ fn str_field(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-/// True iff `audio_path` is non-empty AND points at an existing file.
-fn audio_available(audio_path: &str) -> bool {
-    !audio_path.is_empty() && Path::new(audio_path).exists()
+/// The canonical path of `audio_path` when the player may load it: a regular
+/// file, not a symlink, that Folio's own file picker approved or that sits in
+/// Folio's recordings folder. These are exactly the files the asset protocol is
+/// allowed to serve (see `recorder::allow_playback_in`).
+pub(crate) fn playable_recording(
+    library: &Path,
+    approved: &BTreeSet<PathBuf>,
+    audio_path: &str,
+) -> Option<PathBuf> {
+    if audio_path.is_empty() {
+        return None;
+    }
+    let canonical = crate::system::canonical_recording(Path::new(audio_path)).ok()?;
+    let in_recordings = crate::recorder::recordings_dir(library)
+        .canonicalize()
+        .is_ok_and(|dir| canonical.parent() == Some(dir.as_path()));
+    (in_recordings || approved.contains(&canonical)).then_some(canonical)
+}
+
+/// `(exists, playable)` for a session's `audioPath`.
+fn audio_status(library: &Path, approved: &BTreeSet<PathBuf>, audio_path: &str) -> (bool, bool) {
+    let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
+    (exists, exists && playable_recording(library, approved, audio_path).is_some())
+}
+
+/// The approved recordings, or none when the registry can't be read: an
+/// unreadable registry makes recordings outside the library unplayable, never
+/// the listing fail.
+fn approved_or_none(library: &Path) -> BTreeSet<PathBuf> {
+    crate::system::approved_recordings_in(library).unwrap_or_default()
 }
 
 /// Persist `value` as `<dir>/<id>.json`. Reads `value["id"]` as a
@@ -121,8 +156,10 @@ pub fn save_session_in(dir: &Path, value: &Value) -> Result<(), String> {
 /// never panics). Returns `[]` when `dir` is absent.
 pub fn list_sessions_in(dir: &Path) -> Result<Vec<SessionMeta>, String> {
     let mut out: Vec<SessionMeta> = Vec::new();
+    let approved = approved_or_none(dir);
     for value in stored_sessions(dir) {
         let audio_path = str_field(&value, "audioPath");
+        let (audio_exists, audio_available) = audio_status(dir, &approved, &audio_path);
         out.push(SessionMeta {
             id: str_field(&value, "id"),
             created_at: str_field(&value, "createdAt"),
@@ -130,7 +167,8 @@ pub fn list_sessions_in(dir: &Path) -> Result<Vec<SessionMeta>, String> {
             audio_filename: str_field(&value, "audioFilename"),
             diarized: value.get("diarized").and_then(Value::as_bool).unwrap_or(false),
             segments: value.get("segments").and_then(Value::as_u64).unwrap_or(0),
-            audio_available: audio_available(&audio_path),
+            audio_available,
+            audio_exists,
         });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -161,8 +199,9 @@ fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
 }
 
 /// Load the full session `<dir>/<id>.json`. Rejects unsafe ids,
-/// errors if the file is absent or unparseable, and reports whether its audio
-/// file still exists. Returns the EXACT stored body untouched.
+/// errors if the file is absent or unparseable, and reports whether its
+/// recording can be played and still exists. Returns the EXACT stored body
+/// untouched.
 pub fn load_session_in(dir: &Path, id: &str) -> Result<LoadedSession, String> {
     if !is_safe_id(id) {
         return Err(format!("unsafe session id: {id:?}"));
@@ -173,10 +212,33 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<LoadedSession, String> {
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("session {id} is not valid JSON: {e}"))?;
     let audio_path = str_field(&value, "audioPath");
+    let (audio_exists, audio_available) = audio_status(dir, &approved_or_none(dir), &audio_path);
     Ok(LoadedSession {
-        audio_available: audio_available(&audio_path),
+        audio_available,
+        audio_exists,
         session: value,
     })
+}
+
+/// Point session `id` at `selected`, a recording the person chose in Folio's
+/// own file picker because the saved one moved or was never approved. The
+/// choice is approved first (which refuses symlinks); only then are the
+/// session's `audioPath` and `audioFilename` rewritten, so a refused choice
+/// leaves the session as it was. Returns the recording's canonical path.
+pub fn relink_recording_in(library: &Path, id: &str, selected: &Path) -> Result<PathBuf, String> {
+    let mut session = load_session_in(library, id)?.session;
+    let Some(fields) = session.as_object_mut() else {
+        return Err(format!("session {id} is not a JSON object"));
+    };
+    let approved = crate::system::approve_recording_in(library, selected)?;
+    let filename = approved
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    fields.insert("audioPath".into(), Value::String(approved.to_string_lossy().into_owned()));
+    fields.insert("audioFilename".into(), Value::String(filename));
+    save_session_in(library, &session)?;
+    Ok(approved)
 }
 
 /// Delete `<dir>/<id>.json`. Rejects unsafe ids. A missing file is
@@ -221,6 +283,86 @@ pub fn load_session(app: tauri::AppHandle, id: String) -> Result<LoadedSession, 
 pub fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let dir = library_dir(&app)?;
     delete_session_in(&dir, &id)
+}
+
+/// "Find the file…": the person picks the recording again in a backend-owned
+/// native dialog, and session `id` is pointed at it (see
+/// [`relink_recording_in`]) and allowed to play. Returns the new path, or
+/// `None` when the dialog was cancelled. The renderer never supplies a path.
+#[tauri::command]
+pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Option<String>, String> {
+    let library = library_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = str_field(&load_session_in(&library, &id)?.session, "audioFilename");
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter("Audio", &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"]);
+        if !saved.is_empty() {
+            dialog = dialog.set_title(format!("Find {saved}"));
+        }
+        let Some(selected) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let selected = selected
+            .into_path()
+            .map_err(|error| format!("selected recording is not a local file: {error}"))?;
+        let approved = relink_recording_in(&library, &id, &selected)?;
+        crate::recorder::allow_playback_of(&app.asset_protocol_scope(), &approved)?;
+        Ok(Some(approved.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| format!("recording-picker task failed: {error}"))?
+}
+
+/// "Show in folder": open the folder holding session `id`'s recording, with
+/// the recording selected. Only the session's saved path is shown, and only
+/// when it's a recording Folio can play (approved, or in the recordings folder).
+#[tauri::command]
+pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let library = library_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let audio_path = str_field(&load_session_in(&library, &id)?.session, "audioPath");
+        let recording = playable_recording(&library, &approved_or_none(&library), &audio_path)
+            .ok_or_else(|| "This transcript's recording can't be shown.".to_string())?;
+        reveal_in_folder(&recording)
+    })
+    .await
+    .map_err(|error| format!("show-in-folder task failed: {error}"))?
+}
+
+/// Open File Explorer at `recording`, selected. Explorer reads `/select,` itself
+/// rather than by the usual rules, so the argument is passed exactly as written
+/// and without the `\\?\` prefix of a canonical path, which it doesn't accept.
+#[cfg(windows)]
+fn reveal_in_folder(recording: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let path = recording.to_string_lossy();
+    let path = match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_string(),
+    };
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open File Explorer: {error}"))
+}
+
+/// Reveal `recording` in the Finder.
+#[cfg(target_os = "macos")]
+fn reveal_in_folder(recording: &Path) -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(recording)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open the Finder: {error}"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn reveal_in_folder(_recording: &Path) -> Result<(), String> {
+    Err("Show in folder isn't available on this system.".to_string())
 }
 
 /// Move everything in `old` into `new`, one item at a time, then point saved
@@ -629,7 +771,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// audioAvailable: a real audio file → true; a bogus path → false.
+    /// audioAvailable: a real, approved audio file → true; a bogus path → false.
     #[test]
     fn audio_available_reflects_disk() {
         let dir = unique_tmp("audio");
@@ -638,6 +780,7 @@ mod tests {
 
         let real_audio = dir.join("real.wav");
         fs::write(&real_audio, b"RIFF....").unwrap();
+        crate::system::approve_recording_in(&dir, &real_audio).unwrap();
 
         let present = json!({
             "id": "present", "createdAt": "", "updatedAt": "",
@@ -662,5 +805,81 @@ mod tests {
         assert!(!metas.iter().find(|m| m.id == "missing").unwrap().audio_available);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A transcript saved by an older version of Folio, whose recording was
+    /// never approved: the file is there, but the player isn't allowed to load
+    /// it, so the list must not call it available.
+    #[test]
+    fn a_recording_that_was_never_approved_is_not_playable() {
+        let dir = unique_tmp("unapproved");
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("interview.mp3");
+        fs::write(&audio, b"ID3").unwrap();
+        let session = json!({
+            "id": "older", "updatedAt": "2026-06-01T10:00:00Z",
+            "audioPath": audio.to_string_lossy(), "audioFilename": "interview.mp3"
+        });
+        save_session_in(&dir, &session).unwrap();
+
+        let metas = list_sessions_in(&dir).unwrap();
+
+        assert!(!metas[0].audio_available, "never approved, so not playable");
+        assert!(metas[0].audio_exists, "but it is there, so not missing");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// "Find the file…": the session points at the recording the person chose,
+    /// which is approved, so it plays and can be deleted with the transcript.
+    #[test]
+    fn relinking_points_the_session_at_the_chosen_file_and_approves_it() {
+        let root = unique_tmp("relink");
+        let library = root.join("library");
+        let found = root.join("Moved").join("test-speech.mp3");
+        fs::create_dir_all(found.parent().unwrap()).unwrap();
+        fs::write(&found, b"ID3").unwrap();
+        let session = json!({
+            "id": "moved", "updatedAt": "2026-11-20T10:00:00Z",
+            "audioPath": root.join("Downloads").join("test-speech.mp3").to_string_lossy(),
+            "audioFilename": "test-speech.mp3", "editorState": { "sentences": [] }
+        });
+        save_session_in(&library, &session).unwrap();
+
+        let relinked = relink_recording_in(&library, "moved", &found).unwrap();
+
+        let canonical = found.canonicalize().unwrap();
+        assert_eq!(relinked, canonical);
+        let saved = load_session_in(&library, "moved").unwrap();
+        assert_eq!(saved.session["audioPath"], json!(canonical.to_string_lossy()));
+        assert_eq!(saved.session["audioFilename"], json!("test-speech.mp3"));
+        assert_eq!(saved.session["editorState"], json!({ "sentences": [] }));
+        assert!(saved.audio_available);
+        assert!(crate::system::approved_recordings_in(&library).unwrap().contains(&canonical));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A symlink could later lead somewhere else, so it is never approved, and
+    /// the session keeps the path it had.
+    #[cfg(unix)]
+    #[test]
+    fn relinking_to_a_symlink_is_refused_and_leaves_the_session_alone() {
+        let root = unique_tmp("relink-symlink");
+        let library = root.join("library");
+        let target = root.join("elsewhere.mp3");
+        let link = root.join("test-speech.mp3");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&target, b"ID3").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let session = json!({
+            "id": "moved", "updatedAt": "2026-11-20T10:00:00Z",
+            "audioPath": "/Users/sam/Downloads/test-speech.mp3", "audioFilename": "test-speech.mp3"
+        });
+        save_session_in(&library, &session).unwrap();
+
+        assert!(relink_recording_in(&library, "moved", &link).is_err());
+
+        assert_eq!(load_session_in(&library, "moved").unwrap().session, session);
+        assert!(crate::system::approved_recordings_in(&library).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }

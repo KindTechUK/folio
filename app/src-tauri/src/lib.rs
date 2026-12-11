@@ -50,6 +50,8 @@ pub fn run() {
             library::list_sessions,
             library::load_session,
             library::delete_session,
+            library::relink_recording,
+            library::show_recording_in_folder,
             system::volume_encryption_status,
             system::pick_recording,
             system::recording_duration,

@@ -144,7 +144,7 @@ pub fn approve_recording_in(library_dir: &Path, path: &Path) -> Result<PathBuf, 
     Ok(canonical)
 }
 
-fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| {
         format!(
             "cannot inspect selected recording {}: {error}",
