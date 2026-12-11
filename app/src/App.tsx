@@ -66,14 +66,40 @@ interface OpenSessionMeta {
   diarized: boolean;
 }
 
-const SAVE_FAILED =
-  "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.";
-
 const SAVE_LABELS: Record<SaveStatus, string> = {
   saved: "Saved locally",
   saving: "Saving locally…",
-  error: SAVE_FAILED,
+  error:
+    "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.",
 };
+
+// What screen readers hear about saving: only a failure, and the first save
+// that works after one. Routine saves stay quiet. A component of its own, so
+// updating the announcement doesn't re-render the whole app and transcript.
+function SaveAnnouncer({ status }: { status: SaveStatus }) {
+  const [announcement, setAnnouncement] = useState("");
+  const failedRef = useRef(false);
+
+  useEffect(() => {
+    if (status === "error") {
+      failedRef.current = true;
+      setAnnouncement(SAVE_LABELS.error);
+    } else if (status === "saving" && failedRef.current) {
+      // Empty the region while retrying, so a retry that fails too is a fresh
+      // change that screen readers announce.
+      setAnnouncement("");
+    } else if (status === "saved" && failedRef.current) {
+      failedRef.current = false;
+      setAnnouncement(SAVE_LABELS.saved);
+    }
+  }, [status]);
+
+  return (
+    <p className="sr-only" role="status">
+      {announcement}
+    </p>
+  );
+}
 
 function newId(): string {
   return (
@@ -119,10 +145,6 @@ export default function App() {
   const [modelsChecked, setModelsChecked] = useState(false);
   const asrModel = debugAsrModel ?? installedAsrModel;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
-  // What screen readers hear about saving: only a failure, and the first save
-  // that works after one. Routine saves stay quiet.
-  const [saveAnnouncement, setSaveAnnouncement] = useState("");
-  const saveFailedRef = useRef(false);
   // Metadata for the currently loaded library session (null = unsaved/none).
   // Drives debounced auto-save and ties a loaded transcript to its saved entry.
   const [currentSessionMeta, setSessionMetaState] = useState<OpenSessionMeta | null>(null);
@@ -315,20 +337,6 @@ export default function App() {
       if (!(await persist(meta, latest, latestNotes))) return false;
     }
   }
-
-  useEffect(() => {
-    if (saveStatus === "error") {
-      saveFailedRef.current = true;
-      setSaveAnnouncement(SAVE_FAILED);
-    } else if (saveStatus === "saving" && saveFailedRef.current) {
-      // Empty the region while retrying, so a retry that fails too is a fresh
-      // change that screen readers announce.
-      setSaveAnnouncement("");
-    } else if (saveStatus === "saved" && saveFailedRef.current) {
-      saveFailedRef.current = false;
-      setSaveAnnouncement(SAVE_LABELS.saved);
-    }
-  }, [saveStatus]);
 
   // Debounced (800ms) auto-save. The header says "Saving" from the moment an
   // edit lands until it is on disk.
@@ -647,9 +655,7 @@ export default function App() {
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
 
       <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
-        <p className="sr-only" role="status">
-          {saveAnnouncement}
-        </p>
+        <SaveAnnouncer status={saveStatus} />
         {reviewing ? (
           <header className="draft-header">
             <div style={{ minWidth: 0 }}>

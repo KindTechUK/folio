@@ -431,14 +431,6 @@ export default function Editor({
           className="find-replace"
           role="search"
           aria-label="Find and replace"
-          style={{
-            display: "flex",
-            gap: 12,
-            alignItems: "flex-end",
-            flexWrap: "wrap",
-            padding: "8px 0",
-            borderBottom: "1px solid var(--slate-200)",
-          }}
         >
           <label className="find-field">
             Find
@@ -554,7 +546,7 @@ export default function Editor({
                   ))}
                   {next && (
                     <Button
-                      size="sm"
+                      size="xs"
                       className="join-button"
                       data-testid={`join-${paraId}`}
                       aria-label="Join with next paragraph"

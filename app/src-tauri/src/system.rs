@@ -17,30 +17,25 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// Volume-encryption verdict from parsing `manage-bde -status <drive>` text.
 ///
-/// The `Encrypted`/`Unencrypted`/`Unknown` variants are produced only by the
-/// Windows `manage-bde` path (and the unit tests); on non-Windows the command
-/// wrapper always returns `Unsupported`, so allow dead-code there to keep dev
-/// builds clean.
+/// Produced only by the Windows `manage-bde` path (and the unit tests); on
+/// non-Windows the command wrapper reports `"unsupported"` without parsing, so
+/// allow dead-code there to keep dev builds clean.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionState {
     Encrypted,
     Unencrypted,
     Unknown,
-    /// The check can't run on this platform (BitLocker is Windows-only), so the
-    /// UI shows no notice rather than a warning that can never clear.
-    #[cfg_attr(windows, allow(dead_code))]
-    Unsupported,
 }
 
 impl EncryptionState {
     /// Stable string the frontend keys its banner on.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn as_str(self) -> &'static str {
         match self {
             EncryptionState::Encrypted => "encrypted",
             EncryptionState::Unencrypted => "unencrypted",
             EncryptionState::Unknown => "unknown",
-            EncryptionState::Unsupported => "unsupported",
         }
     }
 }
@@ -382,8 +377,9 @@ pub fn volume_encryption_status(path: String) -> Result<EncryptionStatus, String
     #[cfg(not(windows))]
     {
         let _ = path;
+        // BitLocker is Windows-only, so the check can't run here at all.
         Ok(EncryptionStatus {
-            state: EncryptionState::Unsupported.as_str().to_string(),
+            state: "unsupported".to_string(),
             detail: "encryption status check is only available on Windows".to_string(),
         })
     }
@@ -417,8 +413,7 @@ fn windows_encryption_status(path: &str) -> EncryptionStatus {
                 EncryptionState::Unencrypted => {
                     format!("{drive} is not BitLocker-encrypted")
                 }
-                // The parser never yields `Unsupported`; it reads as unknown here.
-                EncryptionState::Unknown | EncryptionState::Unsupported => {
+                EncryptionState::Unknown => {
                     format!("could not determine encryption status for {drive}")
                 }
             };

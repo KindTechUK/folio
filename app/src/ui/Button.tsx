@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes } from "react";
 // Button primitive; looks live in theme.css (`.btn`, `.btn--<variant>`, `.btn--<size>`).
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
-type Size = "sm" | "md";
+type Size = "xs" | "sm" | "md";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;

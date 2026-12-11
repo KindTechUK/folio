@@ -181,6 +181,12 @@ td {
     color 120ms ease;
 }
 
+.btn--xs {
+  min-height: 24px;
+  font-size: var(--text-xs);
+  padding: 3px 8px;
+}
+
 .btn--sm {
   font-size: var(--text-xs);
   padding: 5px 10px;
@@ -235,8 +241,7 @@ td {
 }
 
 /* Solid colours, not a fade: the label stays readable (4.9:1). */
-.btn:disabled,
-.btn:disabled:hover {
+.btn:disabled {
   background: var(--slate-100);
   color: var(--slate-500);
   border-color: var(--slate-200);
@@ -857,7 +862,7 @@ td {
 /* One transcript word: click to replay. Played words stay readable (5.5:1). */
 .w {
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .w.played {
@@ -869,10 +874,8 @@ td {
   color: var(--highlight-active-text);
 }
 
-.join-button.btn {
-  min-height: 24px;
+.join-button {
   margin-left: 6px;
-  padding: 3px 8px;
   vertical-align: baseline;
 }
 
@@ -880,6 +883,15 @@ td {
   min-height: 28px;
   padding: 2px 6px;
   font-size: var(--text-xs);
+}
+
+.find-replace {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--slate-200);
 }
 
 .find-field {
@@ -902,7 +914,6 @@ td {
 .find-count {
   margin: 0;
   color: var(--slate-600);
-  font-size: var(--text-sm);
 }
 
 /* Windows High Contrast: system colours replace ours. Keep the playing word
