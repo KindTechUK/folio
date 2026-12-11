@@ -288,7 +288,7 @@ export default function Editor({
       return (
         <span
           key={wi}
-          className={`w${active ? " active" : ""}`}
+          className={`w${active ? " active" : played ? " played" : ""}`}
           data-testid="word"
           data-flat-index={myIdx}
           onClick={(ev) => {
@@ -301,16 +301,6 @@ export default function Editor({
               return;
             }
             seek(w.start);
-          }}
-          style={{
-            cursor: "pointer",
-            borderRadius: 4,
-            background: active ? "var(--highlight-active)" : undefined,
-            color: active
-              ? "var(--highlight-active-text)"
-              : played
-                ? "var(--slate-400)"
-                : undefined,
           }}
         >
           {w.text}{" "}
@@ -439,30 +429,34 @@ export default function Editor({
       {findOpen && (
         <div
           className="find-replace"
+          role="search"
+          aria-label="Find and replace"
           style={{
             display: "flex",
-            gap: 8,
-            alignItems: "center",
+            gap: 12,
+            alignItems: "flex-end",
             flexWrap: "wrap",
             padding: "8px 0",
             borderBottom: "1px solid var(--slate-200)",
           }}
         >
-          <input
-            data-testid="find-input"
-            placeholder="Find"
-            value={findText}
-            onChange={(e) => setFindText(e.target.value)}
-            style={{ font: "inherit", padding: "4px 6px" }}
-          />
-          <input
-            data-testid="replace-input"
-            placeholder="Replace with"
-            value={replaceText}
-            onChange={(e) => setReplaceText(e.target.value)}
-            style={{ font: "inherit", padding: "4px 6px" }}
-          />
-          <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12 }}>
+          <label className="find-field">
+            Find
+            <input
+              data-testid="find-input"
+              value={findText}
+              onChange={(e) => setFindText(e.target.value)}
+            />
+          </label>
+          <label className="find-field">
+            Replace with
+            <input
+              data-testid="replace-input"
+              value={replaceText}
+              onChange={(e) => setReplaceText(e.target.value)}
+            />
+          </label>
+          <label className="find-option">
             <input
               type="checkbox"
               data-testid="find-case"
@@ -471,7 +465,7 @@ export default function Editor({
             />
             Match case
           </label>
-          <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12 }}>
+          <label className="find-option">
             <input
               type="checkbox"
               data-testid="find-whole"
@@ -480,9 +474,13 @@ export default function Editor({
             />
             Whole word
           </label>
-          <span data-testid="find-count" style={{ fontSize: "var(--text-xs)", color: "var(--slate-500)" }}>
-            {findCount} matches
-          </span>
+          <p className="find-count find-option" role="status" data-testid="find-count">
+            {findText === ""
+              ? "Type to find"
+              : findCount === 1
+                ? "1 match"
+                : `${findCount} matches`}
+          </p>
           <Button
             size="sm"
             variant="primary"
@@ -555,26 +553,18 @@ export default function Editor({
                     </span>
                   ))}
                   {next && (
-                    <button
+                    <Button
+                      size="sm"
+                      className="join-button"
                       data-testid={`join-${paraId}`}
-                      aria-label="join with next paragraph"
-                      title="Join with next paragraph"
+                      aria-label="Join with next paragraph"
                       onClick={(ev) => {
                         ev.stopPropagation();
                         joinWithNext(para, next);
                       }}
-                      style={{
-                        marginLeft: 6,
-                        fontSize: 11,
-                        color: "var(--slate-500)",
-                        background: "none",
-                        border: "1px solid var(--slate-200)",
-                        borderRadius: 4,
-                        cursor: "pointer",
-                      }}
                     >
-                      ⌄ join
-                    </button>
+                      Join with next
+                    </Button>
                   )}
                 </p>
               );
@@ -639,19 +629,20 @@ export default function Editor({
                       borderRadius: 6,
                       background: color,
                       color: "#fff",
-                      fontSize: 13,
+                      fontSize: "var(--text-sm)",
                     }}
                   >
                     {displayName(state, turn.speaker)}
                   </span>
                 )}
                 {first && (
-                  <span style={{ color: "var(--slate-500)", fontSize: 12 }}>
+                  <span style={{ color: "var(--slate-500)", fontSize: "var(--text-xs)" }}>
                     {mmss(first.start)}
                   </span>
                 )}
                 <select
-                  aria-label="reassign speaker"
+                  className="reassign-select"
+                  aria-label="Reassign speaker"
                   data-testid={`reassign-${turn.sentences[0]?.id ?? ti}`}
                   value=""
                   onClick={(e) => e.stopPropagation()}
@@ -660,9 +651,8 @@ export default function Editor({
                     if (v) onReassign(turn.sentences[0]!.id, v);
                     e.target.value = "";
                   }}
-                  style={{ fontSize: 11 }}
                 >
-                  <option value="">reassign…</option>
+                  <option value="">Reassign…</option>
                   {Array.from(
                     new Set([
                       ...Object.keys(state.renameMap),
@@ -708,6 +698,7 @@ export default function Editor({
           value={Math.min(cur, dur || 0)}
           onChange={(event) => seek(Number(event.target.value))}
           aria-label="Playback position"
+          aria-valuetext={`${mmss(cur)} of ${mmss(Number.isFinite(dur) ? dur : 0)}`}
           disabled={!audioSrc || dur === 0}
         />
         <select
@@ -842,7 +833,7 @@ function SpeakerRenameInput({
       style={{
         font: "inherit",
         fontWeight: 700,
-        fontSize: 13,
+        fontSize: "var(--text-sm)",
         padding: "1px 6px",
         borderRadius: 6,
         boxShadow: "var(--ring)",

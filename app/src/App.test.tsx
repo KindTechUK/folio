@@ -20,6 +20,7 @@ let deleteInterrupted: () => Promise<unknown>;
 let modelPacks: unknown[];
 let deviceProfile: () => Promise<unknown>;
 let recordingDuration: () => Promise<unknown>;
+let encryptionStatus: { state: string; detail: string };
 // Event handlers registered through `listen`, so tests can emit backend events.
 let handlers: Record<string, (event: { payload: unknown }) => void>;
 
@@ -35,6 +36,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 import App from "./App";
+
+const SAVE_FAILED =
+  "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.";
 
 const transcript: Transcript = {
   segments: [
@@ -102,6 +106,7 @@ beforeEach(() => {
   deleteInterrupted = () => Promise.resolve();
   deviceProfile = () => Promise.resolve(STANDARD);
   recordingDuration = () => Promise.resolve(2892);
+  encryptionStatus = { state: "encrypted", detail: "test volume" };
   modelPacks = [
     {
       dir: "asr-small-en",
@@ -117,7 +122,7 @@ beforeEach(() => {
   invokeMock.mockImplementation((command: string) => {
     switch (command) {
       case "volume_encryption_status":
-        return Promise.resolve({ state: "encrypted", detail: "test volume" });
+        return Promise.resolve(encryptionStatus);
       case "list_model_packs":
         return Promise.resolve(modelPacks);
       case "debug_asr_model_override":
@@ -324,7 +329,42 @@ describe("App import flow", () => {
     render(<App />);
     await importAndCreate();
 
-    expect(await screen.findByText("Local save failed")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+  });
+
+  it("announces a failed local save to screen readers", async () => {
+    saveSession = () => Promise.reject(new Error("disk full"));
+
+    render(<App />);
+    await importAndCreate();
+
+    expect(await screen.findByText(SAVE_FAILED, { selector: '[role="status"]' })).toBeInTheDocument();
+  });
+
+  it("shows no encryption notice where the check is unsupported", async () => {
+    encryptionStatus = {
+      state: "unsupported",
+      detail: "encryption status check is only available on Windows",
+    };
+
+    render(<App />);
+    // Let the launch checks answer before looking for the notice.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("volume_encryption_status", { path: "." });
+    expect(screen.queryByTestId("encryption-warning")).not.toBeInTheDocument();
+  });
+
+  it("shows the encryption notice when the volume is not encrypted", async () => {
+    encryptionStatus = { state: "unencrypted", detail: "C: is not BitLocker-encrypted" };
+
+    render(<App />);
+
+    expect(await screen.findByTestId("encryption-warning")).toHaveTextContent(
+      "This volume is not confirmed BitLocker-encrypted.",
+    );
   });
 
   it("saves a fresh correction before Import another clears it", async () => {
@@ -682,7 +722,7 @@ describe("Record", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Record/ }));
 
-    expect(await screen.findByText("Local save failed")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
     expect(screen.getByRole("heading", { name: "interview" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start recording" })).not.toBeInTheDocument();
   });
@@ -839,7 +879,7 @@ describe("Record", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Stop and create transcript" }));
 
-    expect(await screen.findByText("Local save failed")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
     expect(invokeMock).not.toHaveBeenCalledWith("forget_recording_notes", expect.anything());
 
     saveSession = () => Promise.resolve();

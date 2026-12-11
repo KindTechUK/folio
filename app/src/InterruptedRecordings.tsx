@@ -47,7 +47,6 @@ export default function InterruptedRecordings({
         <Banner
           key={r.audioPath}
           variant="warning"
-          role="alert"
           data-testid="interrupted-recording"
           style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
         >
@@ -57,7 +56,7 @@ export default function InterruptedRecordings({
               {r.hasNotes ? ", with notes" : ""}) has no transcript. Folio may have
               closed while it was recording.
               {error?.audioPath === r.audioPath && (
-                <span className="interrupted-error" role="status">
+                <span className="interrupted-error" role="alert">
                   {error.message}
                 </span>
               )}

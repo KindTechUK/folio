@@ -66,10 +66,13 @@ interface OpenSessionMeta {
   diarized: boolean;
 }
 
+const SAVE_FAILED =
+  "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.";
+
 const SAVE_LABELS: Record<SaveStatus, string> = {
   saved: "Saved locally",
   saving: "Saving locally…",
-  error: "Local save failed",
+  error: SAVE_FAILED,
 };
 
 function newId(): string {
@@ -80,8 +83,9 @@ function newId(): string {
 }
 
 // Mirrors the Rust `EncryptionStatus` struct returned by `volume_encryption_status`.
+// `unsupported`: the check can't run here (BitLocker is Windows-only).
 interface EncryptionStatus {
-  state: "encrypted" | "unencrypted" | "unknown";
+  state: "encrypted" | "unencrypted" | "unknown" | "unsupported";
   detail: string;
 }
 
@@ -115,6 +119,10 @@ export default function App() {
   const [modelsChecked, setModelsChecked] = useState(false);
   const asrModel = debugAsrModel ?? installedAsrModel;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  // What screen readers hear about saving: only a failure, and the first save
+  // that works after one. Routine saves stay quiet.
+  const [saveAnnouncement, setSaveAnnouncement] = useState("");
+  const saveFailedRef = useRef(false);
   // Metadata for the currently loaded library session (null = unsaved/none).
   // Drives debounced auto-save and ties a loaded transcript to its saved entry.
   const [currentSessionMeta, setSessionMetaState] = useState<OpenSessionMeta | null>(null);
@@ -308,6 +316,16 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (saveStatus === "error") {
+      saveFailedRef.current = true;
+      setSaveAnnouncement(SAVE_FAILED);
+    } else if (saveStatus === "saved" && saveFailedRef.current) {
+      saveFailedRef.current = false;
+      setSaveAnnouncement(SAVE_LABELS.saved);
+    }
+  }, [saveStatus]);
+
   // Debounced (800ms) auto-save. The header says "Saving" from the moment an
   // edit lands until it is on disk.
   useEffect(() => {
@@ -359,7 +377,9 @@ export default function App() {
       );
       setView("transcribe");
     } catch (e) {
-      setStatus(`error opening transcript: ${String(e)}`);
+      setStatus(
+        `error: Couldn't open this transcript. Refresh the list in Transcripts, then try again. Details: ${String(e)}`,
+      );
     }
   }
 
@@ -381,7 +401,9 @@ export default function App() {
     try {
       const report = await deletion;
       if (report.failed.length > 0) {
-        setStatus("error deleting transcript: source audio could not be deleted");
+        setStatus(
+          "error: The source audio could not be deleted, so the transcript was kept. Try again.",
+        );
         return;
       }
       setHistory(null);
@@ -390,7 +412,12 @@ export default function App() {
       setStatus("idle");
       setView("library");
     } catch (e) {
-      setStatus(`error deleting transcript: ${String(e)}`);
+      // Choosing Cancel in the confirmation is not an error.
+      if (String(e) === "Deletion was cancelled.") {
+        setStatus("idle");
+        return;
+      }
+      setStatus(`error: Couldn't delete this transcript. Try again. Details: ${String(e)}`);
     }
   }
 
@@ -477,7 +504,9 @@ export default function App() {
       if (typeof path === "string") setSelectedPath(path);
       setStatus("idle");
     } catch (e) {
-      setStatus(`error: ${String(e)}`);
+      setStatus(
+        `error: Couldn't use that recording. Choose it again, or choose a different file. Details: ${String(e)}`,
+      );
     }
   }
 
@@ -587,7 +616,7 @@ export default function App() {
       await open(result);
       return true;
     } catch (e) {
-      setStatus(`error: ${String(e)}`);
+      setStatus(`error: Couldn't transcribe this recording. Try again. Details: ${String(e)}`);
       return false;
     } finally {
       unlisten();
@@ -596,7 +625,10 @@ export default function App() {
   }
 
   const showEncryptionWarning =
-    encryption && encryption.state !== "encrypted" && !encryptionDismissed;
+    encryption &&
+    encryption.state !== "encrypted" &&
+    encryption.state !== "unsupported" &&
+    !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
   const heading = HEADINGS[view];
   const transcriptTitle =
@@ -611,6 +643,9 @@ export default function App() {
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
 
       <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
+        <p className="sr-only" role="status">
+          {saveAnnouncement}
+        </p>
         {reviewing ? (
           <header className="draft-header">
             <div style={{ minWidth: 0 }}>
@@ -647,10 +682,10 @@ export default function App() {
         {showEncryptionWarning && (
           <Banner
             variant="warning"
-            role="alert"
+            role="status"
             data-testid="encryption-warning"
             onDismiss={() => setEncryptionDismissed(true)}
-            dismissLabel="dismiss encryption warning"
+            dismissLabel="Dismiss encryption warning"
             dismissTestid="dismiss-encryption-warning"
             style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
           >
@@ -687,7 +722,7 @@ export default function App() {
                   {modelsChecked && !asrModel ? (
                     <Banner
                       variant="warning"
-                      role="alert"
+                      role="status"
                       style={{ marginBottom: "var(--space-4)" }}
                     >
                       A verified transcription model must be installed before
@@ -814,7 +849,7 @@ export default function App() {
                     </Banner>
                   )}
                   {transcriptNote && (
-                    <Banner variant="warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
+                    <Banner variant="warning" role="status" style={{ marginTop: "var(--space-3)" }}>
                       {transcriptNote}
                     </Banner>
                   )}

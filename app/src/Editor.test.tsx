@@ -362,6 +362,54 @@ describe("Editor (jsdom)", () => {
     expect(position).toBe(0);
   });
 
+  it("find & replace: the match count is a status that says 1 match or N matches", () => {
+    const t: Transcript = {
+      segments: [
+        {
+          start: 0,
+          end: 3,
+          text: "The witness saw the clerk.",
+          words: [
+            { word: "The", start: 0, end: 0.4 },
+            { word: "witness", start: 0.4, end: 1 },
+            { word: "saw", start: 1, end: 1.5 },
+            { word: "the", start: 1.5, end: 2 },
+            { word: "clerk.", start: 2, end: 3 },
+          ],
+        },
+      ],
+    };
+    render(<Harness onState={capture} diarized={false} transcript={t} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    const find = screen.getByRole("textbox", { name: "Find" });
+
+    fireEvent.change(find, { target: { value: "witness" } });
+    expect(screen.getByRole("status")).toHaveTextContent("1 match");
+
+    fireEvent.change(find, { target: { value: "the" } });
+    expect(screen.getByRole("status")).toHaveTextContent("2 matches");
+  });
+
+  it("the playback slider says its position as minutes and seconds", async () => {
+    render(<Harness onState={capture} audioSrc="clip.wav" />);
+    const audio = screen.getByTestId("audio") as HTMLAudioElement;
+    Object.defineProperty(audio, "duration", { configurable: true, get: () => 60 });
+    Object.defineProperty(audio, "currentTime", {
+      configurable: true,
+      get: () => 5,
+      set: () => {},
+    });
+
+    fireEvent.loadedMetadata(audio);
+
+    await waitFor(() =>
+      expect(screen.getByRole("slider", { name: "Playback position" })).toHaveAttribute(
+        "aria-valuetext",
+        "0:05 of 1:00",
+      ),
+    );
+  });
+
   // NOTE: rAF karaoke highlight, audio play/pause, Space play/pause, click-to-
   // pause, and the Follow auto-scroll are NOT jsdom-testable (no real <audio> /
   // layout / scroll). They are verified manually via `npm run tauri dev`. Undo/

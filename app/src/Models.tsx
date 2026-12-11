@@ -41,6 +41,8 @@ export default function Models({
 }) {
   const [packs, setPacks] = useState<PackStatus[]>([]);
   const [status, setStatus] = useState<string>("");
+  // A pack is being verified and copied: one import at a time.
+  const [importing, setImporting] = useState(false);
 
   async function refresh() {
     try {
@@ -48,7 +50,9 @@ export default function Models({
       setPacks(nextPacks);
       onPacksChanged?.(nextPacks);
     } catch (e) {
-      setStatus(`error listing packs: ${String(e)}`);
+      setStatus(
+        `Couldn't list the model packs. Open Models & settings again to retry. Details: ${String(e)}`,
+      );
     }
   }
 
@@ -59,17 +63,21 @@ export default function Models({
   async function importPack() {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir !== "string") return;
-    setStatus(`verifying ${dir}…`);
+    setImporting(true);
+    setStatus("Checking the pack's signature and files. A large pack can take a minute.");
     try {
       const result = await invoke<PackStatus>("import_model_pack", { srcDir: dir });
       setStatus(
         result.verified
-          ? `imported ${result.id || result.dir} ✓`
-          : `rejected — ${result.reason ?? "verification failed"}`,
+          ? `Imported ${result.id || result.dir}. It's ready to use.`
+          : `Folio refused this pack: ${result.reason ?? "verification failed"}. ` +
+              "Import a signed pack from Folio's release page.",
       );
       await refresh();
     } catch (e) {
-      setStatus(`error: ${String(e)}`);
+      setStatus(`Couldn't import the pack. Try again. Details: ${String(e)}`);
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -84,8 +92,8 @@ export default function Models({
           marginBottom: "var(--space-4)",
         }}
       >
-        <Button variant="primary" onClick={importPack}>
-          Import model pack…
+        <Button variant="primary" onClick={importPack} disabled={importing}>
+          {importing ? "Verifying…" : "Import model pack…"}
         </Button>
         {status && (
           <span role="status" style={{ color: "var(--slate-600)" }}>
@@ -121,7 +129,7 @@ export default function Models({
                 </td>
                 <td>
                   {p.id || p.dir}
-                  {p.version && <span style={{ color: "var(--slate-400)" }}> v{p.version}</span>}
+                  {p.version && <span style={{ color: "var(--slate-500)" }}> v{p.version}</span>}
                   {!p.verified && p.reason && (
                     <div style={{ color: "var(--danger)", fontSize: "var(--text-xs)" }}>
                       {p.reason}

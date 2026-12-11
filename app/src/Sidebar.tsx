@@ -41,7 +41,7 @@ function NavigationItem({
       }}
     >
       <span>{item.label}</span>
-      <span style={{ fontSize: "var(--text-xs)", color: "var(--slate-400)" }}>
+      <span style={{ fontSize: "var(--text-xs)", color: "var(--slate-500)" }}>
         {item.hint}
       </span>
     </button>
@@ -114,7 +114,7 @@ export default function Sidebar({
         <div
           style={{
             padding: "0 10px var(--space-2)",
-            color: "var(--slate-400)",
+            color: "var(--slate-500)",
             fontSize: "var(--text-xs)",
             fontWeight: 600,
           }}
@@ -139,7 +139,7 @@ export default function Sidebar({
           style={{
             margin: "var(--space-2) 0 0",
             fontSize: "var(--text-xs)",
-            color: "var(--slate-400)",
+            color: "var(--slate-500)",
             lineHeight: 1.4,
           }}
         >
@@ -149,7 +149,7 @@ export default function Sidebar({
           style={{
             margin: "var(--space-3) 0 0",
             fontSize: "var(--text-xs)",
-            color: "var(--slate-400)",
+            color: "var(--slate-500)",
           }}
         >
           © 2026 KindTech

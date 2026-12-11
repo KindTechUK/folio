@@ -92,12 +92,27 @@ describe("Models view", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toMatch(
-        /rejected — signature invalid/,
+        /Folio refused this pack: signature invalid/,
       ),
     );
     // import_model_pack was called with the camelCase srcDir arg.
     expect(invokeMock).toHaveBeenCalledWith("import_model_pack", {
       srcDir: "/some/picked/dir",
     });
+  });
+
+  it("disables Import while a pack is being verified", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "import_model_pack") return new Promise(() => {});
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    openMock.mockResolvedValue("/some/picked/dir");
+
+    render(<Models />);
+    await screen.findByText(/No model packs installed/);
+    fireEvent.click(screen.getByRole("button", { name: "Import model pack…" }));
+
+    expect(await screen.findByRole("button", { name: "Verifying…" })).toBeDisabled();
   });
 });
