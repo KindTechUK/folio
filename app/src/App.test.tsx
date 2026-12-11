@@ -894,6 +894,34 @@ describe("Your notes", () => {
   });
 });
 
+describe("Playing the recording", () => {
+  it("says a recording is missing, finds it again, and plays the file found", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: false, audioExists: false }];
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({ session: SECOND_SESSION, audioAvailable: false, audioExists: false });
+      }
+      if (command === "relink_recording") return Promise.resolve("/Users/sam/Moved/second.wav");
+      return commands(command, args);
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-second"));
+    const player = await screen.findByRole("status", { name: "Transcript playback" });
+    expect(player).toHaveTextContent("Can't play this recording");
+    expect(player).toHaveTextContent("/recordings/second.wav");
+
+    fireEvent.click(within(player).getByRole("button", { name: "Find the file…" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///Users/sam/Moved/second.wav"),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("relink_recording", { id: "second" });
+    expect(screen.queryByText("Can't play this recording")).not.toBeInTheDocument();
+  });
+});
+
 describe("Recordings without a transcript", () => {
   const LEFT = {
     audioPath: "/library/recordings/Recording 2026-11-12 14-03-22.wav",

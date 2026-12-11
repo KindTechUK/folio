@@ -17,6 +17,7 @@ import type { History } from "./history";
 import { basename, buildSession } from "./session";
 import type { SessionJson } from "./session";
 import Editor from "./Editor";
+import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
 import type { PackStatus } from "./Models";
 import Library from "./Library";
@@ -96,6 +97,8 @@ export default function App() {
   const onUndo = () => setHistory((h) => (h ? undo(h) : h));
   const onRedo = () => setHistory((h) => (h ? redo(h) : h));
   const [audioSrc, setAudioSrc] = useState<string | undefined>(undefined);
+  // Why the open transcript's recording can't be played (moved, or never approved).
+  const [audioProblem, setAudioProblem] = useState<AudioProblem | null>(null);
   // Picked (backend-approved) recording waiting for "Create transcript".
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [encryption, setEncryption] = useState<EncryptionStatus | null>(null);
@@ -240,8 +243,12 @@ export default function App() {
   ): Promise<boolean> {
     queuedWritesRef.current += 1;
     const write = writeQueueRef.current.then(async () => {
+      // The open transcript as it is now: "Find the file…" may have moved its
+      // recording since this write was queued.
+      const live = metaRef.current;
       if (
-        metaRef.current?.id !== meta.id ||
+        !live ||
+        live.id !== meta.id ||
         (snapshot === savedStateRef.current && notesText === savedNotesRef.current)
       ) {
         queuedWritesRef.current -= 1;
@@ -251,11 +258,11 @@ export default function App() {
       try {
         await invoke("save_session", {
           session: buildSession({
-            id: meta.id,
-            createdAt: meta.createdAt,
+            id: live.id,
+            createdAt: live.createdAt,
             updatedAt: new Date().toISOString(),
-            audioPath: meta.audioPath,
-            diarized: meta.diarized,
+            audioPath: live.audioPath,
+            diarized: live.diarized,
             state: snapshot,
             notes: notesText,
           }),
@@ -323,8 +330,9 @@ export default function App() {
   }, [state, notes, currentSessionMeta, saveCount]);
 
   // Open a saved session from the Library: load its JSON, restore the editor
-  // and audio, and switch to the review view. Audio may be missing if the
-  // referenced source file was moved/deleted.
+  // and audio, and switch to the review view. When the recording can't be
+  // played (moved or deleted, or saved by an older version without approval),
+  // the player says so and offers "Find the file…".
   async function openSession(id: string) {
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
@@ -332,10 +340,11 @@ export default function App() {
       return;
     }
     try {
-      const res = await invoke<{ session: SessionJson; audioAvailable: boolean }>(
-        "load_session",
-        { id },
-      );
+      const res = await invoke<{
+        session: SessionJson;
+        audioAvailable: boolean;
+        audioExists: boolean;
+      }>("load_session", { id });
       savedStateRef.current = res.session.editorState;
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
@@ -352,12 +361,54 @@ export default function App() {
         diarized: res.session.diarized,
       });
       setStatus("idle");
-      setAudioSrc(
-        res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined,
+      const audioPath = res.session.audioPath;
+      setAudioSrc(res.audioAvailable ? convertFileSrc(audioPath) : undefined);
+      setAudioProblem(
+        res.audioAvailable
+          ? null
+          : { kind: res.audioExists ? "notApproved" : "missing", path: audioPath },
       );
       setView("transcribe");
     } catch (e) {
       setStatus(`error opening transcript: ${String(e)}`);
+    }
+  }
+
+  // "Find the file…": the backend asks for the recording in its own dialog,
+  // approves it and points the saved transcript at it. It joins the write
+  // queue, and the open transcript takes the new path before any later write
+  // runs, so no save writes the old path back.
+  async function findRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    const relink = writeQueueRef.current.then(async () => {
+      const path = await invoke<string | null>("relink_recording", { id });
+      const meta = metaRef.current;
+      if (path && meta?.id === id) {
+        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
+      }
+      return path;
+    });
+    writeQueueRef.current = relink.catch(() => {});
+    try {
+      const path = await relink;
+      if (!path || metaRef.current?.id !== id) return;
+      setAudioProblem(null);
+      setAudioSrc(convertFileSrc(path));
+      setStatus("idle");
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
+    }
+  }
+
+  // "Show in folder", for a recording that is there but won't play.
+  async function showRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      await invoke("show_recording_in_folder", { id });
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
     }
   }
 
@@ -451,6 +502,7 @@ export default function App() {
     setTranscriptNote(note);
     notesFileRef.current = fromRecording ? path : null;
     setAudioSrc(convertFileSrc(path));
+    setAudioProblem(null);
     setSelectedPath(null);
     const meta = {
       id: newId(),
@@ -806,11 +858,6 @@ export default function App() {
                       {errorMessage}
                     </Banner>
                   )}
-                  {!audioSrc && (
-                    <Banner variant="info" role="note" style={{ marginTop: "var(--space-3)" }}>
-                      The source recording was not found, so playback is unavailable.
-                    </Banner>
-                  )}
                   {transcriptNote && (
                     <Banner variant="warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
                       {transcriptNote}
@@ -872,6 +919,9 @@ export default function App() {
                       state={state}
                       setState={setState}
                       audioSrc={audioSrc}
+                      audioProblem={audioProblem}
+                      onFindRecording={() => void findRecording()}
+                      onShowRecording={() => void showRecording()}
                       diarized={diarized}
                       onUndo={onUndo}
                       onRedo={onRedo}
