@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { isWindows } from "./TitleBar";
 
 export type View = "library" | "record" | "transcribe" | "models";
 
@@ -148,7 +149,12 @@ export default function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-brand">
+      {/* On Windows Folio draws its own title bar, and this row is part of
+          it: drag it to move the window, double-click it to maximise. */}
+      <div
+        className="sidebar-brand"
+        data-tauri-drag-region={isWindows() ? "deep" : undefined}
+      >
         <FolioMark />
         <span className="sidebar-name">Folio</span>
       </div>
