@@ -25,7 +25,10 @@ export interface SessionMeta {
   audioFilename: string;
   diarized: boolean;
   segments: number;
+  /** The player can load the recording. */
   audioAvailable: boolean;
+  /** Something is at the saved path (it may still not be playable). */
+  audioExists: boolean;
 }
 
 /** A new transcript's id. */

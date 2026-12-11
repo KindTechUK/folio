@@ -362,6 +362,21 @@ describe("Editor (jsdom)", () => {
     expect(position).toBe(0);
   });
 
+  it("says when the audio fails to load, and turns playback off", () => {
+    render(<Harness onState={capture} diarized={false} audioSrc="clip.wav" />);
+
+    fireEvent.error(screen.getByTestId("audio"));
+
+    expect(screen.getByRole("status", { name: "Transcript playback" })).toHaveTextContent(
+      "Folio couldn't play this file",
+    );
+    expect(screen.getByRole("button", { name: "Play (unavailable)" })).toBeDisabled();
+    fireEvent.click(screen.getAllByTestId("word")[1]!);
+    expect(
+      screen.getByText(/Playback isn't available for this transcript/),
+    ).toBeInTheDocument();
+  });
+
   // NOTE: rAF karaoke highlight, audio play/pause, Space play/pause, click-to-
   // pause, and the Follow auto-scroll are NOT jsdom-testable (no real <audio> /
   // layout / scroll). They are verified manually via `npm run tauri dev`. Undo/

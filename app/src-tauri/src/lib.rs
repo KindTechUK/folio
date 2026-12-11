@@ -50,6 +50,8 @@ pub fn run() {
             library::list_sessions,
             library::load_session,
             library::delete_session,
+            library::relink_recording,
+            library::show_recording_in_folder,
             system::volume_encryption_status,
             system::pick_recordings,
             system::recording_duration,
@@ -70,12 +72,13 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-/// What `tests/playback.rs` needs. That test builds a Tauri app (`mock_app`),
+/// What `tests/playback.rs` needs. Its tests build a Tauri app (`mock_app`),
 /// and on Windows a program that does needs Common Controls v6 in its manifest
 /// (see build.rs), which Cargo can give an integration test but not this
 /// library's own unit-test program.
 #[doc(hidden)]
 pub mod testing {
+    pub use crate::library::{list_sessions_in, load_session_in, save_session_in};
     pub use crate::recorder::allow_playback_in;
     pub use crate::system::approve_recording_in;
 }

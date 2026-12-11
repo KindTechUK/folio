@@ -31,6 +31,70 @@ import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
+/**
+ * Why a transcript's recording can't be played, known before trying to load it.
+ * `missing`: nothing is at the saved path any more. `notApproved`: the file is
+ * there, but an earlier version of Folio saved it without approving it for
+ * playback. Both are fixed by finding the file again.
+ */
+export interface AudioProblem {
+  kind: "missing" | "notApproved";
+  path: string;
+}
+
+/** What the player says in place of its controls when it can't play. */
+interface PlaybackProblem {
+  title: string;
+  detail: string;
+  action: "find" | "show";
+}
+
+/** A saved path as people know it: without Windows' `\\?\` prefix. */
+function shownPath(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  return path.startsWith("\\\\?\\") ? path.slice(4) : path;
+}
+
+function knownProblem(problem: AudioProblem): PlaybackProblem {
+  const path = shownPath(problem.path);
+  return {
+    title: "Can't play this recording",
+    detail:
+      problem.kind === "missing"
+        ? `It isn't at ${path} any more. It may have been moved or deleted.`
+        : `An earlier version of Folio saved it at ${path}. Find the file once to play it here.`,
+    action: "find",
+  };
+}
+
+/** A plain reason the player gave up on a file that is there, from its `MediaError` code. */
+function failureReason(code: number | undefined): string {
+  switch (code) {
+    case 2: // MEDIA_ERR_NETWORK: reading the file failed part way.
+      return "The file is there, but it couldn't be read. It may be open in another app, or still downloading.";
+    case 4: // MEDIA_ERR_SRC_NOT_SUPPORTED
+      return "The file is there, but Folio can't play this kind of file.";
+    default: // MEDIA_ERR_DECODE, or no detail
+      return "The file is there, but its sound couldn't be read. It may be damaged.";
+  }
+}
+
+/** Folio's play and pause glyphs. */
+function PlayIcon({ playing }: { playing: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+      {playing ? (
+        <>
+          <rect x="6" y="5" width="4" height="14" rx="1" />
+          <rect x="14" y="5" width="4" height="14" rx="1" />
+        </>
+      ) : (
+        <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
+      )}
+    </svg>
+  );
+}
+
 /** Deterministic per-speaker colour. */
 function speakerColor(id: string): string {
   let h = 0;
@@ -71,6 +135,14 @@ export interface EditorProps {
   setState: (next: EditorState) => void;
   /** Audio source URL (use `convertFileSrc(path)` in the Tauri app). */
   audioSrc?: string;
+  /** Why the recording can't be played, when that is known before loading it. */
+  audioProblem?: AudioProblem | null;
+  /** "Find the file…": choose the recording again (for `audioProblem`). */
+  onFindRecording?: () => void;
+  /** "Show in folder": for a recording that is there but won't load. */
+  onShowRecording?: () => void;
+  /** The player gave up on `audioSrc`: the recording may have gone since it loaded. */
+  onPlaybackFailed?: () => void;
   /**
    * Whether the transcript was produced with speaker diarization. When `false`
    * (the default — paragraph QA mode) the document renders as plain pause-based
@@ -89,6 +161,10 @@ export default function Editor({
   state,
   setState,
   audioSrc,
+  audioProblem = null,
+  onFindRecording,
+  onShowRecording,
+  onPlaybackFailed,
   diarized = false,
   onUndo,
   onRedo,
@@ -111,6 +187,33 @@ export default function Editor({
   const [findWhole, setFindWhole] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [follow, setFollow] = useState(true);
+  // The source the player gave up on, and why. Tied to the source so a new one
+  // (after "Find the file…") gets a fresh try.
+  const [failure, setFailure] = useState<{ src: string; reason: string } | null>(null);
+  // A word was clicked while playback is unavailable.
+  const [wordNote, setWordNote] = useState(false);
+
+  const problem: PlaybackProblem | null = audioProblem
+    ? knownProblem(audioProblem)
+    : audioSrc && failure?.src === audioSrc
+      ? { title: "Folio couldn't play this file", detail: failure.reason, action: "show" }
+      : null;
+  const unavailable = problem !== null;
+
+  useEffect(() => {
+    if (!unavailable) setWordNote(false);
+  }, [unavailable]);
+
+  // A known problem takes over from the player's own failure, so once it is
+  // fixed the recording gets a fresh try, even at the same path.
+  useEffect(() => {
+    if (audioProblem) setFailure(null);
+  }, [audioProblem]);
+
+  function fail(src: string, code: number | undefined): void {
+    setFailure({ src, reason: failureReason(code) });
+    onPlaybackFailed?.();
+  }
 
   const turns = useMemo(() => groupTurns(state), [state]);
   const paragraphs = useMemo(
@@ -201,7 +304,7 @@ export default function Editor({
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [editingId, canUndo, canRedo, onUndo, onRedo]);
+  }, [editingId, canUndo, canRedo, onUndo, onRedo, unavailable, audioSrc]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -234,9 +337,17 @@ export default function Editor({
 
   function togglePlay(): void {
     const a = audioRef.current;
-    if (!a) return;
-    if (a.paused) void a.play();
-    else a.pause();
+    if (!a || unavailable) return;
+    if (!a.paused) {
+      a.pause();
+      return;
+    }
+    Promise.resolve(a.play()).catch((error: unknown) => {
+      // Paused again before it started: not a failure.
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      const unsupported = error instanceof DOMException && error.name === "NotSupportedError";
+      if (audioSrc) fail(audioSrc, unsupported ? 4 : undefined);
+    });
   }
 
   function applySpeed(s: number): void {
@@ -300,7 +411,8 @@ export default function Editor({
               onSplitBefore(wi);
               return;
             }
-            seek(w.start);
+            if (unavailable) setWordNote(true);
+            else seek(w.start);
           }}
           style={{
             cursor: "pointer",
@@ -344,15 +456,54 @@ export default function Editor({
     );
   }
 
+  // The play and skip controls, switched off when nothing can play.
+  const playButton = (
+    <button
+      type="button"
+      className="transport-play"
+      data-testid="play"
+      aria-label={unavailable ? "Play (unavailable)" : playing ? "Pause" : "Play"}
+      disabled={unavailable}
+      onClick={togglePlay}
+    >
+      <PlayIcon playing={!unavailable && playing} />
+    </button>
+  );
+  const skipButtons = (
+    <>
+      <Button
+        variant="ghost"
+        onClick={() => skip(-5)}
+        aria-label="Back 5 seconds"
+        disabled={unavailable}
+      >
+        −5 s
+      </Button>
+      <Button
+        variant="ghost"
+        onClick={() => skip(5)}
+        aria-label="Forward 5 seconds"
+        disabled={unavailable}
+      >
+        +5 s
+      </Button>
+    </>
+  );
+
   return (
     <div className="editor">
-      {audioSrc && (
+      {audioSrc && !audioProblem && (
         <audio
           ref={audioRef}
           src={audioSrc}
           preload="metadata"
           data-testid="audio"
-          onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+          // Fired when metadata loads and whenever the length becomes known.
+          onDurationChange={(e) => {
+            const d = e.currentTarget.duration;
+            setDur(Number.isFinite(d) ? d : 0);
+          }}
+          onError={(e) => fail(audioSrc, e.currentTarget.error?.code)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
         />
@@ -514,6 +665,12 @@ export default function Editor({
         onClick={togglePlay}
         style={{ margin: "16px auto 28px" }}
       >
+        {unavailable && wordNote && (
+          <div className="playback-note" role="status">
+            Playback isn't available for this transcript. The text is still yours to read, edit
+            and export.
+          </div>
+        )}
         {!diarized
           ? paragraphs.map((para, pi) => {
               // Edit state is keyed on the first sentence's id — the id the
@@ -686,51 +843,83 @@ export default function Editor({
             })}
       </div>
 
-      <div className="transport-bar" role="group" aria-label="Transcript playback">
-        <Button variant="primary" size="sm" onClick={togglePlay} data-testid="play">
-          {playing ? "Pause" : "Play"}
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => skip(-5)} aria-label="Back 5 seconds">
-          −5s
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => skip(5)} aria-label="Forward 5 seconds">
-          +5s
-        </Button>
-        <span className="tabular transport-time">
-          {mmss(cur)} / {mmss(dur)}
-        </span>
-        <input
-          className="transport-progress"
-          type="range"
-          min={0}
-          max={dur || 0}
-          step={0.1}
-          value={Math.min(cur, dur || 0)}
-          onChange={(event) => seek(Number(event.target.value))}
-          aria-label="Playback position"
-          disabled={!audioSrc || dur === 0}
-        />
-        <select
-          aria-label="Playback speed"
-          value={speed}
-          onChange={(event) => applySpeed(Number(event.target.value))}
+      {problem ? (
+        <div
+          className="transport-bar transport-problem"
+          role="status"
+          aria-label="Transcript playback"
         >
-          {SPEEDS.map((option) => (
-            <option key={option} value={option}>
-              {option}x
-            </option>
-          ))}
-        </select>
-        <Button
-          size="sm"
-          variant={follow ? "primary" : "ghost"}
-          data-testid="toggle-follow"
-          onClick={() => setFollow((value) => !value)}
-          aria-pressed={follow}
-        >
-          Follow
-        </Button>
-      </div>
+          {playButton}
+          <div className="transport-message">
+            <strong>{problem.title}</strong>
+            <span>{problem.detail}</span>
+            <span className="transport-message-aside">
+              You can still read, edit and export the transcript.
+            </span>
+          </div>
+          {problem.action === "find" && onFindRecording && (
+            <Button onClick={onFindRecording}>Find the file…</Button>
+          )}
+          {problem.action === "show" && onShowRecording && (
+            <Button onClick={onShowRecording}>Show in folder</Button>
+          )}
+          <div className="transport-controls">
+            {skipButtons}
+            <select aria-label="Playback speed" disabled value={1}>
+              <option value={1}>1×</option>
+            </select>
+          </div>
+        </div>
+      ) : (
+        <div className="transport-bar" role="group" aria-label="Transcript playback">
+          <input
+            className="transport-progress"
+            type="range"
+            min={0}
+            max={dur || 0}
+            step={0.1}
+            value={Math.min(cur, dur || 0)}
+            onChange={(event) => seek(Number(event.target.value))}
+            aria-label="Playback position"
+            disabled={!audioSrc || dur === 0}
+          />
+          <div className="transport-row">
+            {playButton}
+            <div className="transport-clock">
+              <span className="tabular transport-time">
+                {mmss(cur)} / {mmss(dur)}
+              </span>
+              <span className="transport-hint">Click any word to hear it</span>
+            </div>
+            <div className="transport-controls">
+              {skipButtons}
+              <label className="transport-speed">
+                Speed
+                <select
+                  aria-label="Playback speed"
+                  value={speed}
+                  onChange={(event) => applySpeed(Number(event.target.value))}
+                >
+                  {SPEEDS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}×
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Button
+                variant="ghost"
+                data-testid="toggle-follow"
+                style={follow ? { background: "var(--accent-soft)", color: "var(--ink)" } : undefined}
+                onClick={() => setFollow((value) => !value)}
+                aria-pressed={follow}
+              >
+                Follow along
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
