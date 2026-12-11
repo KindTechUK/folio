@@ -1497,14 +1497,34 @@ pub(crate) fn finish_on_exit(app: &AppHandle) {
     let _ = finish(app, false);
 }
 
-/// Let the asset protocol serve recordings for playback. Granted at runtime,
-/// for this folder only, so the static config never names app data.
+/// Let the asset protocol serve recordings for playback: Folio's recordings
+/// folder, and each recording the person chose in Folio's own file picker
+/// (wherever it is: Downloads, the Desktop, OneDrive). Granted at runtime,
+/// file by file, so the static config never names app data or user folders.
 pub(crate) fn allow_playback(app: &AppHandle) -> Result<(), String> {
-    let dir = recordings_dir(&crate::library::library_dir(app)?);
+    let library = crate::library::library_dir(app)?;
+    allow_playback_in(&app.asset_protocol_scope(), &library)
+}
+
+pub(crate) fn allow_playback_in(scope: &tauri::scope::fs::Scope, library: &Path) -> Result<(), String> {
+    let dir = recordings_dir(library);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    app.asset_protocol_scope()
+    scope
         .allow_directory(&dir, false)
-        .map_err(|e| format!("cannot allow playback of recordings: {e}"))
+        .map_err(|e| format!("cannot allow playback of recordings: {e}"))?;
+    for recording in system::approved_recordings_in(library)? {
+        if recording.is_file() {
+            allow_playback_of(scope, &recording)?;
+        }
+    }
+    Ok(())
+}
+
+/// Let the player load one recording the person chose.
+pub(crate) fn allow_playback_of(scope: &tauri::scope::fs::Scope, recording: &Path) -> Result<(), String> {
+    scope
+        .allow_file(recording)
+        .map_err(|e| format!("cannot allow playback of {}: {e}", recording.display()))
 }
 
 #[cfg(test)]
@@ -1519,6 +1539,46 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("folio-rec-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_imported_recording_outside_the_library_can_be_played() {
+        let root = unique_tmp("playback");
+        let library = root.join("library");
+        let downloads = root.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join("test-speech.mp3"), b"audio").unwrap();
+        std::fs::write(downloads.join("not-chosen.mp3"), b"audio").unwrap();
+        let chosen = system::approve_recording_in(&library, &downloads.join("test-speech.mp3")).unwrap();
+
+        let app = tauri::test::mock_app();
+        let scope = app.asset_protocol_scope();
+        allow_playback_in(&scope, &library).unwrap();
+
+        assert!(scope.is_allowed(&chosen), "the chosen recording can't be played");
+        assert!(
+            !scope.is_allowed(downloads.join("not-chosen.mp3")),
+            "a file that wasn't chosen can be played"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_may_load_audio_from_the_asset_protocol() {
+        // On Windows the asset protocol is served from http://asset.localhost
+        // (Tauri's convertFileSrc docs), which `asset:` doesn't cover.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        let media_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("media-src "))
+            .unwrap();
+        assert!(
+            media_src.split_whitespace().any(|source| source == "http://asset.localhost"),
+            "{media_src}"
+        );
     }
 
     fn ramp(n: usize) -> Vec<f32> {

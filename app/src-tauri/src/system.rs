@@ -13,6 +13,7 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// Whether the volume holding Folio's library is encrypted.
@@ -456,6 +457,7 @@ pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, Str
             .into_path()
             .map_err(|error| format!("selected recording is not a local file: {error}"))?;
         let approved = approve_recording_in(&library, &path)?;
+        crate::recorder::allow_playback_of(&app.asset_protocol_scope(), &approved)?;
         Ok(Some(approved.to_string_lossy().into_owned()))
     })
     .await

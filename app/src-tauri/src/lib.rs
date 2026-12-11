@@ -28,8 +28,9 @@ pub fn run() {
             // Before anything reads Folio's data: bring over what earlier
             // versions left in AppData\Roaming (Windows only in practice).
             library::move_data_from_roaming(app.handle());
-            // Recordings live in app data; playback is granted for that folder
-            // only, at runtime (the static config never names app data).
+            // Playback is granted at runtime: the recordings folder, and each
+            // recording chosen in the file picker (the static config names
+            // neither).
             if let Err(e) = recorder::allow_playback(app.handle()) {
                 eprintln!("{e}");
             }
