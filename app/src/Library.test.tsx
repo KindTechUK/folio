@@ -18,6 +18,7 @@ const sessions: SessionMeta[] = [
     diarized: true,
     segments: 42,
     audioAvailable: true,
+    audioExists: true,
   },
   {
     id: "transcript-2",
@@ -27,6 +28,7 @@ const sessions: SessionMeta[] = [
     diarized: false,
     segments: 18,
     audioAvailable: false,
+    audioExists: false,
   },
 ];
 
