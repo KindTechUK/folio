@@ -162,15 +162,13 @@ export default function App() {
     setModelsChecked(true);
   }
 
-  // Soft advisory on mount: non-Windows builds report `unknown`.
+  // Soft advisory on mount: the backend checks the drive holding the library;
+  // non-Windows builds report `unknown`.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const result = await invoke<EncryptionStatus>(
-          "volume_encryption_status",
-          { path: "." },
-        );
+        const result = await invoke<EncryptionStatus>("volume_encryption_status");
         if (!cancelled) setEncryption(result);
       } catch {
         // Never let an advisory check disrupt the app — leave the banner hidden.
