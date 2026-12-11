@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button, Chip } from "./ui";
 import { ThisComputer } from "./Device";
+import { basename } from "./session";
 import type { DeviceProfile } from "./Device";
 
 // Pack trust is decided in Rust (`modelpack` crate: ed25519 + sha256 +
@@ -41,6 +42,7 @@ type Job = {
 const SPEECH_PACK = "asr-parakeet-tdt-0.6b-v2.zip";
 const SPEAKER_PACK = "diarization-pyannote-campplus.zip";
 const PICKER = { filters: [{ name: "Folio model pack", extensions: ["zip"] }] };
+const GENUINE = "Folio checked its signature, so it’s the genuine model.";
 
 const PHASES: Record<ImportProgress["phase"], string> = {
   unpacking: "Unpacking…",
@@ -92,10 +94,6 @@ export function selectAsrModel(packs: PackStatus[]): string | null {
 function speechModelName(packs: PackStatus[]): string | null {
   const model = selectAsrModel(packs);
   return model ? (SPEECH_MODEL_NAMES[model] ?? model) : null;
-}
-
-function fileName(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
 }
 
 function AddedIcon() {
@@ -193,7 +191,7 @@ export default function Models({
   const busy = job !== null && !job.outcome;
 
   async function addPack(card: Card, path: string) {
-    updateJob(() => ({ card, file: fileName(path), progress: { phase: "unpacking", fraction: 0 } }));
+    updateJob(() => ({ card, file: basename(path), progress: { phase: "unpacking", fraction: 0 } }));
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listen<ImportProgress>("pack-import-progress", (event) =>
@@ -241,7 +239,7 @@ export default function Models({
             <div>
               <div className="model-added-title">Speech model added</div>
               <div className="model-card-text">
-                {name}. Folio checked its signature, so it’s the genuine model. {deleteNote(speechJob)}
+                {name}. {GENUINE} {deleteNote(speechJob)}
               </div>
             </div>
           </div>
@@ -265,7 +263,7 @@ export default function Models({
             <AddedIcon />
             <div>
               <div className="model-card-title">{speechModel}</div>
-              <div className="model-card-text">Folio checked its signature, so it’s the genuine model.</div>
+              <div className="model-card-text">{GENUINE}</div>
             </div>
           </div>
           <div className="model-card-actions">
@@ -294,10 +292,8 @@ export default function Models({
   }
 
   function speakerSummary() {
-    if (speakerJob?.outcome?.kind === "added") {
-      return `Shows who said what. Folio checked its signature, so it’s the genuine model. ${deleteNote(speakerJob)}`;
-    }
-    if (speakersInstalled) return "Shows who said what. Added: Folio checked its signature, so it’s the genuine model.";
+    if (speakerJob?.outcome?.kind === "added") return `Shows who said what. ${GENUINE} ${deleteNote(speakerJob)}`;
+    if (speakersInstalled) return `Shows who said what. Added: ${GENUINE}`;
     return `Shows who said what. Download ${SPEAKER_PACK} from the same page and add it the same way.`;
   }
 

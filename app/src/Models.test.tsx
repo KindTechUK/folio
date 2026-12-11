@@ -35,6 +35,15 @@ const rejected: PackStatus = {
   reason: "weights hash mismatch (tampered or corrupt)",
 };
 
+/** A backend with no packs installed whose import adds `verified`. */
+function importsVerified() {
+  invokeMock.mockImplementation((cmd: string) => {
+    if (cmd === "list_model_packs") return Promise.resolve([]);
+    if (cmd === "import_model_pack") return Promise.resolve(verified);
+    throw new Error(`unexpected command ${cmd}`);
+  });
+}
+
 beforeEach(() => {
   invokeMock.mockReset();
   openMock.mockReset();
@@ -104,11 +113,7 @@ describe("Models view", () => {
   });
 
   it("Choose the file… opens a picker filtered to .zip and imports the chosen file", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "list_model_packs") return Promise.resolve([]);
-      if (cmd === "import_model_pack") return Promise.resolve(verified);
-      throw new Error(`unexpected command ${cmd}`);
-    });
+    importsVerified();
     openMock.mockResolvedValue("/Users/sam/Desktop/asr-parakeet-tdt-0.6b-v2.zip");
 
     render(<Models />);
@@ -152,11 +157,7 @@ describe("Models view", () => {
   });
 
   it("a speech pack chosen from Add speaker labels… shows as the speech model, not as speaker labels", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "list_model_packs") return Promise.resolve([]);
-      if (cmd === "import_model_pack") return Promise.resolve(verified);
-      throw new Error(`unexpected command ${cmd}`);
-    });
+    importsVerified();
     openMock.mockResolvedValue("/Users/sam/Downloads/asr-parakeet-tdt-0.6b-v2.zip");
 
     render(<Models />);
