@@ -651,8 +651,18 @@ td {
     color: var(--slate-500);
   }
 
+  /* Hidden as .sr-only, not display: none, so Modified, Mode and Audio stay
+     the headers of the cells that wrapped under each name. */
   .transcript-list thead th:not(:first-child):not(:last-child) {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 }
 
