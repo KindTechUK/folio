@@ -182,12 +182,29 @@ pub fn list_model_packs(app: tauri::AppHandle) -> Result<Vec<PackStatus>, String
     Ok(out)
 }
 
+/// The folder to import: `src` itself, or, when `src` has no `manifest.json`
+/// and holds exactly one folder that does, that folder. Windows' Extract All
+/// unzips a pack one folder deeper than the folder inside the zip.
+pub(crate) fn pack_folder_in(src: &Path) -> PathBuf {
+    if src.join("manifest.json").is_file() {
+        return src.to_path_buf();
+    }
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return src.to_path_buf();
+    };
+    let mut folders = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir());
+    match (folders.next(), folders.next()) {
+        (Some(only), None) if only.join("manifest.json").is_file() => only,
+        _ => src.to_path_buf(),
+    }
+}
+
 /// Verify the selected directory; if verified, copy it into the packs dir and
 /// return the verified status. If NOT verified, return the rejection reason and
 /// DO NOT install anything (fail closed).
 #[tauri::command]
 pub fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result<PackStatus, String> {
-    let src = PathBuf::from(&src_dir);
+    let src = pack_folder_in(Path::new(&src_dir));
     let pubkey = PublicKey::SpkiPem(vendor_pubkey_pem());
     let versions = engine_versions();
 
@@ -625,6 +642,27 @@ pub(crate) mod tests {
         let status = verify_pack_dir(&tmp, &pubkey, &versions);
         assert!(!status.verified);
         assert!(status.reason.unwrap().contains("weights hash mismatch"));
+    }
+
+    /// Windows' Extract All puts the pack one folder deeper: choosing the
+    /// folder it made must still find the pack.
+    #[test]
+    fn a_folder_holding_only_the_pack_folder_gives_the_pack_folder() {
+        let outer = unique_tmp("extract-all").join("asr-parakeet-tdt-0.6b-v2");
+        let inner = outer.join("asr-parakeet-tdt-0.6b-v2");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("manifest.json"), "{}").unwrap();
+        fs::write(inner.join("weights.bin"), "").unwrap();
+        assert_eq!(pack_folder_in(&outer), inner);
+    }
+
+    #[test]
+    fn a_folder_holding_the_pack_gives_itself() {
+        let dir = unique_tmp("pack-itself").join("asr-parakeet-tdt-0.6b-v2");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+        fs::write(dir.join("weights.bin"), "").unwrap();
+        assert_eq!(pack_folder_in(&dir), dir);
     }
 
     pub(crate) fn unique_tmp(tag: &str) -> PathBuf {
