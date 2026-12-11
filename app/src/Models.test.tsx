@@ -80,6 +80,18 @@ describe("Models view", () => {
     expect(await screen.findByText(/No model packs installed/)).toBeInTheDocument();
   });
 
+  it("says the speech model came with Folio when the full installer included it", async () => {
+    const parakeet = { ...verified, dir: "asr-parakeet-tdt-0.6b-v2", id: "asr-parakeet-tdt-0.6b-v2" };
+    invokeMock.mockResolvedValue([{ ...parakeet, included: true }]);
+
+    render(<Models />);
+
+    expect(await screen.findByText("Parakeet, English")).toBeInTheDocument();
+    expect(
+      screen.getByText("Came with Folio. Folio checked its signature, so it’s the genuine model."),
+    ).toBeInTheDocument();
+  });
+
   it("surfaces the rejection reason and does not list an unsigned import as verified", async () => {
     // initial list empty; the import is rejected (fail closed).
     invokeMock.mockImplementation((cmd: string) => {
