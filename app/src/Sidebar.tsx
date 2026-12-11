@@ -1,48 +1,130 @@
-import { Chip } from "./ui";
+import type { ReactNode } from "react";
 
 export type View = "library" | "record" | "transcribe" | "models";
 
-const PRIMARY_NAV: { id: View; label: string; hint: string }[] = [
-  { id: "library", label: "Transcripts", hint: "Saved drafts" },
-  { id: "record", label: "Record", hint: "Capture a conversation" },
-  { id: "transcribe", label: "Import recording", hint: "Start a local transcript" },
+interface NavItem {
+  id: View;
+  label: string;
+  hint: string;
+  icon: ReactNode;
+}
+
+// 24-unit line icons, drawn with currentColor. They show only when the
+// sidebar is a rail (theme.css), where they stand in for the labels.
+const PRIMARY_NAV: NavItem[] = [
+  {
+    id: "library",
+    label: "Transcripts",
+    hint: "Saved drafts",
+    icon: (
+      <>
+        <path d="M7 3h7l5 5v13H7z" />
+        <path d="M14 3v5h5M10 12h6M10 16h6" />
+      </>
+    ),
+  },
+  {
+    id: "record",
+    label: "Record",
+    hint: "Capture a conversation",
+    icon: (
+      <>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+      </>
+    ),
+  },
+  {
+    id: "transcribe",
+    label: "Import recording",
+    hint: "Start a local transcript",
+    icon: (
+      <>
+        <path d="M12 3v12M7.5 10.5L12 15l4.5-4.5" />
+        <path d="M4 16v4h16v-4" />
+      </>
+    ),
+  },
 ];
 
-const SETTINGS_NAV: { id: View; label: string; hint: string }[] = [
-  { id: "models", label: "Models & settings", hint: "Verified model packs" },
+const SETTINGS_NAV: NavItem[] = [
+  {
+    id: "models",
+    label: "Models & settings",
+    hint: "Verified model packs",
+    icon: (
+      <>
+        <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+        <circle cx="15" cy="7" r="2" />
+        <circle cx="9" cy="17" r="2" />
+      </>
+    ),
+  },
 ];
+
+function LineIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      className="nav-icon"
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** The app icon (icons/source.svg): a page whose first line is a sound wave. */
+function FolioMark() {
+  return (
+    <svg className="sidebar-mark" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="#2f4868" />
+      <path
+        d="M20 12h17l11 11v27a3 3 0 0 1-3 3H20a3 3 0 0 1-3-3V15a3 3 0 0 1 3-3z"
+        fill="#ffffff"
+      />
+      <path d="M37 12v8a3 3 0 0 0 3 3h8z" fill="#c3cad8" />
+      <path
+        d="M23 31v2M27 27v10M31 24v16M35 28v8M39 30v4M43 31v2"
+        stroke="#2f6b4f"
+        strokeWidth="3"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path d="M23 46h16" stroke="#97a0b5" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function NavigationItem({
   item,
   active,
   onNavigate,
 }: {
-  item: { id: View; label: string; hint: string };
+  item: NavItem;
   active: boolean;
   onNavigate: (view: View) => void;
 }) {
   return (
     <button
+      type="button"
+      className="nav-item"
       onClick={() => onNavigate(item.id)}
       aria-current={active ? "page" : undefined}
-      style={{
-        textAlign: "left",
-        font: "inherit",
-        cursor: "pointer",
-        border: "1px solid transparent",
-        borderRadius: "var(--radius-sm)",
-        padding: "8px 10px",
-        background: active ? "var(--accent-soft)" : "transparent",
-        color: active ? "var(--accent-strong)" : "var(--slate-600)",
-        fontWeight: active ? 600 : 500,
-        display: "flex",
-        flexDirection: "column",
-        gap: 1,
-      }}
     >
-      <span>{item.label}</span>
-      <span style={{ fontSize: "var(--text-xs)", color: "var(--slate-400)" }}>
-        {item.hint}
+      <LineIcon>{item.icon}</LineIcon>
+      {/* On the rail this becomes the hover/focus tooltip; it stays in the
+          accessibility tree either way, so the button keeps its name. */}
+      <span className="nav-text">
+        <span className="nav-label">{item.label}</span>
+        <span className="nav-hint">{item.hint}</span>
       </span>
     </button>
   );
@@ -55,105 +137,40 @@ export default function Sidebar({
   view: View;
   onNavigate: (v: View) => void;
 }) {
+  const item = (nav: NavItem) => (
+    <NavigationItem
+      key={nav.id}
+      item={nav}
+      active={view === nav.id}
+      onNavigate={onNavigate}
+    />
+  );
+
   return (
-    <aside
-      style={{
-        width: 208,
-        flexShrink: 0,
-        background: "var(--surface)",
-        borderRight: "1px solid var(--slate-200)",
-        display: "flex",
-        flexDirection: "column",
-        padding: "20px 14px",
-        height: "100vh",
-        position: "sticky",
-        top: 0,
-      }}
-    >
-      <div style={{ marginBottom: "var(--space-5)" }}>
-        <div
-          style={{
-            fontSize: "var(--text-xl)",
-            fontWeight: 650,
-            color: "var(--ink)",
-            lineHeight: 1.15,
-          }}
-        >
-          Folio
-        </div>
-        <div
-          style={{
-            fontSize: "var(--text-xs)",
-            color: "var(--slate-500)",
-            lineHeight: 1.4,
-            marginTop: 3,
-          }}
-        >
-          Private transcription
-        </div>
+    <aside className="sidebar">
+      <div className="sidebar-brand">
+        <FolioMark />
+        <span className="sidebar-name">Folio</span>
       </div>
 
-      <nav aria-label="Main navigation" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        {PRIMARY_NAV.map((item) => (
-          <NavigationItem
-            key={item.id}
-            item={item}
-            active={view === item.id}
-            onNavigate={onNavigate}
-          />
-        ))}
+      <nav aria-label="Main navigation" className="sidebar-nav">
+        {PRIMARY_NAV.map(item)}
+        <hr className="sidebar-divider" />
+        {SETTINGS_NAV.map(item)}
       </nav>
 
-      <div
-        style={{
-          marginTop: "var(--space-5)",
-          paddingTop: "var(--space-4)",
-          borderTop: "1px solid var(--slate-200)",
-        }}
-      >
-        <div
-          style={{
-            padding: "0 10px var(--space-2)",
-            color: "var(--slate-400)",
-            fontSize: "var(--text-xs)",
-            fontWeight: 600,
-          }}
-        >
-          Administration
+      <div className="sidebar-footer">
+        <div className="sidebar-privacy">
+          <LineIcon>
+            <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z" />
+            <path d="M9 12l2 2 4-4" />
+          </LineIcon>
+          <span className="sidebar-privacy-label">Local only · no network</span>
         </div>
-        {SETTINGS_NAV.map((item) => (
-          <NavigationItem
-            key={item.id}
-            item={item}
-            active={view === item.id}
-            onNavigate={onNavigate}
-          />
-        ))}
-      </div>
-
-      <div style={{ marginTop: "auto", paddingTop: "var(--space-5)" }}>
-        <Chip tone="privacy" style={{ width: "100%", justifyContent: "center" }}>
-          Local only · no network
-        </Chip>
-        <p
-          style={{
-            margin: "var(--space-2) 0 0",
-            fontSize: "var(--text-xs)",
-            color: "var(--slate-400)",
-            lineHeight: 1.4,
-          }}
-        >
+        <p className="sidebar-note">
           No network access. Audio and transcripts never leave this device.
         </p>
-        <p
-          style={{
-            margin: "var(--space-3) 0 0",
-            fontSize: "var(--text-xs)",
-            color: "var(--slate-400)",
-          }}
-        >
-          © 2026 KindTech
-        </p>
+        <p className="sidebar-note">© 2026 KindTech</p>
       </div>
     </aside>
   );
