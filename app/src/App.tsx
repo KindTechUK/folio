@@ -46,7 +46,7 @@ const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   },
   models: {
     title: "Models & settings",
-    subtitle: "Manage the signed model packs available to Folio.",
+    subtitle: "Folio's speech model turns speech into text on this computer.",
   },
 };
 
@@ -906,7 +906,7 @@ export default function App() {
               }
             />
           ) : view === "models" ? (
-            <Models onPacksChanged={updateModelStatus} device={device} />
+            <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
           ) : (
             <Library onOpen={(id) => void openSession(id)} onImport={() => void startImport()} />
           )}
