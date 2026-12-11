@@ -52,9 +52,10 @@ launch. This is expected.
 ## 2. Import a model pack (optional)
 
 The full installer already includes Parakeet and the speaker-labels pack. Import a pack
-if you installed the app-only file on a new machine, or want a Whisper model. From the
-same release, download the packs you need (each is a `.zip` of `manifest.json` +
-`weights.bin`):
+if you installed the app-only file on a new machine. Folio uses Parakeet whenever it has
+it, so a Whisper pack only takes over on a machine set up with the app-only file and no
+Parakeet pack. From the same release, download the packs you need (each is a `.zip` of
+`manifest.json` + `weights.bin`):
 
 | Pack | Use it for | Download |
 |------|-----------|----------|

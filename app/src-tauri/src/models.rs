@@ -189,8 +189,9 @@ fn verify_pack_dir_reporting(
 /// Resolve the packs directory: `KINDTECH_PACKS_DIR` env (dev) else the per-user
 /// app-data `packs/` dir. The app-data dir is created on demand. The first call
 /// in a run of Folio installs the packs it came with (see
-/// [`install_included_packs_in`]); calls made meanwhile wait for it, so none
-/// finds the packs missing.
+/// [`install_included_packs_in`]), and later calls try again if one couldn't
+/// be copied; calls made meanwhile wait for it, so none finds the packs
+/// missing.
 fn packs_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     static INCLUDED_INSTALLED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let packs = match std::env::var("KINDTECH_PACKS_DIR") {
@@ -199,11 +200,10 @@ fn packs_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     };
     let mut installed = INCLUDED_INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
     if !*installed {
-        *installed = true;
-        if let Some(included) = included_packs_dir(app) {
+        *installed = included_packs_dir(app).is_none_or(|included| {
             let pubkey = PublicKey::SpkiPem(vendor_pubkey_pem());
-            install_included_packs_in(&included, &packs, &pubkey, &engine_versions());
-        }
+            install_included_packs_in(&included, &packs, &pubkey, &engine_versions())
+        });
     }
     Ok(packs)
 }
@@ -220,32 +220,55 @@ fn included_packs_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 /// Copy each pack in `included` (the packs Folio came with) into `packs_dir`,
-/// unless `packs_dir` already holds that pack at the same or a newer version.
-/// Folio then has its own copy, which an app-only update (one that replaces
-/// the app's folder, and `included` with it) keeps. Each pack is copied into
-/// a hidden staging folder and verified there; only a verified copy is moved
-/// into place, and one that isn't verified is deleted (fail closed). Does
-/// nothing when `included` doesn't exist.
+/// unless `packs_dir` already holds that pack, verified, at the same or a
+/// newer version. Folio then has its own copy, which an app-only update (one
+/// that replaces the app's folder, and `included` with it) keeps. Each pack is
+/// copied into a hidden staging folder and verified there; only a verified
+/// copy is moved into place, and one that isn't verified is deleted (fail
+/// closed). Does nothing when `included` doesn't exist. Returns false when a
+/// pack couldn't be copied or moved into place (a full disk, say), so a later
+/// call should try again; a pack that isn't verified won't be on a second
+/// try, so it doesn't count.
 pub fn install_included_packs_in(
     included: &Path,
     packs_dir: &Path,
     pubkey: &PublicKey<'_>,
     engine_versions: &BTreeMap<String, String>,
-) {
+) -> bool {
+    let mut done = true;
     for src in pack_dirs(included) {
         let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             continue;
         };
         let dest = packs_dir.join(&name);
         if let (Some(have), Some(came)) = (declared(&dest, "version"), declared(&src, "version")) {
-            if compare_semver(&have, &came) != std::cmp::Ordering::Less {
+            // A damaged pack (an import that stopped half way, say) is replaced.
+            if compare_semver(&have, &came) != std::cmp::Ordering::Less
+                && verify_pack_dir(&dest, pubkey, engine_versions).verified
+            {
                 continue;
             }
         }
-        if let Err(e) = install_included_pack(&src, packs_dir, &name, pubkey, engine_versions) {
-            eprintln!("folio: the {name} pack Folio came with wasn't installed: {e}");
+        match install_included_pack(&src, packs_dir, &name, pubkey, engine_versions) {
+            Ok(()) => {}
+            Err(NotInstalled::Refused(reason)) => {
+                eprintln!("folio: the {name} pack Folio came with isn't genuine: {reason}");
+            }
+            Err(NotInstalled::Failed(e)) => {
+                eprintln!("folio: the {name} pack Folio came with wasn't installed: {e}");
+                done = false;
+            }
         }
     }
+    done
+}
+
+/// Why a pack Folio came with wasn't installed.
+enum NotInstalled {
+    /// It isn't verified, and trying again won't change that.
+    Refused(String),
+    /// It couldn't be copied or moved into place.
+    Failed(String),
 }
 
 /// Copy the pack `src` into `packs_dir/.installing-<name>`, verify the copy
@@ -257,25 +280,25 @@ fn install_included_pack(
     name: &str,
     pubkey: &PublicKey<'_>,
     engine_versions: &BTreeMap<String, String>,
-) -> Result<(), String> {
+) -> Result<(), NotInstalled> {
     let staging = packs_dir.join(format!(".installing-{name}"));
     let Some(_claim) = StagingClaim::take(&staging) else {
-        return Err("it's already being installed".to_string());
+        return Err(NotInstalled::Failed("it's already being installed".to_string()));
     };
     let _ = std::fs::remove_dir_all(&staging); // left by a run that stopped
     std::fs::create_dir_all(&staging)
-        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+        .map_err(|e| NotInstalled::Failed(format!("cannot create {}: {e}", staging.display())))?;
     ["manifest.json", "weights.bin"]
         .iter()
         .try_for_each(|file| std::fs::copy(src.join(file), staging.join(file)).map(drop))
-        .map_err(|e| format!("cannot copy it: {e}"))?;
+        .map_err(|e| NotInstalled::Failed(format!("cannot copy it: {e}")))?;
     let status = verify_pack_dir(&staging, pubkey, engine_versions);
     if !status.verified {
-        return Err(status.reason.unwrap_or_default());
+        return Err(NotInstalled::Refused(status.reason.unwrap_or_default()));
     }
     let dest = packs_dir.join(name);
     install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
-        .map_err(|e| format!("cannot install it into {}: {e}", dest.display()))
+        .map_err(|e| NotInstalled::Failed(format!("cannot install it into {}: {e}", dest.display())))
 }
 
 /// The pack folders in `packs_dir`: every folder but hidden ones, such as the
@@ -723,9 +746,9 @@ fn manifest_sha256(dir: &Path) -> Result<String, String> {
 /// The string `field` of a pack's manifest, read WITHOUT verifying it. Used
 /// only to skip work before hashing the weights (a multi-GB LLM pack takes
 /// seconds): a resolver skips packs whose `task` it can't use, and installing
-/// the included packs skips one already there at its `version`. Every pack
-/// that's used is still fully verified, so a forged field can only make a
-/// pack be skipped.
+/// the included packs replaces an older `version` without verifying it. Every
+/// pack that's used is still fully verified, so a forged field can only make
+/// a pack be skipped or replaced.
 fn declared(dir: &Path, field: &str) -> Option<String> {
     let bytes = std::fs::read(dir.join("manifest.json")).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -1708,9 +1731,53 @@ pub(crate) mod tests {
         fs::write(pack.join("weights.bin"), b"model weightz").unwrap();
         let packs = tmp.join("packs");
 
-        install_included_packs_in(&included, &packs, &pubkey, &versions);
+        let done = install_included_packs_in(&included, &packs, &pubkey, &versions);
 
         assert!(names_in(&packs).is_empty(), "left behind: {:?}", names_in(&packs));
+        assert!(done, "a pack that isn't genuine shouldn't be tried again");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_damaged_pack_already_installed_is_replaced_by_the_included_one() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("included-damaged-replaced");
+        let included = tmp.join("included-models");
+        signed_pack_at(&included, "asr-test", "asr", b"model weights", "0.3.0");
+        let packs = tmp.join("packs");
+        let damaged = signed_pack_at(&packs, "asr-test", "asr", b"model weights", "0.3.0");
+        fs::write(damaged.join("weights.bin"), b"model wei").unwrap();
+
+        install_included_packs_in(&included, &packs, &pubkey, &versions);
+        let listed = list_model_packs_in(&packs, Some(&included), &pubkey, &versions);
+
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].verified, "got reason {:?}", listed[0].reason);
+        assert!(listed[0].included);
+        assert_eq!(fs::read(packs.join("asr-test/weights.bin")).unwrap(), b"model weights");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_included_pack_that_could_not_be_copied_is_tried_again() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("included-tried-again");
+        let included = tmp.join("included-models");
+        signed_pack_at(&included, "asr-test", "asr", b"model weights", "0.3.0");
+        // A file where the packs folder goes: nothing can be copied there, as
+        // on a full disk.
+        let packs = tmp.join("packs");
+        fs::write(&packs, b"not a folder").unwrap();
+
+        let first = install_included_packs_in(&included, &packs, &pubkey, &versions);
+        fs::remove_file(&packs).unwrap();
+        let second = install_included_packs_in(&included, &packs, &pubkey, &versions);
+
+        assert!(!first, "a pack that couldn't be copied should be tried again");
+        assert!(second);
+        assert_eq!(names_in(&packs), ["asr-test"]);
         let _ = fs::remove_dir_all(&tmp);
     }
 }
