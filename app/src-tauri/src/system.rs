@@ -17,9 +17,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// Volume-encryption verdict from parsing `manage-bde -status <drive>` text.
 ///
-/// The `Encrypted`/`Unencrypted` variants are produced only by the Windows
-/// `manage-bde` path (and the unit tests); on non-Windows the command wrapper
-/// always returns `Unknown`, so allow dead-code there to keep dev builds clean.
+/// Produced only by the Windows `manage-bde` path (and the unit tests); on
+/// non-Windows the command wrapper reports `"unsupported"` without parsing, so
+/// allow dead-code there to keep dev builds clean.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionState {
@@ -30,6 +30,7 @@ pub enum EncryptionState {
 
 impl EncryptionState {
     /// Stable string the frontend keys its banner on.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn as_str(self) -> &'static str {
         match self {
             EncryptionState::Encrypted => "encrypted",
@@ -40,7 +41,8 @@ impl EncryptionState {
 }
 
 /// Encryption status surfaced to the UI: a `state` string
-/// (`"encrypted" | "unencrypted" | "unknown"`) plus a human-readable `detail`.
+/// (`"encrypted" | "unencrypted" | "unknown" | "unsupported"`) plus a
+/// human-readable `detail`.
 #[derive(Debug, Clone, Serialize)]
 pub struct EncryptionStatus {
     pub state: String,
@@ -364,8 +366,8 @@ where
 /// odd path), return `state = "unknown"` with an explanatory `detail` — this
 /// check must NEVER error the app.
 ///
-/// On non-Windows (dev/macOS): always `state = "unknown"` with a soft note that
-/// the check is Windows-only.
+/// On non-Windows (macOS, Linux): always `state = "unsupported"` with a soft
+/// note that the check is Windows-only; the UI shows no notice for it.
 #[tauri::command]
 pub fn volume_encryption_status(path: String) -> Result<EncryptionStatus, String> {
     #[cfg(windows)]
@@ -375,8 +377,9 @@ pub fn volume_encryption_status(path: String) -> Result<EncryptionStatus, String
     #[cfg(not(windows))]
     {
         let _ = path;
+        // BitLocker is Windows-only, so the check can't run here at all.
         Ok(EncryptionStatus {
-            state: EncryptionState::Unknown.as_str().to_string(),
+            state: "unsupported".to_string(),
             detail: "encryption status check is only available on Windows".to_string(),
         })
     }
@@ -579,6 +582,17 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    // --- volume_encryption_status -------------------------------------------
+
+    /// BitLocker can't be checked off Windows, so the command says the check is
+    /// unsupported (the UI then shows no notice) rather than "unknown".
+    #[cfg(not(windows))]
+    #[test]
+    fn encryption_check_is_unsupported_off_windows() {
+        let status = volume_encryption_status(".".to_string()).unwrap();
+        assert_eq!(status.state, "unsupported");
     }
 
     // --- parse_manage_bde_status --------------------------------------------

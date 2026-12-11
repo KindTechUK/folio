@@ -69,8 +69,37 @@ interface OpenSessionMeta {
 const SAVE_LABELS: Record<SaveStatus, string> = {
   saved: "Saved locally",
   saving: "Saving locally…",
-  error: "Local save failed",
+  error:
+    "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.",
 };
+
+// What screen readers hear about saving: only a failure, and the first save
+// that works after one. Routine saves stay quiet. A component of its own, so
+// updating the announcement doesn't re-render the whole app and transcript.
+function SaveAnnouncer({ status }: { status: SaveStatus }) {
+  const [announcement, setAnnouncement] = useState("");
+  const failedRef = useRef(false);
+
+  useEffect(() => {
+    if (status === "error") {
+      failedRef.current = true;
+      setAnnouncement(SAVE_LABELS.error);
+    } else if (status === "saving" && failedRef.current) {
+      // Empty the region while retrying, so a retry that fails too is a fresh
+      // change that screen readers announce.
+      setAnnouncement("");
+    } else if (status === "saved" && failedRef.current) {
+      failedRef.current = false;
+      setAnnouncement(SAVE_LABELS.saved);
+    }
+  }, [status]);
+
+  return (
+    <p className="sr-only" role="status">
+      {announcement}
+    </p>
+  );
+}
 
 function newId(): string {
   return (
@@ -80,8 +109,9 @@ function newId(): string {
 }
 
 // Mirrors the Rust `EncryptionStatus` struct returned by `volume_encryption_status`.
+// `unsupported`: the check can't run here (BitLocker is Windows-only).
 interface EncryptionStatus {
-  state: "encrypted" | "unencrypted" | "unknown";
+  state: "encrypted" | "unencrypted" | "unknown" | "unsupported";
   detail: string;
 }
 
@@ -359,7 +389,9 @@ export default function App() {
       );
       setView("transcribe");
     } catch (e) {
-      setStatus(`error opening transcript: ${String(e)}`);
+      setStatus(
+        `error: Couldn't open this transcript. Refresh the list in Transcripts, then try again. Details: ${String(e)}`,
+      );
     }
   }
 
@@ -381,7 +413,9 @@ export default function App() {
     try {
       const report = await deletion;
       if (report.failed.length > 0) {
-        setStatus("error deleting transcript: source audio could not be deleted");
+        setStatus(
+          "error: The source audio could not be deleted, so the transcript was kept. Try again.",
+        );
         return;
       }
       setHistory(null);
@@ -390,7 +424,12 @@ export default function App() {
       setStatus("idle");
       setView("library");
     } catch (e) {
-      setStatus(`error deleting transcript: ${String(e)}`);
+      // Choosing Cancel in the confirmation is not an error.
+      if (String(e) === "Deletion was cancelled.") {
+        setStatus("idle");
+        return;
+      }
+      setStatus(`error: Couldn't delete this transcript. Try again. Details: ${String(e)}`);
     }
   }
 
@@ -477,7 +516,9 @@ export default function App() {
       if (typeof path === "string") setSelectedPath(path);
       setStatus("idle");
     } catch (e) {
-      setStatus(`error: ${String(e)}`);
+      setStatus(
+        `error: Couldn't use that recording. Choose it again, or choose a different file. Details: ${String(e)}`,
+      );
     }
   }
 
@@ -587,7 +628,7 @@ export default function App() {
       await open(result);
       return true;
     } catch (e) {
-      setStatus(`error: ${String(e)}`);
+      setStatus(`error: Couldn't transcribe this recording. Try again. Details: ${String(e)}`);
       return false;
     } finally {
       unlisten();
@@ -596,7 +637,10 @@ export default function App() {
   }
 
   const showEncryptionWarning =
-    encryption && encryption.state !== "encrypted" && !encryptionDismissed;
+    encryption &&
+    encryption.state !== "encrypted" &&
+    encryption.state !== "unsupported" &&
+    !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
   const heading = HEADINGS[view];
   const transcriptTitle =
@@ -611,6 +655,7 @@ export default function App() {
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
 
       <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
+        <SaveAnnouncer status={saveStatus} />
         {reviewing ? (
           <header className="draft-header">
             <div style={{ minWidth: 0 }}>
@@ -647,10 +692,10 @@ export default function App() {
         {showEncryptionWarning && (
           <Banner
             variant="warning"
-            role="alert"
+            role="status"
             data-testid="encryption-warning"
             onDismiss={() => setEncryptionDismissed(true)}
-            dismissLabel="dismiss encryption warning"
+            dismissLabel="Dismiss encryption warning"
             dismissTestid="dismiss-encryption-warning"
             style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
           >
@@ -687,7 +732,7 @@ export default function App() {
                   {modelsChecked && !asrModel ? (
                     <Banner
                       variant="warning"
-                      role="alert"
+                      role="status"
                       style={{ marginBottom: "var(--space-4)" }}
                     >
                       A verified transcription model must be installed before
@@ -814,7 +859,7 @@ export default function App() {
                     </Banner>
                   )}
                   {transcriptNote && (
-                    <Banner variant="warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
+                    <Banner variant="warning" role="status" style={{ marginTop: "var(--space-3)" }}>
                       {transcriptNote}
                     </Banner>
                   )}
