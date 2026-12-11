@@ -1,5 +1,8 @@
 # Install
 
+This is the technical guide. For step-by-step instructions with no terminal commands,
+see [Get started](get-started.md).
+
 ## 1. Download the app
 
 Grab the installer for your OS from the

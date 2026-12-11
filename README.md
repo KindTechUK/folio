@@ -58,6 +58,8 @@ data-at-rest notes, and a DPIA-support template — lives in
 
 ## Documentation & downloads
 
+- **Get started:** [a step-by-step page](https://kindtechuk.github.io/folio/get-started/)
+  for someone installing Folio for the first time, with no technical steps.
 - **Docs site:** <https://kindtechuk.github.io/folio/> — install
   guide, model packs, building from source, and the privacy/assurance pack.
 - **Downloads:** signed model packs and (not yet code-signed) desktop

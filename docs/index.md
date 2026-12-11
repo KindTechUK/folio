@@ -22,7 +22,9 @@ no account.
 
 ## Get started
 
-1. **[Install](install.md)** the desktop app for your OS and import a model pack.
+1. **[Get started](get-started.md)** walks you through installing the app and adding a
+   model pack, with no technical steps. The [technical install guide](install.md) has
+   the details.
 2. Open an audio file and transcribe — entirely offline.
 3. Review and correct the draft in the editor. If you enabled *Detect and label
    speakers*, rename the positional labels (`SPEAKER_00`, …) to real names.
