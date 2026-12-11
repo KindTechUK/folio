@@ -70,6 +70,16 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// What `tests/playback.rs` needs. That test builds a Tauri app (`mock_app`),
+/// and on Windows a program that does needs Common Controls v6 in its manifest
+/// (see build.rs), which Cargo can give an integration test but not this
+/// library's own unit-test program.
+#[doc(hidden)]
+pub mod testing {
+    pub use crate::recorder::allow_playback_in;
+    pub use crate::system::approve_recording_in;
+}
+
 #[cfg(test)]
 mod security_config_tests {
     use serde_json::Value;
