@@ -53,7 +53,7 @@ pub fn run() {
             library::relink_recording,
             library::show_recording_in_folder,
             system::volume_encryption_status,
-            system::pick_recording,
+            system::pick_recordings,
             system::recording_duration,
             device::device_profile,
             system::delete_transcript,

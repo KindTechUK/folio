@@ -114,7 +114,7 @@ a known bug applies to builds without the fixes (main at c13a89c and earlier), i
 | 2 | Import the speech pack, choosing the **outer** folder from Extract All. | Without the fix: "rejected". With it: imports. |
 | 3 | Import the speech pack (inner folder), then the speaker pack. | Both show **✓ verified**. |
 | 4 | **Models & settings › This computer** | Same tier, memory and CPU as the diagnostics. The microphone named is the current default. |
-| 5 | **Import recording**: `speech.mp3`, `speech.m4a`, `teams-style.mp4`. | Each transcribes, and the text matches the script apart from small slips. |
+| 5 | **Import recordings**: choose `speech.mp3`, `speech.m4a` and `teams-style.mp4` together (hold Ctrl and click each), then **Transcribe 3 recordings**. Open the first while the others run. | They transcribe one at a time, and each says **Saved** as it finishes. Opening one doesn't stop the rest. All three are in **Transcripts**, and the text matches the script apart from small slips. |
 | 6 | Import `one-hour.m4a`. Before starting, write down Folio's time estimate, then time it. | Note the estimate and the actual time. After 3 imports of a minute or more, Folio says its estimate is measured on this computer. |
 | 7 | **Record** with the built-in microphone for 2 minutes, reading the script. | Text appears a few seconds behind. **Stop and create transcript** opens it. |
 | 8 | Record with a USB or Bluetooth headset. Unplug it (or switch it off) mid-recording. | Recording carries on with the built-in microphone, or records silence for the gap. No crash, and the file plays to the end. |
