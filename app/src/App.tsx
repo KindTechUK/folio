@@ -14,7 +14,7 @@ import {
   canRedo,
 } from "./history";
 import type { History } from "./history";
-import { basename, buildSession } from "./session";
+import { basename, buildSession, newId } from "./session";
 import type { SessionJson } from "./session";
 import Editor from "./Editor";
 import Models, { selectAsrModel } from "./Models";
@@ -30,6 +30,7 @@ import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
 import InterruptedRecordings, { RECOVERED_NOTE } from "./InterruptedRecordings";
 import type { InterruptedRecording, RecoveryError } from "./InterruptedRecordings";
+import { ChosenRecordings, ImportQueue, useImportQueue } from "./ImportQueue";
 
 const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   library: {
@@ -41,8 +42,8 @@ const HEADINGS: Record<View, { title: string; subtitle: string }> = {
     subtitle: "Capture a conversation and transcribe it on this device as it happens.",
   },
   transcribe: {
-    title: "Import recording",
-    subtitle: "Create a private transcript without uploading the recording.",
+    title: "Import recordings",
+    subtitle: "Audio and video files are transcribed on this computer and saved to Transcripts.",
   },
   models: {
     title: "Models & settings",
@@ -58,6 +59,10 @@ const MODEL_LABELS: Record<string, string> = {
 
 type SaveStatus = "saved" | "saving" | "error";
 
+// The key held to choose several files in the picker.
+const MULTI_SELECT_KEY =
+  typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "Command" : "Ctrl";
+
 interface OpenSessionMeta {
   id: string;
   createdAt: string;
@@ -71,13 +76,6 @@ const SAVE_LABELS: Record<SaveStatus, string> = {
   saving: "Saving locally…",
   error: "Local save failed",
 };
-
-function newId(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `s-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
-  );
-}
 
 // Mirrors the Rust `EncryptionStatus` struct returned by `volume_encryption_status`.
 interface EncryptionStatus {
@@ -96,8 +94,10 @@ export default function App() {
   const onUndo = () => setHistory((h) => (h ? undo(h) : h));
   const onRedo = () => setHistory((h) => (h ? redo(h) : h));
   const [audioSrc, setAudioSrc] = useState<string | undefined>(undefined);
-  // Picked (backend-approved) recording waiting for "Create transcript".
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  // Picked (backend-approved) recordings waiting for "Create transcript" (one)
+  // or "Transcribe n recordings" (several).
+  const [selection, setSelection] = useState<string[]>([]);
+  const selectedPath = selection.length === 1 ? selection[0]! : null;
   const [encryption, setEncryption] = useState<EncryptionStatus | null>(null);
   const [encryptionDismissed, setEncryptionDismissed] = useState(false);
   // Speaker detection is OPT-IN (default off): on real audio its quality hurt
@@ -154,8 +154,18 @@ export default function App() {
   // This computer's tier and speed; null until the first check answers.
   const [device, setDevice] = useState<DeviceProfile | null>(null);
   const [recordHintDismissed, setRecordHintDismissed] = useState(false);
-  // Length of the chosen recording: undefined while reading it, null when unknown.
-  const [selectedDuration, setSelectedDuration] = useState<number | null | undefined>(undefined);
+  // Length of each chosen recording: absent while reading it, null when unknown.
+  const [durations, setDurations] = useState<Partial<Record<string, number | null>>>({});
+  const selectedDuration = selectedPath ? durations[selectedPath] : undefined;
+  // Bumped when the queue saves a transcript, so an open Transcripts list shows it.
+  const [librarySaves, setLibrarySaves] = useState(0);
+  const queue = useImportQueue((saved) => {
+    // The backend timed this run; pick up the refined estimate.
+    refreshDevice();
+    if (saved) setLibrarySaves((n) => n + 1);
+  });
+  // Something is being transcribed: Import and Record wait for it.
+  const transcribing = progress !== null || queue.running;
 
   function updateModelStatus(packs: PackStatus[]) {
     setInstalledAsrModel(selectAsrModel(packs));
@@ -194,16 +204,20 @@ export default function App() {
   }, [view]);
 
   useEffect(() => {
-    if (!selectedPath) return;
+    if (selection.length === 0) return;
     let cancelled = false;
-    setSelectedDuration(undefined);
-    invoke<number | null>("recording_duration", { path: selectedPath })
-      .then((seconds) => !cancelled && setSelectedDuration(seconds ?? null))
-      .catch(() => !cancelled && setSelectedDuration(null));
+    setDurations({});
+    for (const path of selection) {
+      const found = (seconds: number | null) =>
+        !cancelled && setDurations((known) => ({ ...known, [path]: seconds }));
+      invoke<number | null>("recording_duration", { path })
+        .then((seconds) => found(seconds ?? null))
+        .catch(() => found(null));
+    }
     return () => {
       cancelled = true;
     };
-  }, [selectedPath]);
+  }, [selection]);
 
   // Offer recovery once, at launch: nothing is recording yet.
   useEffect(() => {
@@ -394,7 +408,9 @@ export default function App() {
 
   // Clear any open transcript and show an empty import card. A running
   // transcription keeps the screen until it finishes, and an edit that cannot be
-  // saved keeps its transcript open (the header shows the failure).
+  // saved keeps its transcript open (the header shows the failure). A queue of
+  // several recordings shows instead while it runs, or while some of it
+  // wasn't saved.
   async function startImport() {
     const leaving = metaRef.current?.id;
     if (progress || !(await flushPendingSave())) {
@@ -406,9 +422,10 @@ export default function App() {
     setHistory(null);
     setAudioSrc(undefined);
     setCurrentSessionMeta(null);
-    setSelectedPath(null);
+    setSelection([]);
     setProgress(null);
     setStatus("idle");
+    queue.clearIfAllSaved();
     setView("transcribe");
   }
 
@@ -451,7 +468,7 @@ export default function App() {
     setTranscriptNote(note);
     notesFileRef.current = fromRecording ? path : null;
     setAudioSrc(convertFileSrc(path));
-    setSelectedPath(null);
+    setSelection([]);
     const meta = {
       id: newId(),
       createdAt: new Date().toISOString(),
@@ -465,14 +482,14 @@ export default function App() {
     await persist(meta, editorState, newNotes);
   }
 
-  async function chooseRecording() {
+  async function chooseRecordings() {
     if (!asrModel) {
       setStatus("error: install a verified transcription model before choosing a recording");
       return;
     }
     try {
-      const path = await invoke<string | null>("pick_recording");
-      if (typeof path === "string") setSelectedPath(path);
+      const paths = await invoke<string[]>("pick_recordings");
+      if (paths.length > 0) setSelection(paths);
       setStatus("idle");
     } catch (e) {
       setStatus(`error: ${String(e)}`);
@@ -485,10 +502,25 @@ export default function App() {
     await transcribeAndOpen(path, (r) => openNewTranscript(r, path));
   }
 
+  // Several recordings: transcribe them one at a time into Transcripts.
+  function transcribeChosen() {
+    if (selection.length < 2 || !asrModel || transcribing || recoveringRef.current) return;
+    queue.start(
+      selection.map((path) => ({ path, durationS: durations[path] })),
+      {
+        diarize: detectSpeakers,
+        numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
+        model: asrModel,
+      },
+    );
+    setSelection([]);
+    setStatus("idle");
+  }
+
   // Transcribe a recording that has no transcript, with its notes, and open it.
   async function recoverRecording(recording: InterruptedRecording) {
     const path = recording.audioPath;
-    if (recoveringRef.current || progress || recordingActive) return;
+    if (recoveringRef.current || progress || queue.isRunning() || recordingActive) return;
     if (!asrModel) {
       setRecoveryError({
         audioPath: path,
@@ -593,6 +625,14 @@ export default function App() {
     }
   }
 
+  // The chosen recordings' total length: undefined while any is being read,
+  // null when any file doesn't say.
+  const chosenLengths = selection.map((path) => durations[path]);
+  const chosenTotal = chosenLengths.includes(undefined)
+    ? undefined
+    : chosenLengths.includes(null)
+      ? null
+      : chosenLengths.reduce<number>((sum, s) => sum + (s ?? 0), 0);
   const showEncryptionWarning =
     encryption && encryption.state !== "encrypted" && !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
@@ -660,7 +700,7 @@ export default function App() {
 
         <InterruptedRecordings
           recordings={interrupted}
-          busy={progress !== null || recordingActive || recovering}
+          busy={transcribing || recordingActive || recovering}
           error={recoveryError}
           onRecover={(r) => void recoverRecording(r)}
           onDelete={(r) => void deleteInterrupted(r)}
@@ -669,18 +709,31 @@ export default function App() {
         <div className="page-content">
           {view === "transcribe" ? (
             <>
-              {!state && !progress && (
+              {!state && !progress && queue.items.length > 0 && (
+                <ImportQueue
+                  items={queue.items}
+                  stopping={queue.stopping}
+                  onOpen={(id) => void openSession(id)}
+                  onRetry={queue.retry}
+                  onStop={queue.stopAfterCurrent}
+                  onResume={queue.resume}
+                  onChooseOthers={queue.clear}
+                  onGoToTranscripts={() => navigate("library")}
+                />
+              )}
+
+              {!state && !progress && queue.items.length === 0 && (
                 <section className="import-card">
-                  <h2>Choose a recording to transcribe</h2>
+                  <h2>Choose recordings to transcribe</h2>
                   <p
                     style={{
                       color: "var(--slate-500)",
                       margin: "var(--space-2) 0 var(--space-5)",
-                      maxWidth: 560,
+                      maxWidth: 600,
                     }}
                   >
-                    Supported audio and video files are processed entirely on this
-                    device and saved to Transcripts automatically.
+                    Choose one or several. To choose more than one, hold {MULTI_SELECT_KEY} and
+                    click each file. MP3, M4A, WAV and Teams or Zoom MP4 videos all work.
                   </p>
                   {modelsChecked && !asrModel ? (
                     <Banner
@@ -704,18 +757,30 @@ export default function App() {
                         <div className="field-label">Selected recording</div>
                         <strong title={selectedPath}>{basename(selectedPath)}</strong>
                       </div>
-                      <Button size="sm" onClick={() => void chooseRecording()}>
+                      <Button size="sm" onClick={() => void chooseRecordings()}>
                         Change
                       </Button>
+                    </div>
+                  ) : selection.length > 1 ? (
+                    <div className="selected-recordings">
+                      <div className="selected-recordings-head">
+                        <div className="field-label">{selection.length} recordings selected</div>
+                        <Button size="sm" onClick={() => void chooseRecordings()}>
+                          Change
+                        </Button>
+                      </div>
+                      <ChosenRecordings
+                        recordings={selection.map((path) => ({ path, durationS: durations[path] }))}
+                      />
                     </div>
                   ) : (
                     <Button
                       variant="primary"
-                      onClick={() => void chooseRecording()}
+                      onClick={() => void chooseRecordings()}
                       disabled={!modelsChecked}
                       style={{ marginBottom: "var(--space-4)" }}
                     >
-                      {modelsChecked ? "Choose recording" : "Checking transcription model…"}
+                      {modelsChecked ? "Choose recordings…" : "Checking transcription model…"}
                     </Button>
                   )}
                   {errorMessage && asrModel && (
@@ -760,6 +825,24 @@ export default function App() {
                       style={{ marginTop: "var(--space-5)", minWidth: 180 }}
                     >
                       Create transcript
+                    </Button>
+                  )}
+                  {selection.length > 1 && device && chosenTotal !== undefined && (
+                    <div style={{ marginTop: "var(--space-5)" }}>
+                      <ImportEstimate
+                        device={device}
+                        durationS={chosenTotal}
+                        labelSpeakers={detectSpeakers}
+                      />
+                    </div>
+                  )}
+                  {selection.length > 1 && (
+                    <Button
+                      variant="primary"
+                      onClick={transcribeChosen}
+                      style={{ marginTop: "var(--space-5)", minWidth: 180 }}
+                    >
+                      Transcribe {selection.length} recordings
                     </Button>
                   )}
                 </section>
@@ -893,7 +976,7 @@ export default function App() {
               speakerCount={speakerCount}
               onSpeakerCount={setSpeakerCount}
               leaveBlocked={leaveBlocked}
-              importRunning={progress !== null}
+              importRunning={transcribing}
               onActiveChange={(active) => {
                 setRecordingActive(active);
                 if (!active) setLeaveBlocked(false);
@@ -908,7 +991,11 @@ export default function App() {
           ) : view === "models" ? (
             <Models onPacksChanged={updateModelStatus} device={device} />
           ) : (
-            <Library onOpen={(id) => void openSession(id)} onImport={() => void startImport()} />
+            <Library
+              onOpen={(id) => void openSession(id)}
+              onImport={() => void startImport()}
+              changes={librarySaves}
+            />
           )}
         </div>
       </main>

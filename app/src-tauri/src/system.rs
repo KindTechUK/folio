@@ -435,11 +435,12 @@ fn bitlocker_protection(root: &str) -> Option<i32> {
     value
 }
 
-/// Pick a recording through a backend-owned native dialog and persist its exact
-/// canonical path in a backend-only approval registry. The renderer receives
-/// the path for transcription but cannot add arbitrary registry entries.
+/// Pick one or more recordings through a backend-owned native dialog and
+/// persist each exact canonical path in a backend-only approval registry. The
+/// renderer receives the paths for transcription but cannot add arbitrary
+/// registry entries. An empty list means the dialog was cancelled.
 #[tauri::command]
-pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_recordings(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
@@ -449,22 +450,28 @@ pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, Str
                 "Audio",
                 &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
             )
-            .blocking_pick_file();
+            .blocking_pick_files();
         let Some(selected) = selected else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let path = selected
-            .into_path()
-            .map_err(|error| format!("selected recording is not a local file: {error}"))?;
-        let approved = approve_recording_in(&library, &path)?;
-        crate::recorder::allow_playback_of(&app.asset_protocol_scope(), &approved)?;
-        Ok(Some(approved.to_string_lossy().into_owned()))
+        let scope = app.asset_protocol_scope();
+        selected
+            .into_iter()
+            .map(|file| {
+                let path = file
+                    .into_path()
+                    .map_err(|error| format!("selected recording is not a local file: {error}"))?;
+                let approved = approve_recording_in(&library, &path)?;
+                crate::recorder::allow_playback_of(&scope, &approved)?;
+                Ok(approved.to_string_lossy().into_owned())
+            })
+            .collect()
     })
     .await
     .map_err(|error| format!("recording-picker task failed: {error}"))?
 }
 
-/// Length in seconds of a recording chosen through [`pick_recording`], read
+/// Length in seconds of a recording chosen through [`pick_recordings`], read
 /// from its header, for the Import page's time estimate. `None` when the file
 /// wasn't chosen there or doesn't declare its length.
 #[tauri::command]

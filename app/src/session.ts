@@ -28,6 +28,14 @@ export interface SessionMeta {
   audioAvailable: boolean;
 }
 
+/** A new transcript's id. */
+export function newId(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `s-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
+  );
+}
+
 /** Extract the filename from a path (handles both `/` and Windows `\` separators). */
 export function basename(path: string): string {
   const lastSlash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));

@@ -51,7 +51,7 @@ pub fn run() {
             library::load_session,
             library::delete_session,
             system::volume_encryption_status,
-            system::pick_recording,
+            system::pick_recordings,
             system::recording_duration,
             device::device_profile,
             system::delete_transcript,
