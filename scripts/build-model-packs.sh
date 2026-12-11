@@ -132,7 +132,9 @@ dl "$CAMPPLUS_HF/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx" "$stage/3dsp
   --attribution "pyannote segmentation-3.0 (MIT) + 3D-Speaker CAM++ (Apache-2.0); packaged by k2-fsa/sherpa-onnx"
 
 # Zip each pack dir (manifest.json + weights.bin) into one downloadable asset,
-# then checksum. Users unzip and import the folder from the app's Models screen.
+# then checksum. Users add the .zip as it is from the app's Models & settings
+# screen, which finds it in Downloads; the app expects this layout (one top
+# folder holding the two files, or the two files at the zip's root).
 echo "==> Zipping packs + checksums"
 ( cd "$OUT" && for p in */; do p="${p%/}"; rm -f "$p.zip"; zip -r -q "$p.zip" "$p"; done )
 ( cd "$OUT" && sha256sum ./*.zip > SHA256SUMS )

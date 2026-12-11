@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
-import { progressView } from "./progress";
-import type { Progress, ProgressView } from "./progress";
+import type { ProgressView } from "./progress";
 import {
   initHistory,
   pushHistory,
@@ -14,9 +12,10 @@ import {
   canRedo,
 } from "./history";
 import type { History } from "./history";
-import { basename, buildSession } from "./session";
+import { basename, buildSession, newId } from "./session";
 import type { SessionJson } from "./session";
 import Editor from "./Editor";
+import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
 import type { PackStatus } from "./Models";
 import Library from "./Library";
@@ -26,10 +25,13 @@ import type { DeviceProfile } from "./Device";
 import type { FinishedRecording, NewTranscript } from "./Record";
 import SpeakerOptions, { requestedSpeakers } from "./SpeakerOptions";
 import Sidebar from "./Sidebar";
+import TitleBar from "./TitleBar";
 import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
 import InterruptedRecordings, { RECOVERED_NOTE } from "./InterruptedRecordings";
 import type { InterruptedRecording, RecoveryError } from "./InterruptedRecordings";
+import { ChosenRecordings, ImportQueue, transcribeWithProgress, useImportQueue } from "./ImportQueue";
+import type { TranscribeOptions } from "./ImportQueue";
 
 const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   library: {
@@ -41,12 +43,12 @@ const HEADINGS: Record<View, { title: string; subtitle: string }> = {
     subtitle: "Capture a conversation and transcribe it on this device as it happens.",
   },
   transcribe: {
-    title: "Import recording",
-    subtitle: "Create a private transcript without uploading the recording.",
+    title: "Import recordings",
+    subtitle: "Audio and video files are transcribed on this computer and saved to Transcripts.",
   },
   models: {
     title: "Models & settings",
-    subtitle: "Manage the signed model packs available to Folio.",
+    subtitle: "Folio's speech model turns speech into text on this computer.",
   },
 };
 
@@ -57,6 +59,18 @@ const MODEL_LABELS: Record<string, string> = {
 };
 
 type SaveStatus = "saved" | "saving" | "error";
+
+// The key held to choose several files in the picker.
+const MULTI_SELECT_KEY =
+  typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "Command" : "Ctrl";
+
+// Recordings' total length: undefined while any is being read, null when any
+// file doesn't say.
+function totalLength(lengths: (number | null | undefined)[]): number | null | undefined {
+  if (lengths.includes(undefined)) return undefined;
+  if (lengths.includes(null)) return null;
+  return (lengths as number[]).reduce((sum, s) => sum + s, 0);
+}
 
 interface OpenSessionMeta {
   id: string;
@@ -72,17 +86,23 @@ const SAVE_LABELS: Record<SaveStatus, string> = {
   error: "Local save failed",
 };
 
-function newId(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `s-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
-  );
-}
-
 // Mirrors the Rust `EncryptionStatus` struct returned by `volume_encryption_status`.
 interface EncryptionStatus {
   state: "encrypted" | "unencrypted" | "unknown";
   detail: string;
+}
+
+// Mirrors the Rust `LoadedSession` struct returned by `load_session`.
+interface LoadedSession {
+  session: SessionJson;
+  audioAvailable: boolean;
+  audioExists: boolean;
+}
+
+/** Why a loaded transcript's recording can't be played, or null when it can. */
+function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
+  if (loaded.audioAvailable) return null;
+  return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
 }
 
 export default function App() {
@@ -96,8 +116,12 @@ export default function App() {
   const onUndo = () => setHistory((h) => (h ? undo(h) : h));
   const onRedo = () => setHistory((h) => (h ? redo(h) : h));
   const [audioSrc, setAudioSrc] = useState<string | undefined>(undefined);
-  // Picked (backend-approved) recording waiting for "Create transcript".
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  // Why the open transcript's recording can't be played (moved, or never approved).
+  const [audioProblem, setAudioProblem] = useState<AudioProblem | null>(null);
+  // Picked (backend-approved) recordings waiting for "Create transcript" (one)
+  // or "Transcribe n recordings" (several).
+  const [selection, setSelection] = useState<string[]>([]);
+  const selectedPath = selection.length === 1 ? selection[0]! : null;
   const [encryption, setEncryption] = useState<EncryptionStatus | null>(null);
   const [encryptionDismissed, setEncryptionDismissed] = useState(false);
   // Speaker detection is OPT-IN (default off): on real audio its quality hurt
@@ -154,23 +178,30 @@ export default function App() {
   // This computer's tier and speed; null until the first check answers.
   const [device, setDevice] = useState<DeviceProfile | null>(null);
   const [recordHintDismissed, setRecordHintDismissed] = useState(false);
-  // Length of the chosen recording: undefined while reading it, null when unknown.
-  const [selectedDuration, setSelectedDuration] = useState<number | null | undefined>(undefined);
+  // Length of each chosen recording: absent while reading it, null when unknown.
+  const [durations, setDurations] = useState<Partial<Record<string, number | null>>>({});
+  // Bumped when the queue saves a transcript, so an open Transcripts list shows it.
+  const [librarySaves, setLibrarySaves] = useState(0);
+  const queue = useImportQueue((saved) => {
+    // The backend timed this run; pick up the refined estimate.
+    refreshDevice();
+    if (saved) setLibrarySaves((n) => n + 1);
+  });
+  // Something is being transcribed: Import and Record wait for it.
+  const transcribing = progress !== null || queue.running;
 
   function updateModelStatus(packs: PackStatus[]) {
     setInstalledAsrModel(selectAsrModel(packs));
     setModelsChecked(true);
   }
 
-  // Soft advisory on mount: non-Windows builds report `unknown`.
+  // Soft advisory on mount: the backend checks the drive holding the library;
+  // non-Windows builds report `unknown`.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const result = await invoke<EncryptionStatus>(
-          "volume_encryption_status",
-          { path: "." },
-        );
+        const result = await invoke<EncryptionStatus>("volume_encryption_status");
         if (!cancelled) setEncryption(result);
       } catch {
         // Never let an advisory check disrupt the app — leave the banner hidden.
@@ -196,16 +227,20 @@ export default function App() {
   }, [view]);
 
   useEffect(() => {
-    if (!selectedPath) return;
+    if (selection.length === 0) return;
     let cancelled = false;
-    setSelectedDuration(undefined);
-    invoke<number | null>("recording_duration", { path: selectedPath })
-      .then((seconds) => !cancelled && setSelectedDuration(seconds ?? null))
-      .catch(() => !cancelled && setSelectedDuration(null));
+    setDurations({});
+    for (const path of selection) {
+      const found = (seconds: number | null) =>
+        !cancelled && setDurations((known) => ({ ...known, [path]: seconds }));
+      invoke<number | null>("recording_duration", { path })
+        .then((seconds) => found(seconds ?? null))
+        .catch(() => found(null));
+    }
     return () => {
       cancelled = true;
     };
-  }, [selectedPath]);
+  }, [selection]);
 
   // Offer recovery once, at launch: nothing is recording yet.
   useEffect(() => {
@@ -233,6 +268,13 @@ export default function App() {
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const queuedWritesRef = useRef(0);
 
+  // Run `write` after every queued write; later writes wait for it, even if it fails.
+  function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const run = writeQueueRef.current.then(write);
+    writeQueueRef.current = run.catch(() => {});
+    return run;
+  }
+
   // Queue one snapshot for the library. Never rejects; false means the save failed.
   // A write whose transcript was closed or deleted while it waited is dropped.
   function persist(
@@ -241,9 +283,13 @@ export default function App() {
     notesText: string,
   ): Promise<boolean> {
     queuedWritesRef.current += 1;
-    const write = writeQueueRef.current.then(async () => {
+    return enqueueWrite(async () => {
+      // The open transcript as it is now: "Find the file…" may have moved its
+      // recording since this write was queued.
+      const live = metaRef.current;
       if (
-        metaRef.current?.id !== meta.id ||
+        !live ||
+        live.id !== meta.id ||
         (snapshot === savedStateRef.current && notesText === savedNotesRef.current)
       ) {
         queuedWritesRef.current -= 1;
@@ -253,11 +299,11 @@ export default function App() {
       try {
         await invoke("save_session", {
           session: buildSession({
-            id: meta.id,
-            createdAt: meta.createdAt,
+            id: live.id,
+            createdAt: live.createdAt,
             updatedAt: new Date().toISOString(),
-            audioPath: meta.audioPath,
-            diarized: meta.diarized,
+            audioPath: live.audioPath,
+            diarized: live.diarized,
             state: snapshot,
             notes: notesText,
           }),
@@ -280,8 +326,6 @@ export default function App() {
         return false;
       }
     });
-    writeQueueRef.current = write;
-    return write;
   }
 
   // Before leaving a transcript: wait for every queued write, then save the
@@ -325,8 +369,9 @@ export default function App() {
   }, [state, notes, currentSessionMeta, saveCount]);
 
   // Open a saved session from the Library: load its JSON, restore the editor
-  // and audio, and switch to the review view. Audio may be missing if the
-  // referenced source file was moved/deleted.
+  // and audio, and switch to the review view. When the recording can't be
+  // played (moved or deleted, or saved by an older version without approval),
+  // the player says so and offers "Find the file…".
   async function openSession(id: string) {
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
@@ -334,10 +379,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await invoke<{ session: SessionJson; audioAvailable: boolean }>(
-        "load_session",
-        { id },
-      );
+      const res = await invoke<LoadedSession>("load_session", { id });
       savedStateRef.current = res.session.editorState;
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
@@ -354,12 +396,60 @@ export default function App() {
         diarized: res.session.diarized,
       });
       setStatus("idle");
-      setAudioSrc(
-        res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined,
-      );
+      setAudioSrc(res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined);
+      setAudioProblem(audioProblemOf(res));
       setView("transcribe");
     } catch (e) {
       setStatus(`error opening transcript: ${String(e)}`);
+    }
+  }
+
+  // "Find the file…": the backend asks for the recording in its own dialog,
+  // approves it and points the saved transcript at it. The latest correction
+  // is saved first, so it isn't left waiting behind an open dialog. The relink
+  // joins the write queue, and the open transcript takes the new path before
+  // any later write runs, so no save writes the old path back.
+  async function findRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    await flushPendingSave();
+    if (metaRef.current?.id !== id) return;
+    try {
+      await enqueueWrite(async () => {
+        const path = await invoke<string | null>("relink_recording", { id });
+        const meta = metaRef.current;
+        if (!path || meta?.id !== id) return;
+        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
+        setAudioProblem(null);
+        setAudioSrc(convertFileSrc(path));
+        setStatus("idle");
+      });
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
+    }
+  }
+
+  // The player gave up on the recording. If it has gone since the transcript
+  // opened (moved, or its drive unplugged), say so and offer "Find the file…".
+  async function recheckRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      const problem = audioProblemOf(await invoke<LoadedSession>("load_session", { id }));
+      if (problem && metaRef.current?.id === id) setAudioProblem(problem);
+    } catch {
+      // Not saved yet, or unreadable: the player's own message stands.
+    }
+  }
+
+  // "Show in folder", for a recording that is there but won't play.
+  async function showRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      await invoke("show_recording_in_folder", { id });
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
     }
   }
 
@@ -369,17 +459,15 @@ export default function App() {
     const id = metaRef.current?.id ?? "";
     // Deletion joins the write queue: earlier saves finish first, and closing
     // the session inside the queue drops any save queued after it.
-    const deletion = writeQueueRef.current.then(async () => {
-      const report = await invoke<{ deleted: string[]; failed: unknown[] }>(
-        "delete_transcript",
-        { id },
-      );
-      if (report.failed.length === 0) setCurrentSessionMeta(null);
-      return report;
-    });
-    writeQueueRef.current = deletion.catch(() => {});
     try {
-      const report = await deletion;
+      const report = await enqueueWrite(async () => {
+        const result = await invoke<{ deleted: string[]; failed: unknown[] }>(
+          "delete_transcript",
+          { id },
+        );
+        if (result.failed.length === 0) setCurrentSessionMeta(null);
+        return result;
+      });
       if (report.failed.length > 0) {
         setStatus("error deleting transcript: source audio could not be deleted");
         return;
@@ -396,7 +484,9 @@ export default function App() {
 
   // Clear any open transcript and show an empty import card. A running
   // transcription keeps the screen until it finishes, and an edit that cannot be
-  // saved keeps its transcript open (the header shows the failure).
+  // saved keeps its transcript open (the header shows the failure). A queue of
+  // several recordings shows instead while it runs, or while some of it
+  // wasn't saved.
   async function startImport() {
     const leaving = metaRef.current?.id;
     if (progress || !(await flushPendingSave())) {
@@ -408,9 +498,10 @@ export default function App() {
     setHistory(null);
     setAudioSrc(undefined);
     setCurrentSessionMeta(null);
-    setSelectedPath(null);
+    setSelection([]);
     setProgress(null);
     setStatus("idle");
+    queue.clearIfAllSaved();
     setView("transcribe");
   }
 
@@ -453,7 +544,8 @@ export default function App() {
     setTranscriptNote(note);
     notesFileRef.current = fromRecording ? path : null;
     setAudioSrc(convertFileSrc(path));
-    setSelectedPath(null);
+    setAudioProblem(null);
+    setSelection([]);
     const meta = {
       id: newId(),
       createdAt: new Date().toISOString(),
@@ -467,14 +559,14 @@ export default function App() {
     await persist(meta, editorState, newNotes);
   }
 
-  async function chooseRecording() {
+  async function chooseRecordings() {
     if (!asrModel) {
       setStatus("error: install a verified transcription model before choosing a recording");
       return;
     }
     try {
-      const path = await invoke<string | null>("pick_recording");
-      if (typeof path === "string") setSelectedPath(path);
+      const paths = await invoke<string[]>("pick_recordings");
+      if (paths.length > 0) setSelection(paths);
       setStatus("idle");
     } catch (e) {
       setStatus(`error: ${String(e)}`);
@@ -484,13 +576,30 @@ export default function App() {
   async function createTranscript() {
     if (!selectedPath || !asrModel) return;
     const path = selectedPath;
-    await transcribeAndOpen(path, (r) => openNewTranscript(r, path));
+    await transcribeAndOpen(path, transcribeOptions(asrModel), (r) => openNewTranscript(r, path));
+  }
+
+  // Several recordings: transcribe them one at a time into Transcripts.
+  function transcribeChosen() {
+    if (selection.length < 2 || !asrModel || transcribing || recoveringRef.current) return;
+    queue.start(chosen, transcribeOptions(asrModel));
+    setSelection([]);
+    setStatus("idle");
+  }
+
+  // What a transcription is asked for: the speaker options chosen on screen.
+  function transcribeOptions(model: string): TranscribeOptions {
+    return {
+      diarize: detectSpeakers,
+      numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
+      model,
+    };
   }
 
   // Transcribe a recording that has no transcript, with its notes, and open it.
   async function recoverRecording(recording: InterruptedRecording) {
     const path = recording.audioPath;
-    if (recoveringRef.current || progress || recordingActive) return;
+    if (recoveringRef.current || transcribing || recordingActive) return;
     if (!asrModel) {
       setRecoveryError({
         audioPath: path,
@@ -521,7 +630,7 @@ export default function App() {
         setRecoveryError({ audioPath: path, message: `Couldn't recover it: ${String(e)}` });
         return;
       }
-      const done = await transcribeAndOpen(path, (r) =>
+      const done = await transcribeAndOpen(path, transcribeOptions(asrModel), (r) =>
         openNewTranscript(
           { ...r, note: r.note ? `${RECOVERED_NOTE} ${r.note}` : RECOVERED_NOTE },
           path,
@@ -559,29 +668,15 @@ export default function App() {
   // Returns whether it got that far; errors go to the status line.
   async function transcribeAndOpen(
     path: string,
+    options: TranscribeOptions,
     open: (result: NewTranscript) => Promise<void>,
   ): Promise<boolean> {
     setHistory(null);
     setCurrentSessionMeta(null);
-    const numSpeakers = requestedSpeakers(detectSpeakers, speakerCount);
-
-    // Unlisten in `finally` so the progress listener never leaks.
-    let unlisten = () => {};
-    const startedAt = Date.now();
     setStatus("transcribing…");
     setProgress({ fraction: 0, label: "Starting…" });
     try {
-      unlisten = await listen<Progress>("transcribe-progress", (event) => {
-        const elapsedSec = (Date.now() - startedAt) / 1000;
-        setProgress(progressView(event.payload, elapsedSec));
-      });
-
-      const result = await invoke<NewTranscript>("transcribe", {
-        path,
-        diarize: detectSpeakers,
-        numSpeakers,
-        model: asrModel,
-      });
+      const result = await transcribeWithProgress(path, options, setProgress);
       // The backend timed this run; pick up the refined estimate.
       refreshDevice();
       await open(result);
@@ -590,11 +685,12 @@ export default function App() {
       setStatus(`error: ${String(e)}`);
       return false;
     } finally {
-      unlisten();
       setProgress(null);
     }
   }
 
+  const chosen = selection.map((path) => ({ path, durationS: durations[path] }));
+  const chosenTotal = totalLength(chosen.map((c) => c.durationS));
   const showEncryptionWarning =
     encryption && encryption.state !== "encrypted" && !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
@@ -609,6 +705,7 @@ export default function App() {
     <div className="app-shell">
       {/* An open transcript belongs to Transcripts, not to Import recording. */}
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
+      <TitleBar />
 
       <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
         {reviewing ? (
@@ -652,7 +749,7 @@ export default function App() {
             onDismiss={() => setEncryptionDismissed(true)}
             dismissLabel="dismiss encryption warning"
             dismissTestid="dismiss-encryption-warning"
-            style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
+            style={{ marginBottom: "var(--space-4)" }}
           >
             This volume is not confirmed BitLocker-encrypted. For
             client-confidential recordings, store and run on an encrypted volume.{" "}
@@ -662,7 +759,7 @@ export default function App() {
 
         <InterruptedRecordings
           recordings={interrupted}
-          busy={progress !== null || recordingActive || recovering}
+          busy={transcribing || recordingActive || recovering}
           error={recoveryError}
           onRecover={(r) => void recoverRecording(r)}
           onDelete={(r) => void deleteInterrupted(r)}
@@ -671,18 +768,31 @@ export default function App() {
         <div className="page-content">
           {view === "transcribe" ? (
             <>
-              {!state && !progress && (
+              {!state && !progress && queue.items.length > 0 && (
+                <ImportQueue
+                  items={queue.items}
+                  stopping={queue.stopping}
+                  onOpen={(id) => void openSession(id)}
+                  onRetry={queue.retry}
+                  onStop={queue.stopAfterCurrent}
+                  onResume={queue.resume}
+                  onChooseOthers={queue.clear}
+                  onGoToTranscripts={() => navigate("library")}
+                />
+              )}
+
+              {!state && !progress && queue.items.length === 0 && (
                 <section className="import-card">
-                  <h2>Choose a recording to transcribe</h2>
+                  <h2>Choose recordings to transcribe</h2>
                   <p
                     style={{
                       color: "var(--slate-500)",
                       margin: "var(--space-2) 0 var(--space-5)",
-                      maxWidth: 560,
+                      maxWidth: 600,
                     }}
                   >
-                    Supported audio and video files are processed entirely on this
-                    device and saved to Transcripts automatically.
+                    Choose one or several. To choose more than one, hold {MULTI_SELECT_KEY} and
+                    click each file. MP3, M4A, WAV and Teams or Zoom MP4 videos all work.
                   </p>
                   {modelsChecked && !asrModel ? (
                     <Banner
@@ -706,18 +816,28 @@ export default function App() {
                         <div className="field-label">Selected recording</div>
                         <strong title={selectedPath}>{basename(selectedPath)}</strong>
                       </div>
-                      <Button size="sm" onClick={() => void chooseRecording()}>
+                      <Button size="sm" onClick={() => void chooseRecordings()}>
                         Change
                       </Button>
+                    </div>
+                  ) : selection.length > 1 ? (
+                    <div className="selected-recordings">
+                      <div className="selected-recordings-head">
+                        <div className="field-label">{selection.length} recordings selected</div>
+                        <Button size="sm" onClick={() => void chooseRecordings()}>
+                          Change
+                        </Button>
+                      </div>
+                      <ChosenRecordings recordings={chosen} />
                     </div>
                   ) : (
                     <Button
                       variant="primary"
-                      onClick={() => void chooseRecording()}
+                      onClick={() => void chooseRecordings()}
                       disabled={!modelsChecked}
                       style={{ marginBottom: "var(--space-4)" }}
                     >
-                      {modelsChecked ? "Choose recording" : "Checking transcription model…"}
+                      {modelsChecked ? "Choose recordings…" : "Checking transcription model…"}
                     </Button>
                   )}
                   {errorMessage && asrModel && (
@@ -746,22 +866,24 @@ export default function App() {
                     speakerCount={speakerCount}
                     onSpeakerCount={setSpeakerCount}
                   />
-                  {selectedPath && device && selectedDuration !== undefined && (
+                  {selection.length > 0 && device && chosenTotal !== undefined && (
                     <div style={{ marginTop: "var(--space-5)" }}>
                       <ImportEstimate
                         device={device}
-                        durationS={selectedDuration}
+                        durationS={chosenTotal}
                         labelSpeakers={detectSpeakers}
                       />
                     </div>
                   )}
-                  {selectedPath && (
+                  {selection.length > 0 && (
                     <Button
                       variant="primary"
-                      onClick={() => void createTranscript()}
+                      onClick={selectedPath ? () => void createTranscript() : transcribeChosen}
                       style={{ marginTop: "var(--space-5)", minWidth: 180 }}
                     >
-                      Create transcript
+                      {selectedPath
+                        ? "Create transcript"
+                        : `Transcribe ${selection.length} recordings`}
                     </Button>
                   )}
                 </section>
@@ -806,11 +928,6 @@ export default function App() {
                   {errorMessage && (
                     <Banner variant="warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
                       {errorMessage}
-                    </Banner>
-                  )}
-                  {!audioSrc && (
-                    <Banner variant="info" role="note" style={{ marginTop: "var(--space-3)" }}>
-                      The source recording was not found, so playback is unavailable.
                     </Banner>
                   )}
                   {transcriptNote && (
@@ -874,6 +991,10 @@ export default function App() {
                       state={state}
                       setState={setState}
                       audioSrc={audioSrc}
+                      audioProblem={audioProblem}
+                      onFindRecording={() => void findRecording()}
+                      onShowRecording={() => void showRecording()}
+                      onPlaybackFailed={() => void recheckRecording()}
                       diarized={diarized}
                       onUndo={onUndo}
                       onRedo={onRedo}
@@ -895,7 +1016,7 @@ export default function App() {
               speakerCount={speakerCount}
               onSpeakerCount={setSpeakerCount}
               leaveBlocked={leaveBlocked}
-              importRunning={progress !== null}
+              importRunning={transcribing}
               onActiveChange={(active) => {
                 setRecordingActive(active);
                 if (!active) setLeaveBlocked(false);
@@ -908,9 +1029,13 @@ export default function App() {
               }
             />
           ) : view === "models" ? (
-            <Models onPacksChanged={updateModelStatus} device={device} />
+            <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
           ) : (
-            <Library onOpen={(id) => void openSession(id)} onImport={() => void startImport()} />
+            <Library
+              onOpen={(id) => void openSession(id)}
+              onImport={() => void startImport()}
+              changes={librarySaves}
+            />
           )}
         </div>
       </main>

@@ -23,26 +23,41 @@ protects the locally-stored data from device theft/loss.
 
 The app checks BitLocker status on launch and **warns the fee-earner if
 encryption is not confirmed**, so privileged data is not stored unprotected.
-**Implemented:** on launch the app calls the `volume_encryption_status` command,
-which on Windows derives the drive and parses `manage-bde -status`; unless the
-volume is confirmed encrypted it shows a dismissible amber banner advising that
-recordings and transcripts be stored on an encrypted volume (`app/src-tauri/src/system.rs`,
-`app/src/App.tsx`). The check **fails soft** — if `manage-bde` cannot be run it
-reports `unknown` (and still warns), never erroring the app; on macOS/Linux it
-always reports `unknown`.
+**Implemented:** on launch the app calls the `volume_encryption_status` command.
+On Windows it checks the drive holding Folio's data folder (recordings,
+transcripts and model packs; see below), reading the Windows shell property
+`System.Volume.BitLockerProtection`, the value File Explorer uses for its drive
+icons. That works without administrator rights and in any display language.
+Only *on* counts as encrypted. *Off*, *encrypting*, *decrypting*, *suspended*,
+*not encryptable* and *waiting for activation* all show a dismissible amber
+banner advising that recordings and transcripts be stored on an encrypted volume
+(`app/src-tauri/src/system.rs`, `app/src/App.tsx`). The check **fails soft**: if
+Windows reports no state, or the data folder is on a network path, it reports
+`unknown` (and still warns), never erroring the app. On macOS/Linux it always
+reports `unknown`.
 
-**Known limitations (current behaviour):** the app asks about the path `"."`,
-from which no drive letter can be derived, so the check currently always
-reports `unknown` and the banner shows even on an encrypted volume. It also does
-not target the drive holding the library, model cache, or recording, and
-`manage-bde -status` normally requires an elevated (administrator) prompt. Treat
-the banner as a reminder, not as evidence of encryption state.
+**Known limitations:** the check covers the drive holding Folio's data folder
+only. Audio imported from elsewhere (a USB stick, a network share) and exports
+are wherever the user put them. Treat the banner as a reminder, not as evidence
+of the firm's encryption policy.
 
 This is an **advisory** prompt, not an enforcement gate — the firm should still
 enforce BitLocker through its device-management policy (Intune/SCCM) as the
 primary control; the in-app banner is a backstop, not a substitute.
 
 ## Where data is stored
+
+`app_data` below is Folio's per-user data folder:
+
+- **Windows:** `%LOCALAPPDATA%\uk.kindtech.folio` (`AppData\Local`), which roaming
+  profiles and folder redirection don't copy to a server. Earlier versions used
+  `%APPDATA%\uk.kindtech.folio` (`AppData\Roaming`). The first launch of a
+  version with this change moves everything from there into `AppData\Local`
+  and updates the saved paths of recordings made in Folio
+  (`app/src-tauri/src/library.rs`). If a roaming profile was in use, copies
+  already taken to the profile server are not removed by this.
+- **macOS:** `~/Library/Application Support/uk.kindtech.folio`.
+- **Linux:** `~/.local/share/uk.kindtech.folio`.
 
 | Data | Location | Notes |
 | --- | --- | --- |

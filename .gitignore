@@ -40,3 +40,6 @@ frames/
 
 # macOS
 .DS_Store
+
+# Windows diagnostics output (scripts/windows-diagnose.ps1): describes a tester's laptop
+folio-diagnostics-*/

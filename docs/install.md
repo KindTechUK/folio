@@ -1,5 +1,8 @@
 # Install
 
+This is the technical guide. For step-by-step instructions with no terminal commands,
+see [Get started](get-started.md).
+
 ## 1. Download the app
 
 Grab the installer for your OS from the
@@ -53,11 +56,12 @@ installed, otherwise `small.en`, then `medium.en`.
 
 Then:
 
-1. Unzip the pack(s) — each becomes a folder containing `manifest.json` + `weights.bin`.
-2. Open the app's **Models** screen and **Import** each folder.
+1. Leave the `.zip` files as they are: there's nothing to unzip.
+2. Open the app's **Models & settings** screen, click **Choose the file…** (or **Add speaker
+   labels…** for the diarization pack) and pick the `.zip`.
 3. The app verifies the pack (signature + checksum + engine-version gate) and shows
-   ✓ **imported** — or a rejection reason if it fails. Nothing is installed unless it
-   verifies.
+   **Speech model added** — or a rejection reason if it fails. Nothing is installed unless
+   it verifies.
 
 You need **one ASR pack** (Parakeet recommended). Add the diarization pack only if you
 will use *Detect and label speakers*. Verify downloads against `SHA256SUMS` from the

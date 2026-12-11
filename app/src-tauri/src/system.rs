@@ -5,7 +5,7 @@
 //! delete a transcript together with its source recording. The engine writes no
 //! temp files; the recorder writes only the recording itself (`recorder.rs`).
 //!
-//! Everything is network-free. [`parse_manage_bde_status`] and
+//! Everything is network-free. [`volume_encryption_status_in`] and
 //! [`delete_transcript_authorized_in`] are the unit-tested cores (never panic); the
 //! `#[tauri::command]` wrappers add platform paths and native confirmation.
 //! Encryption checks fail SOFT (`Unknown`, never an app error).
@@ -13,13 +13,14 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-/// Volume-encryption verdict from parsing `manage-bde -status <drive>` text.
+/// Whether the volume holding Folio's library is encrypted.
 ///
-/// The `Encrypted`/`Unencrypted` variants are produced only by the Windows
-/// `manage-bde` path (and the unit tests); on non-Windows the command wrapper
-/// always returns `Unknown`, so allow dead-code there to keep dev builds clean.
+/// The `Encrypted`/`Unencrypted` variants come only from the Windows BitLocker
+/// reading (and the unit tests); on non-Windows the command wrapper always
+/// returns `Unknown`, so allow dead-code there to keep dev builds clean.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionState {
@@ -62,60 +63,6 @@ pub struct DeleteReport {
     pub failed: Vec<DeleteFailure>,
 }
 
-/// Parse `manage-bde -status <drive>` text (case-insensitive,
-/// whitespace-collapsed; never panics).
-///
-/// Encrypted only when `Protection Status: Protection On` AND conversion is
-/// complete (`Conversion Status: Fully Encrypted` or `Percentage Encrypted:
-/// 100%`/`100.0%`); suspended protection must never inherit a green status from
-/// the conversion fields.
-///
-/// Unencrypted on any of `Fully Decrypted`, `Percentage Encrypted: 0%`/`0.0%`,
-/// or `Protection Status: Protection Off`. Otherwise
-/// [`EncryptionState::Unknown`].
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn parse_manage_bde_status(output: &str) -> EncryptionState {
-    // Lowercase + collapse runs of whitespace to single spaces so the field
-    // labels in real `manage-bde` output (which pads `Label:` to a column with
-    // many spaces) match our single-spaced needles.
-    let lc: String = {
-        let lower = output.to_lowercase();
-        let mut out = String::with_capacity(lower.len());
-        let mut prev_ws = false;
-        for ch in lower.chars() {
-            if ch.is_whitespace() {
-                if !prev_ws {
-                    out.push(' ');
-                }
-                prev_ws = true;
-            } else {
-                out.push(ch);
-                prev_ws = false;
-            }
-        }
-        out
-    };
-
-    let protection_on = lc.contains("protection status: protection on");
-    let conversion_complete = lc.contains("conversion status: fully encrypted")
-        || lc.contains("percentage encrypted: 100%")
-        || lc.contains("percentage encrypted: 100.0%");
-    let encrypted = protection_on && conversion_complete;
-    if encrypted {
-        return EncryptionState::Encrypted;
-    }
-
-    let unencrypted = lc.contains("fully decrypted")
-        || lc.contains("percentage encrypted: 0%")
-        || lc.contains("percentage encrypted: 0.0%")
-        || lc.contains("protection status: protection off");
-    if unencrypted {
-        return EncryptionState::Unencrypted;
-    }
-
-    EncryptionState::Unknown
-}
-
 /// For each path: if it exists, remove the file
 /// (`remove_file`); a path that is already gone counts as `deleted` (idempotent,
 /// not a failure); anything that genuinely fails to remove lands in `failed`
@@ -143,6 +90,9 @@ pub fn delete_paths(paths: &[String]) -> DeleteReport {
     DeleteReport { deleted, failed }
 }
 
+/// The kinds of recording Folio's file pickers offer.
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"];
+
 const APPROVED_RECORDINGS_FILE: &str = ".approved-recordings";
 
 pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
@@ -165,7 +115,7 @@ pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<Path
     })
 }
 
-fn write_approved_recordings_in(
+pub(crate) fn write_approved_recordings_in(
     library_dir: &Path,
     recordings: &BTreeSet<PathBuf>,
 ) -> Result<(), String> {
@@ -190,14 +140,27 @@ fn write_approved_recordings_in(
 /// rejected so later confirmation and deletion refer to the same filesystem
 /// entry the user selected.
 pub fn approve_recording_in(library_dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let canonical = canonical_recording(path)?;
+    let mut approved = approve_recordings_in(library_dir, [path.to_path_buf()])?;
+    Ok(approved.remove(0))
+}
+
+/// [`approve_recording_in`] for several files picked together, with one write
+/// of the registry. Approves none of them if any is refused.
+fn approve_recordings_in(
+    library_dir: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    let canonical = paths
+        .into_iter()
+        .map(|path| canonical_recording(&path))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut approved = approved_recordings_in(library_dir)?;
-    approved.insert(canonical.clone());
+    approved.extend(canonical.iter().cloned());
     write_approved_recordings_in(library_dir, &approved)?;
     Ok(canonical)
 }
 
-fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| {
         format!(
             "cannot inspect selected recording {}: {error}",
@@ -274,9 +237,8 @@ pub fn delete_transcript_authorized_in<F>(
 where
     F: FnOnce(Option<&Path>, bool) -> bool,
 {
-    let loaded = crate::library::load_session_in(library_dir, id)?;
-    let audio_path = loaded
-        .session
+    let session = crate::library::read_session_in(library_dir, id)?;
+    let audio_path = session
         .get("audioPath")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
@@ -356,119 +318,174 @@ where
     Ok(report)
 }
 
-/// Report the encryption state of the volume holding `path`.
+impl EncryptionStatus {
+    fn new(state: EncryptionState, detail: impl Into<String>) -> Self {
+        EncryptionStatus { state: state.as_str().to_string(), detail: detail.into() }
+    }
+}
+
+/// Report whether the volume holding Folio's library is encrypted.
 ///
-/// On Windows: derive the drive (e.g. `C:`) from `path`, run
-/// `manage-bde -status <drive>`, parse with [`parse_manage_bde_status`], and map
-/// to [`EncryptionStatus`]. If the command cannot run (missing tool, no perms,
-/// odd path), return `state = "unknown"` with an explanatory `detail` — this
-/// check must NEVER error the app.
+/// On Windows: read the library drive's BitLocker state the way Explorer does
+/// for its drive icons ([`bitlocker_protection`]), which needs no administrator
+/// rights and doesn't depend on the display language. Fails SOFT: anything
+/// unreadable is `unknown` with a reason, never an app error.
 ///
-/// On non-Windows (dev/macOS): always `state = "unknown"` with a soft note that
-/// the check is Windows-only.
+/// On non-Windows (dev/macOS): always `unknown`, with a note that the check is
+/// Windows-only.
 #[tauri::command]
-pub fn volume_encryption_status(path: String) -> Result<EncryptionStatus, String> {
+pub async fn volume_encryption_status(app: tauri::AppHandle) -> EncryptionStatus {
     #[cfg(windows)]
     {
-        Ok(windows_encryption_status(&path))
+        let library = match crate::library::library_dir(&app) {
+            Ok(dir) => dir.to_string_lossy().into_owned(),
+            Err(e) => return EncryptionStatus::new(EncryptionState::Unknown, e),
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            volume_encryption_status_in(&library, bitlocker_protection)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            EncryptionStatus::new(EncryptionState::Unknown, format!("encryption check failed: {e}"))
+        })
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
-        Ok(EncryptionStatus {
-            state: EncryptionState::Unknown.as_str().to_string(),
-            detail: "encryption status check is only available on Windows".to_string(),
-        })
+        let _ = app;
+        EncryptionStatus::new(
+            EncryptionState::Unknown,
+            "encryption status check is only available on Windows",
+        )
     }
 }
 
-/// Windows-only worker: derive the drive from `path`, shell out to `manage-bde`,
-/// and parse the result. Fails SOFT to `Unknown` on every error path.
+/// The encryption state of the drive holding `library_dir`, given `read`,
+/// which returns a drive root's `System.Volume.BitLockerProtection` value.
+/// Never panics.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn volume_encryption_status_in(
+    library_dir: &str,
+    read: impl Fn(&str) -> Option<i32>,
+) -> EncryptionStatus {
+    use EncryptionState::{Encrypted, Unencrypted, Unknown};
+    let Some(root) = drive_root(library_dir) else {
+        return EncryptionStatus::new(
+            Unknown,
+            "Folio's library is not on a local drive, so its encryption can't be checked",
+        );
+    };
+    let drive = root.trim_end_matches('\\');
+    // The property's values, as Windows lists them: 1 On, 2 Off, 3 Encrypting,
+    // 4 Decrypting, 5 Suspended, 6 Locked, 7 Not encryptable, 8 Waiting for
+    // activation. Anything else is not a reading.
+    let (state, detail) = match read(&root) {
+        Some(1) | Some(6) => (Encrypted, format!("{drive} is BitLocker-encrypted")),
+        Some(2) => (Unencrypted, format!("BitLocker is off for {drive}")),
+        Some(3) => (Unencrypted, format!("BitLocker is still encrypting {drive}")),
+        Some(4) => (Unencrypted, format!("BitLocker is decrypting {drive}")),
+        Some(5) => (Unencrypted, format!("BitLocker is suspended for {drive}")),
+        Some(7) => (Unencrypted, format!("{drive} can't use BitLocker")),
+        Some(8) => (
+            Unencrypted,
+            format!("BitLocker is waiting for activation on {drive}, so it doesn't protect it yet"),
+        ),
+        _ => (Unknown, format!("Windows did not report BitLocker's state for {drive}")),
+    };
+    EncryptionStatus::new(state, detail)
+}
+
+/// The drive root (`C:\`) of a Windows path, or `None` when the path doesn't
+/// start with a drive letter (a network path, for example).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn drive_root(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut chars = path.chars();
+    let letter = chars.next()?;
+    (letter.is_ascii_alphabetic() && chars.next() == Some(':'))
+        .then(|| format!("{}:\\", letter.to_ascii_uppercase()))
+}
+
+/// A drive root's `System.Volume.BitLockerProtection` (for example `1` for
+/// on), or `None` when Windows doesn't report it.
 #[cfg(windows)]
-fn windows_encryption_status(path: &str) -> EncryptionStatus {
-    let drive = match drive_letter(path) {
-        Some(d) => d,
-        None => {
-            return EncryptionStatus {
-                state: EncryptionState::Unknown.as_str().to_string(),
-                detail: format!("could not derive a drive letter from path: {path}"),
+fn bitlocker_protection(root: &str) -> Option<i32> {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Variant::{VT_I4, VT_UI4};
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, PSGetPropertyKeyFromName, SHGetPropertyStoreFromParsingName, GPS_DEFAULT,
+    };
+
+    // The shell's property system wants COM on this thread. S_OK and S_FALSE
+    // are ours to balance; a thread already in another mode can still be used.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if init.is_err() && init != RPC_E_CHANGED_MODE {
+        return None;
+    }
+    let read = || -> Option<i32> {
+        // SAFETY: plain shell calls with valid, NUL-terminated strings; the
+        // value's type is checked before its union field is read.
+        unsafe {
+            let mut key = PROPERTYKEY::default();
+            PSGetPropertyKeyFromName(w!("System.Volume.BitLockerProtection"), &mut key).ok()?;
+            let store: IPropertyStore =
+                SHGetPropertyStoreFromParsingName(&HSTRING::from(root), None::<&IBindCtx>, GPS_DEFAULT)
+                    .ok()?;
+            let value = store.GetValue(&key).ok()?;
+            let inner = &value.Anonymous.Anonymous;
+            if inner.vt == VT_I4 {
+                Some(inner.Anonymous.lVal)
+            } else if inner.vt == VT_UI4 {
+                i32::try_from(inner.Anonymous.ulVal).ok()
+            } else {
+                None
             }
         }
     };
-
-    let output = std::process::Command::new("manage-bde")
-        .arg("-status")
-        .arg(&drive)
-        .output();
-
-    match output {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let state = parse_manage_bde_status(&text);
-            let detail = match state {
-                EncryptionState::Encrypted => format!("{drive} reported as BitLocker-encrypted"),
-                EncryptionState::Unencrypted => {
-                    format!("{drive} is not BitLocker-encrypted")
-                }
-                EncryptionState::Unknown => {
-                    format!("could not determine encryption status for {drive}")
-                }
-            };
-            EncryptionStatus {
-                state: state.as_str().to_string(),
-                detail,
-            }
-        }
-        Err(e) => EncryptionStatus {
-            state: EncryptionState::Unknown.as_str().to_string(),
-            detail: format!("could not run manage-bde for {drive}: {e}"),
-        },
+    let value = read();
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
     }
+    value
 }
 
-/// Derive a `C:`-style drive spec from a Windows path. Returns `None` when the
-/// path has no recognizable drive prefix.
-#[cfg(windows)]
-fn drive_letter(path: &str) -> Option<String> {
-    let mut chars = path.chars();
-    let first = chars.next()?;
-    let second = chars.next()?;
-    if first.is_ascii_alphabetic() && second == ':' {
-        Some(format!("{}:", first.to_ascii_uppercase()))
-    } else {
-        None
-    }
-}
-
-/// Pick a recording through a backend-owned native dialog and persist its exact
-/// canonical path in a backend-only approval registry. The renderer receives
-/// the path for transcription but cannot add arbitrary registry entries.
+/// Pick one or more recordings through a backend-owned native dialog and
+/// persist each exact canonical path in a backend-only approval registry. The
+/// renderer receives the paths for transcription but cannot add arbitrary
+/// registry entries. An empty list means the dialog was cancelled.
 #[tauri::command]
-pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_recordings(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
             .dialog()
             .file()
-            .add_filter(
-                "Audio",
-                &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-            )
-            .blocking_pick_file();
+            .add_filter("Audio", AUDIO_EXTENSIONS)
+            .blocking_pick_files();
         let Some(selected) = selected else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let path = selected
-            .into_path()
+        let paths = selected
+            .into_iter()
+            .map(|file| file.into_path())
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("selected recording is not a local file: {error}"))?;
-        let approved = approve_recording_in(&library, &path)?;
-        Ok(Some(approved.to_string_lossy().into_owned()))
+        let approved = approve_recordings_in(&library, paths)?;
+        let scope = app.asset_protocol_scope();
+        approved
+            .into_iter()
+            .map(|path| {
+                crate::recorder::allow_playback_of(&scope, &path)?;
+                Ok(path.to_string_lossy().into_owned())
+            })
+            .collect()
     })
     .await
     .map_err(|error| format!("recording-picker task failed: {error}"))?
 }
 
-/// Length in seconds of a recording chosen through [`pick_recording`], read
+/// Length in seconds of a recording chosen through [`pick_recordings`], read
 /// from its header, for the Import page's time estimate. `None` when the file
 /// wasn't chosen there or doesn't declare its length.
 #[tauri::command]
@@ -495,9 +512,8 @@ pub async fn recording_duration(app: tauri::AppHandle, path: String) -> Option<f
 pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<DeleteReport, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let loaded = crate::library::load_session_in(&library, &id)?;
-        let saved_audio = loaded
-            .session
+        let session = crate::library::read_session_in(&library, &id)?;
+        let saved_audio = session
             .get("audioPath")
             .and_then(serde_json::Value::as_str)
             .filter(|path| !path.is_empty())
@@ -524,10 +540,7 @@ pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<Dele
                 let selected = app
                     .dialog()
                     .file()
-                    .add_filter(
-                        "Audio",
-                        &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-                    )
+                    .add_filter("Audio", AUDIO_EXTENSIONS)
                     .blocking_pick_file()
                     .ok_or_else(|| "recording re-authorization was cancelled".to_string())?
                     .into_path()
@@ -581,112 +594,42 @@ mod tests {
         ))
     }
 
-    // --- parse_manage_bde_status --------------------------------------------
+    // --- volume_encryption_status_in ------------------------------------------
 
-    /// Representative `manage-bde -status C:` output for a fully-encrypted,
-    /// protection-on volume → Encrypted.
+    /// The bug: Folio checked `"."`, which names no drive, so an encrypted
+    /// laptop was always reported as unknown. It must read the library's drive.
     #[test]
-    fn parses_encrypted_status() {
-        let sample = "\
-BitLocker Drive Encryption: Configuration Tool version 10.0.19041
-Copyright (C) 2013 Microsoft Corporation. All rights reserved.
-
-Volume C: [OSDisk]
-[OS Volume]
-
-    Size:                 475.43 GB
-    BitLocker Version:    2.0
-    Conversion Status:    Fully Encrypted
-    Percentage Encrypted: 100.0%
-    Encryption Method:    XTS-AES 128
-    Protection Status:    Protection On
-    Lock Status:          Unlocked
-    Identification Field: Unknown
-    Key Protectors:
-        TPM
-        Numerical Password
-";
-        assert_eq!(parse_manage_bde_status(sample), EncryptionState::Encrypted);
+    fn reports_the_library_drive_as_encrypted_when_bitlocker_is_on() {
+        let status = volume_encryption_status_in(
+            r"C:\Users\sam\AppData\Local\uk.kindtech.folio\library",
+            |root| (root == r"C:\").then_some(1),
+        );
+        assert_eq!(status.state, "encrypted", "{}", status.detail);
     }
 
-    /// Representative output for a decrypted/protection-off volume → Unencrypted.
+    /// Suspended (5) and waiting for activation (8) leave the drive readable
+    /// without a key, so neither may count as encrypted.
     #[test]
-    fn parses_unencrypted_status() {
-        let sample = "\
-BitLocker Drive Encryption: Configuration Tool version 10.0.19041
-Copyright (C) 2013 Microsoft Corporation. All rights reserved.
-
-Volume D: [Data]
-[Data Volume]
-
-    Size:                 931.51 GB
-    BitLocker Version:    None
-    Conversion Status:    Fully Decrypted
-    Percentage Encrypted: 0.0%
-    Encryption Method:    None
-    Protection Status:    Protection Off
-    Lock Status:          Unlocked
-    Identification Field: None
-    Key Protectors:       None Found
-";
-        assert_eq!(
-            parse_manage_bde_status(sample),
-            EncryptionState::Unencrypted
-        );
+    fn suspended_or_unactivated_bitlocker_is_unencrypted() {
+        let library = r"C:\Users\sam\AppData\Local\uk.kindtech.folio\library";
+        for value in [5, 8] {
+            let status = volume_encryption_status_in(library, |_| Some(value));
+            assert_eq!(status.state, "unencrypted", "value {value}: {}", status.detail);
+        }
     }
 
-    /// A fully converted volume with protection suspended is not protected at
-    /// rest: `Protection Off` must override the 100% conversion signals.
     #[test]
-    fn suspended_bitlocker_is_not_reported_as_encrypted() {
-        let sample = "\
-Volume C: [OSDisk]
-    Conversion Status:    Fully Encrypted
-    Percentage Encrypted: 100.0%
-    Protection Status:    Protection Off
-";
-        assert_eq!(
-            parse_manage_bde_status(sample),
-            EncryptionState::Unencrypted
-        );
+    fn no_bitlocker_reading_is_unknown() {
+        let status =
+            volume_encryption_status_in(r"C:\Users\sam\AppData\Local\uk.kindtech.folio\library", |_| None);
+        assert_eq!(status.state, "unknown");
     }
 
-    /// Garbage / empty / unrelated text → Unknown, never a panic.
     #[test]
-    fn parses_unknown_for_garbage() {
-        assert_eq!(parse_manage_bde_status(""), EncryptionState::Unknown);
-        assert_eq!(
-            parse_manage_bde_status("ERROR: An unknown error occurred (0x...)"),
-            EncryptionState::Unknown
-        );
-        assert_eq!(
-            parse_manage_bde_status("the quick brown fox"),
-            EncryptionState::Unknown
-        );
-    }
-
-    /// Upper-case output with the full protection + conversion signals parses.
-    #[test]
-    fn parses_case_insensitively() {
-        let sample = "\
-VOLUME C: [OSDISK]
-    CONVERSION STATUS:    FULLY ENCRYPTED
-    PROTECTION STATUS:    PROTECTION ON
-";
-        assert_eq!(parse_manage_bde_status(sample), EncryptionState::Encrypted);
-    }
-
-    /// Incomplete output is not enough to claim the volume is protected.
-    #[test]
-    fn partial_status_is_unknown() {
-        assert_eq!(
-            parse_manage_bde_status("PROTECTION STATUS:    PROTECTION ON"),
-            EncryptionState::Unknown
-        );
-        assert_eq!(
-            parse_manage_bde_status("conversion status: fully encrypted"),
-            EncryptionState::Unknown
-        );
+    fn a_library_on_a_network_path_is_unknown() {
+        let status =
+            volume_encryption_status_in(r"\\fileserver\profiles\sam\uk.kindtech.folio\library", |_| Some(1));
+        assert_eq!(status.state, "unknown");
     }
 
     // --- delete_paths -------------------------------------------------------
@@ -874,7 +817,7 @@ VOLUME C: [OSDISK]
 
         let report = delete_transcript_authorized_in(&library, "legacy", |_, _| true).unwrap();
         assert_eq!(report.deleted, vec![canonical.to_string_lossy()]);
-        assert!(crate::library::load_session_in(&library, "legacy").is_err());
+        assert!(crate::library::read_session_in(&library, "legacy").is_err());
         assert!(other.exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -896,7 +839,7 @@ VOLUME C: [OSDISK]
             false
         });
         assert!(denied.is_err());
-        assert!(crate::library::load_session_in(&library, "missing-audio").is_ok());
+        assert!(crate::library::read_session_in(&library, "missing-audio").is_ok());
 
         delete_transcript_authorized_in(&library, "missing-audio", |path, exists| {
             assert_eq!(path, Some(audio.as_path()));
@@ -904,7 +847,7 @@ VOLUME C: [OSDISK]
             true
         })
         .unwrap();
-        assert!(crate::library::load_session_in(&library, "missing-audio").is_err());
+        assert!(crate::library::read_session_in(&library, "missing-audio").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

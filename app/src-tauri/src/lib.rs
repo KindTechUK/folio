@@ -25,8 +25,12 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(recorder::RecorderState::default())
         .setup(|app| {
-            // Recordings live in app data; playback is granted for that folder
-            // only, at runtime (the static config never names app data).
+            // Before anything reads Folio's data: bring over what earlier
+            // versions left in AppData\Roaming (Windows only in practice).
+            library::move_data_from_roaming(app.handle());
+            // Playback is granted at runtime: the recordings folder, and each
+            // recording chosen in the file picker (the static config names
+            // neither).
             if let Err(e) = recorder::allow_playback(app.handle()) {
                 eprintln!("{e}");
             }
@@ -46,8 +50,10 @@ pub fn run() {
             library::list_sessions,
             library::load_session,
             library::delete_session,
+            library::relink_recording,
+            library::show_recording_in_folder,
             system::volume_encryption_status,
-            system::pick_recording,
+            system::pick_recordings,
             system::recording_duration,
             device::device_profile,
             system::delete_transcript,
@@ -64,6 +70,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// What `tests/playback.rs` needs. Its tests build a Tauri app (`mock_app`),
+/// and on Windows a program that does needs Common Controls v6 in its manifest
+/// (see build.rs), which Cargo can give an integration test but not this
+/// library's own unit-test program.
+#[doc(hidden)]
+pub mod testing {
+    pub use crate::library::{list_sessions_in, load_session_in, save_session_in};
+    pub use crate::recorder::allow_playback_in;
+    pub use crate::system::approve_recording_in;
 }
 
 #[cfg(test)]

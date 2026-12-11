@@ -14,11 +14,13 @@
       {
         "title": "Folio",
         "width": 1000,
-        "height": 720
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 520
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'none'; img-src 'self' asset: data:; media-src 'self' asset: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'",
+      "csp": "default-src 'self'; connect-src 'none'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost blob:; script-src 'self'; style-src 'self' 'unsafe-inline'",
       "assetProtocol": {
         "enable": true,
         "scope": ["$AUDIO/*", "$DOCUMENT/*"]

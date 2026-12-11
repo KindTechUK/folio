@@ -70,6 +70,7 @@ validation:
 
 nav:
   - Home: index.md
+  - Get started: get-started.md
   - Install: install.md
   - Model packs: model-packs.md
   - Build from source: build-from-source.md
