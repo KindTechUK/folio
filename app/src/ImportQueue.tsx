@@ -11,15 +11,15 @@ import { Button } from "./ui";
 // Several recordings chosen at once: transcribed one at a time, each saved to
 // Transcripts as it finishes, without opening it in the editor.
 
-export type QueueStatus = "waiting" | "running" | "saved" | "failed" | "stopped";
+type QueueStatus = "waiting" | "running" | "saved" | "failed" | "stopped";
 
-export interface ChosenRecording {
+interface ChosenRecording {
   path: string;
   /** Length in seconds; null when the file doesn't say, undefined while reading it. */
   durationS: number | null | undefined;
 }
 
-export interface QueueItem extends ChosenRecording {
+interface QueueItem extends ChosenRecording {
   status: QueueStatus;
   /** The latest progress while running. */
   progress: ProgressView | null;
@@ -36,39 +36,57 @@ export interface TranscribeOptions {
 }
 
 /**
- * Transcribe one recording and save it as a new transcript in the library,
- * without opening it. Resolves to the new transcript's id; rejects with the
- * reason it couldn't be transcribed or saved.
+ * Transcribe one recording, reporting progress as the backend sends it.
+ * Rejects with the reason it couldn't be transcribed.
  */
-export async function transcribeToLibrary(
+export async function transcribeWithProgress(
   path: string,
   options: TranscribeOptions,
   onProgress: (progress: ProgressView) => void,
-): Promise<string> {
+): Promise<NewTranscript> {
+  // Unlisten in `finally` so the progress listener never leaks.
   let unlisten = () => {};
   const startedAt = Date.now();
   try {
     unlisten = await listen<Progress>("transcribe-progress", (event) => {
       onProgress(progressView(event.payload, (Date.now() - startedAt) / 1000));
     });
-    const result = await invoke<NewTranscript>("transcribe", { path, ...options });
-    const now = new Date().toISOString();
-    const id = newId();
-    await invoke("save_session", {
-      session: buildSession({
-        id,
-        createdAt: now,
-        updatedAt: now,
-        audioPath: path,
-        diarized: result.speakersLabelled,
-        state: loadTranscript(result.transcript),
-        notes: "",
-      }),
-    });
-    return id;
+    return await invoke<NewTranscript>("transcribe", { path, ...options });
   } finally {
     unlisten();
   }
+}
+
+/**
+ * Transcribe one recording and save it as a new transcript in the library,
+ * without opening it. Resolves to the new transcript's id; rejects with the
+ * reason it couldn't be transcribed or saved.
+ */
+async function transcribeToLibrary(
+  path: string,
+  options: TranscribeOptions,
+  onProgress: (progress: ProgressView) => void,
+): Promise<string> {
+  const result = await transcribeWithProgress(path, options, onProgress);
+  const now = new Date().toISOString();
+  const id = newId();
+  await invoke("save_session", {
+    session: buildSession({
+      id,
+      createdAt: now,
+      updatedAt: now,
+      audioPath: path,
+      diarized: result.speakersLabelled,
+      state: loadTranscript(result.transcript),
+      notes: "",
+    }),
+  });
+  return id;
+}
+
+/** Transcribing, or waiting its turn. */
+function pending(item: QueueItem): boolean {
+  return item.status === "running" || item.status === "waiting";
 }
 
 /**
@@ -133,8 +151,7 @@ export function useImportQueue(onTranscribed: (saved: boolean) => void) {
     items,
     stopping,
     /** Something is transcribing or waiting its turn. */
-    running: items.some((item) => item.status === "running" || item.status === "waiting"),
-    isRunning: () => runningRef.current,
+    running: items.some(pending),
     start(chosen: ChosenRecording[], options: TranscribeOptions) {
       if (runningRef.current) return;
       optionsRef.current = options;
@@ -172,14 +189,14 @@ export function useImportQueue(onTranscribed: (saved: boolean) => void) {
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov"]);
 
 /** "M4A audio", "MP4 video". */
-export function recordingKind(path: string): string {
+function recordingKind(path: string): string {
   const ext = /\.([^./\\]+)$/.exec(path)?.[1];
   if (!ext) return "Recording";
   return `${ext.toUpperCase()} ${VIDEO_EXTENSIONS.has(ext.toLowerCase()) ? "video" : "audio"}`;
 }
 
 /** "0:24", "1:00:00". */
-export function recordingLength(seconds: number): string {
+function recordingLength(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -233,7 +250,8 @@ function RecordingRow({
   children,
 }: {
   item: ChosenRecording;
-  nameId: string;
+  /** The name's id, for buttons in `children` to point at. */
+  nameId?: string;
   children?: React.ReactNode;
 }) {
   const name = basename(item.path);
@@ -257,11 +275,10 @@ function RecordingRow({
 
 /** The recordings chosen together, before they are transcribed. */
 export function ChosenRecordings({ recordings }: { recordings: ChosenRecording[] }) {
-  const id = useId();
   return (
     <ul className="queue-list" aria-label="Chosen recordings">
-      {recordings.map((r, i) => (
-        <RecordingRow key={r.path} item={r} nameId={`${id}-${i}`} />
+      {recordings.map((r) => (
+        <RecordingRow key={r.path} item={r} />
       ))}
     </ul>
   );
@@ -345,7 +362,7 @@ export function ImportQueue({
   const total = items.length;
   const saved = items.filter((item) => item.status === "saved").length;
   const failed = items.filter((item) => item.status === "failed").length;
-  const busy = items.some((item) => item.status === "running" || item.status === "waiting");
+  const busy = items.some(pending);
   const stopped = items.some((item) => item.status === "stopped");
 
   let heading = `Transcribing ${total} recordings`;
@@ -353,23 +370,17 @@ export function ImportQueue({
   else if (!busy && failed) heading = `Finished: ${saved} saved, ${failed} couldn't be transcribed`;
   else if (!busy) heading = `Finished: all ${saved} saved to Transcripts`;
 
-  const done = items.reduce(
-    (sum, item) =>
-      sum +
-      (item.status === "saved" || item.status === "failed"
-        ? 1
-        : item.status === "running"
-          ? (item.progress?.fraction ?? 0)
-          : 0),
-    0,
-  );
+  // Finished recordings, and how far the running one has got.
+  const finished = saved + failed;
+  const done =
+    finished + (items.find((item) => item.status === "running")?.progress?.fraction ?? 0);
 
   return (
     <section className="import-card queue-card" data-testid="import-queue">
       <div className="queue-head" aria-live="polite">
         <h2>{heading}</h2>
         <span className="tabular">
-          {saved + failed} of {total} done
+          {finished} of {total} done
         </span>
       </div>
       <div className="queue-bar queue-overall">

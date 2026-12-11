@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
-import { progressView } from "./progress";
-import type { Progress, ProgressView } from "./progress";
+import type { ProgressView } from "./progress";
 import {
   initHistory,
   pushHistory,
@@ -30,7 +28,8 @@ import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
 import InterruptedRecordings, { RECOVERED_NOTE } from "./InterruptedRecordings";
 import type { InterruptedRecording, RecoveryError } from "./InterruptedRecordings";
-import { ChosenRecordings, ImportQueue, useImportQueue } from "./ImportQueue";
+import { ChosenRecordings, ImportQueue, transcribeWithProgress, useImportQueue } from "./ImportQueue";
+import type { TranscribeOptions } from "./ImportQueue";
 
 const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   library: {
@@ -62,6 +61,14 @@ type SaveStatus = "saved" | "saving" | "error";
 // The key held to choose several files in the picker.
 const MULTI_SELECT_KEY =
   typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "Command" : "Ctrl";
+
+// Recordings' total length: undefined while any is being read, null when any
+// file doesn't say.
+function totalLength(lengths: (number | null | undefined)[]): number | null | undefined {
+  if (lengths.includes(undefined)) return undefined;
+  if (lengths.includes(null)) return null;
+  return (lengths as number[]).reduce((sum, s) => sum + s, 0);
+}
 
 interface OpenSessionMeta {
   id: string;
@@ -156,7 +163,6 @@ export default function App() {
   const [recordHintDismissed, setRecordHintDismissed] = useState(false);
   // Length of each chosen recording: absent while reading it, null when unknown.
   const [durations, setDurations] = useState<Partial<Record<string, number | null>>>({});
-  const selectedDuration = selectedPath ? durations[selectedPath] : undefined;
   // Bumped when the queue saves a transcript, so an open Transcripts list shows it.
   const [librarySaves, setLibrarySaves] = useState(0);
   const queue = useImportQueue((saved) => {
@@ -499,28 +505,30 @@ export default function App() {
   async function createTranscript() {
     if (!selectedPath || !asrModel) return;
     const path = selectedPath;
-    await transcribeAndOpen(path, (r) => openNewTranscript(r, path));
+    await transcribeAndOpen(path, transcribeOptions(asrModel), (r) => openNewTranscript(r, path));
   }
 
   // Several recordings: transcribe them one at a time into Transcripts.
   function transcribeChosen() {
     if (selection.length < 2 || !asrModel || transcribing || recoveringRef.current) return;
-    queue.start(
-      selection.map((path) => ({ path, durationS: durations[path] })),
-      {
-        diarize: detectSpeakers,
-        numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
-        model: asrModel,
-      },
-    );
+    queue.start(chosen, transcribeOptions(asrModel));
     setSelection([]);
     setStatus("idle");
+  }
+
+  // What a transcription is asked for: the speaker options chosen on screen.
+  function transcribeOptions(model: string): TranscribeOptions {
+    return {
+      diarize: detectSpeakers,
+      numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
+      model,
+    };
   }
 
   // Transcribe a recording that has no transcript, with its notes, and open it.
   async function recoverRecording(recording: InterruptedRecording) {
     const path = recording.audioPath;
-    if (recoveringRef.current || progress || queue.isRunning() || recordingActive) return;
+    if (recoveringRef.current || transcribing || recordingActive) return;
     if (!asrModel) {
       setRecoveryError({
         audioPath: path,
@@ -551,7 +559,7 @@ export default function App() {
         setRecoveryError({ audioPath: path, message: `Couldn't recover it: ${String(e)}` });
         return;
       }
-      const done = await transcribeAndOpen(path, (r) =>
+      const done = await transcribeAndOpen(path, transcribeOptions(asrModel), (r) =>
         openNewTranscript(
           { ...r, note: r.note ? `${RECOVERED_NOTE} ${r.note}` : RECOVERED_NOTE },
           path,
@@ -589,29 +597,15 @@ export default function App() {
   // Returns whether it got that far; errors go to the status line.
   async function transcribeAndOpen(
     path: string,
+    options: TranscribeOptions,
     open: (result: NewTranscript) => Promise<void>,
   ): Promise<boolean> {
     setHistory(null);
     setCurrentSessionMeta(null);
-    const numSpeakers = requestedSpeakers(detectSpeakers, speakerCount);
-
-    // Unlisten in `finally` so the progress listener never leaks.
-    let unlisten = () => {};
-    const startedAt = Date.now();
     setStatus("transcribing…");
     setProgress({ fraction: 0, label: "Starting…" });
     try {
-      unlisten = await listen<Progress>("transcribe-progress", (event) => {
-        const elapsedSec = (Date.now() - startedAt) / 1000;
-        setProgress(progressView(event.payload, elapsedSec));
-      });
-
-      const result = await invoke<NewTranscript>("transcribe", {
-        path,
-        diarize: detectSpeakers,
-        numSpeakers,
-        model: asrModel,
-      });
+      const result = await transcribeWithProgress(path, options, setProgress);
       // The backend timed this run; pick up the refined estimate.
       refreshDevice();
       await open(result);
@@ -620,19 +614,12 @@ export default function App() {
       setStatus(`error: ${String(e)}`);
       return false;
     } finally {
-      unlisten();
       setProgress(null);
     }
   }
 
-  // The chosen recordings' total length: undefined while any is being read,
-  // null when any file doesn't say.
-  const chosenLengths = selection.map((path) => durations[path]);
-  const chosenTotal = chosenLengths.includes(undefined)
-    ? undefined
-    : chosenLengths.includes(null)
-      ? null
-      : chosenLengths.reduce<number>((sum, s) => sum + (s ?? 0), 0);
+  const chosen = selection.map((path) => ({ path, durationS: durations[path] }));
+  const chosenTotal = totalLength(chosen.map((c) => c.durationS));
   const showEncryptionWarning =
     encryption && encryption.state !== "encrypted" && !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
@@ -769,9 +756,7 @@ export default function App() {
                           Change
                         </Button>
                       </div>
-                      <ChosenRecordings
-                        recordings={selection.map((path) => ({ path, durationS: durations[path] }))}
-                      />
+                      <ChosenRecordings recordings={chosen} />
                     </div>
                   ) : (
                     <Button
@@ -809,25 +794,7 @@ export default function App() {
                     speakerCount={speakerCount}
                     onSpeakerCount={setSpeakerCount}
                   />
-                  {selectedPath && device && selectedDuration !== undefined && (
-                    <div style={{ marginTop: "var(--space-5)" }}>
-                      <ImportEstimate
-                        device={device}
-                        durationS={selectedDuration}
-                        labelSpeakers={detectSpeakers}
-                      />
-                    </div>
-                  )}
-                  {selectedPath && (
-                    <Button
-                      variant="primary"
-                      onClick={() => void createTranscript()}
-                      style={{ marginTop: "var(--space-5)", minWidth: 180 }}
-                    >
-                      Create transcript
-                    </Button>
-                  )}
-                  {selection.length > 1 && device && chosenTotal !== undefined && (
+                  {selection.length > 0 && device && chosenTotal !== undefined && (
                     <div style={{ marginTop: "var(--space-5)" }}>
                       <ImportEstimate
                         device={device}
@@ -836,13 +803,15 @@ export default function App() {
                       />
                     </div>
                   )}
-                  {selection.length > 1 && (
+                  {selection.length > 0 && (
                     <Button
                       variant="primary"
-                      onClick={transcribeChosen}
+                      onClick={selectedPath ? () => void createTranscript() : transcribeChosen}
                       style={{ marginTop: "var(--space-5)", minWidth: 180 }}
                     >
-                      Transcribe {selection.length} recordings
+                      {selectedPath
+                        ? "Create transcript"
+                        : `Transcribe ${selection.length} recordings`}
                     </Button>
                   )}
                 </section>

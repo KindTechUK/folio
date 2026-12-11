@@ -137,9 +137,22 @@ pub(crate) fn write_approved_recordings_in(
 /// rejected so later confirmation and deletion refer to the same filesystem
 /// entry the user selected.
 pub fn approve_recording_in(library_dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let canonical = canonical_recording(path)?;
+    let mut approved = approve_recordings_in(library_dir, [path.to_path_buf()])?;
+    Ok(approved.remove(0))
+}
+
+/// [`approve_recording_in`] for several files picked together, with one write
+/// of the registry. Approves none of them if any is refused.
+fn approve_recordings_in(
+    library_dir: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    let canonical = paths
+        .into_iter()
+        .map(|path| canonical_recording(&path))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut approved = approved_recordings_in(library_dir)?;
-    approved.insert(canonical.clone());
+    approved.extend(canonical.iter().cloned());
     write_approved_recordings_in(library_dir, &approved)?;
     Ok(canonical)
 }
@@ -454,16 +467,18 @@ pub async fn pick_recordings(app: tauri::AppHandle) -> Result<Vec<String>, Strin
         let Some(selected) = selected else {
             return Ok(Vec::new());
         };
-        let scope = app.asset_protocol_scope();
-        selected
+        let paths = selected
             .into_iter()
-            .map(|file| {
-                let path = file
-                    .into_path()
-                    .map_err(|error| format!("selected recording is not a local file: {error}"))?;
-                let approved = approve_recording_in(&library, &path)?;
-                crate::recorder::allow_playback_of(&scope, &approved)?;
-                Ok(approved.to_string_lossy().into_owned())
+            .map(|file| file.into_path())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("selected recording is not a local file: {error}"))?;
+        let approved = approve_recordings_in(&library, paths)?;
+        let scope = app.asset_protocol_scope();
+        approved
+            .into_iter()
+            .map(|path| {
+                crate::recorder::allow_playback_of(&scope, &path)?;
+                Ok(path.to_string_lossy().into_owned())
             })
             .collect()
     })
