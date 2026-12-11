@@ -413,6 +413,16 @@ td {
   gap: var(--space-2);
 }
 
+/* Zoomed in, the actions wrap onto their own lines, and a label wraps,
+   rather than being clipped at the window edge. */
+.draft-header-actions {
+  flex-wrap: wrap;
+}
+
+.draft-header-actions .btn {
+  white-space: normal;
+}
+
 .draft-meta {
   margin-top: 3px;
   color: var(--slate-500);

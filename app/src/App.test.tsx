@@ -341,6 +341,28 @@ describe("App import flow", () => {
     expect(await screen.findByText(SAVE_FAILED, { selector: '[role="status"]' })).toBeInTheDocument();
   });
 
+  it("announces a failed save again when the retry after the next edit also fails", async () => {
+    saveSession = () => Promise.reject(new Error("disk full"));
+
+    render(<App />);
+    await importAndCreate();
+    const region = await screen.findByText(SAVE_FAILED, { selector: '[role="status"]' });
+    // A screen reader announces a live region when its text changes.
+    const announced: string[] = [];
+    new MutationObserver(() => announced.push(region.textContent ?? "")).observe(region, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+
+    fireEvent.doubleClick(screen.getByTestId("paragraph"));
+    const editor = screen.getByTestId("edit-sent-0");
+    fireEvent.change(editor, { target: { value: "The corrected transcript." } });
+    fireEvent.blur(editor);
+
+    await waitFor(() => expect(announced).toContain(SAVE_FAILED));
+  });
+
   it("shows no encryption notice where the check is unsupported", async () => {
     encryptionStatus = {
       state: "unsupported",

@@ -320,6 +320,10 @@ export default function App() {
     if (saveStatus === "error") {
       saveFailedRef.current = true;
       setSaveAnnouncement(SAVE_FAILED);
+    } else if (saveStatus === "saving" && saveFailedRef.current) {
+      // Empty the region while retrying, so a retry that fails too is a fresh
+      // change that screen readers announce.
+      setSaveAnnouncement("");
     } else if (saveStatus === "saved" && saveFailedRef.current) {
       saveFailedRef.current = false;
       setSaveAnnouncement(SAVE_LABELS.saved);
