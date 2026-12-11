@@ -27,6 +27,7 @@ import type { DeviceProfile } from "./Device";
 import type { FinishedRecording, NewTranscript } from "./Record";
 import SpeakerOptions, { requestedSpeakers } from "./SpeakerOptions";
 import Sidebar from "./Sidebar";
+import TitleBar from "./TitleBar";
 import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
 import InterruptedRecordings, { RECOVERED_NOTE } from "./InterruptedRecordings";
@@ -677,6 +678,7 @@ export default function App() {
     <div className="app-shell">
       {/* An open transcript belongs to Transcripts, not to Import recording. */}
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
+      <TitleBar />
 
       <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
         {reviewing ? (
@@ -720,7 +722,7 @@ export default function App() {
             onDismiss={() => setEncryptionDismissed(true)}
             dismissLabel="dismiss encryption warning"
             dismissTestid="dismiss-encryption-warning"
-            style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
+            style={{ marginBottom: "var(--space-4)" }}
           >
             This volume is not confirmed BitLocker-encrypted. For
             client-confidential recordings, store and run on an encrypted volume.{" "}
