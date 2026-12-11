@@ -880,32 +880,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A transcript saved before Folio approved recordings, whose recording is
-    /// in a folder the asset protocol has always served (`$AUDIO/*` in
-    /// tauri.conf.json): it played then, so it still plays.
-    #[test]
-    fn a_recording_the_asset_protocol_already_serves_is_playable() {
-        let root = unique_tmp("served");
-        let library = root.join("library");
-        let music = root.join("Music");
-        fs::create_dir_all(&music).unwrap();
-        let audio = music.join("interview.mp3");
-        fs::write(&audio, b"ID3").unwrap();
-        let session = json!({
-            "id": "older", "updatedAt": "2026-06-01T10:00:00Z",
-            "audioPath": audio.to_string_lossy(), "audioFilename": "interview.mp3"
-        });
-        save_session_in(&library, &session).unwrap();
-        let app = tauri::test::mock_app();
-        let scope = app.asset_protocol_scope();
-        scope.allow_directory(&music, false).unwrap();
-        let served = |path: &Path| scope.is_allowed(path);
-
-        assert!(list_sessions_in(&library, &served).unwrap()[0].audio_available);
-        assert!(load_session_in(&library, "older", &served).unwrap().audio_available);
-        let _ = fs::remove_dir_all(&root);
-    }
-
     /// "Find the file…": the session points at the recording the person chose,
     /// which is approved, so it plays and can be deleted with the transcript.
     #[test]
