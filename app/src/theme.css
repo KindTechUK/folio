@@ -830,8 +830,30 @@ td {
   color: var(--slate-600);
 }
 
-/* Narrow windows: the reason needs the room more than disabled controls do. */
+/* Narrow windows: the controls wrap under the clock rather than run off the
+   edge, and when nothing can play, the reason needs the room more than
+   disabled controls do. */
 @media (max-width: 820px) {
+  .transport-bar {
+    height: auto;
+    min-height: 68px;
+  }
+
+  .transport-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+
+  .transport-clock {
+    flex-basis: auto;
+  }
+
+  .transport-row .transport-controls {
+    flex: 0 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
   .transport-problem .transport-controls {
     display: none;
   }

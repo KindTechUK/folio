@@ -8,7 +8,8 @@
 //! `segments`.
 //!
 //! Filesystem logic lives in `*_in(dir, …)` cores that never panic on bad
-//! input; the `#[tauri::command]` wrappers only resolve the library dir.
+//! input; the `#[tauri::command]` wrappers only resolve the library dir (and,
+//! where playback matters, ask the asset protocol what it serves).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -93,13 +94,21 @@ fn str_field(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// Whether the asset protocol serves a path, as the player would ask for it.
+/// The commands pass the app's asset-protocol scope, whose static part
+/// (`$AUDIO/*`, `$DOCUMENT/*` in `tauri.conf.json`) played recordings before
+/// Folio approved them one by one.
+pub type Served<'a> = &'a dyn Fn(&Path) -> bool;
+
 /// The canonical path of `audio_path` when the player may load it: a regular
-/// file, not a symlink, that Folio's own file picker approved or that sits in
-/// Folio's recordings folder. These are exactly the files the asset protocol is
-/// allowed to serve (see `recorder::allow_playback_in`).
+/// file, not a symlink, that Folio's own file picker approved, that sits in
+/// Folio's recordings folder, or that the asset protocol's static scope already
+/// serves (`served`). These are exactly the files the asset protocol is allowed
+/// to serve (see `recorder::allow_playback_in`).
 pub(crate) fn playable_recording(
     library: &Path,
     approved: &BTreeSet<PathBuf>,
+    served: Served,
     audio_path: &str,
 ) -> Option<PathBuf> {
     if audio_path.is_empty() {
@@ -109,13 +118,19 @@ pub(crate) fn playable_recording(
     let in_recordings = crate::recorder::recordings_dir(library)
         .canonicalize()
         .is_ok_and(|dir| canonical.parent() == Some(dir.as_path()));
-    (in_recordings || approved.contains(&canonical)).then_some(canonical)
+    (in_recordings || approved.contains(&canonical) || served(Path::new(audio_path)))
+        .then_some(canonical)
 }
 
 /// `(exists, playable)` for a session's `audioPath`.
-fn audio_status(library: &Path, approved: &BTreeSet<PathBuf>, audio_path: &str) -> (bool, bool) {
+fn audio_status(
+    library: &Path,
+    approved: &BTreeSet<PathBuf>,
+    served: Served,
+    audio_path: &str,
+) -> (bool, bool) {
     let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
-    (exists, exists && playable_recording(library, approved, audio_path).is_some())
+    (exists, exists && playable_recording(library, approved, served, audio_path).is_some())
 }
 
 /// The approved recordings, or none when the registry can't be read: an
@@ -154,12 +169,12 @@ pub fn save_session_in(dir: &Path, value: &Value) -> Result<(), String> {
 /// strings sort chronologically). Reads only `*.json` (not in-flight `*.tmp`);
 /// SKIPS any that fail to read/parse or lack a string `id` (corrupt-tolerant,
 /// never panics). Returns `[]` when `dir` is absent.
-pub fn list_sessions_in(dir: &Path) -> Result<Vec<SessionMeta>, String> {
+pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, String> {
     let mut out: Vec<SessionMeta> = Vec::new();
     let approved = approved_or_none(dir);
     for value in stored_sessions(dir) {
         let audio_path = str_field(&value, "audioPath");
-        let (audio_exists, audio_available) = audio_status(dir, &approved, &audio_path);
+        let (audio_exists, audio_available) = audio_status(dir, &approved, served, &audio_path);
         out.push(SessionMeta {
             id: str_field(&value, "id"),
             created_at: str_field(&value, "createdAt"),
@@ -198,21 +213,25 @@ fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
         .filter(|value| value.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
 }
 
-/// Load the full session `<dir>/<id>.json`. Rejects unsafe ids,
-/// errors if the file is absent or unparseable, and reports whether its
-/// recording can be played and still exists. Returns the EXACT stored body
-/// untouched.
-pub fn load_session_in(dir: &Path, id: &str) -> Result<LoadedSession, String> {
+/// Read the full session `<dir>/<id>.json`: the EXACT stored body, untouched.
+/// Rejects unsafe ids, and errors if the file is absent or unparseable.
+pub fn read_session_in(dir: &Path, id: &str) -> Result<Value, String> {
     if !is_safe_id(id) {
         return Err(format!("unsafe session id: {id:?}"));
     }
     let path = dir.join(format!("{id}.json"));
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("cannot read session {id}: {e}"))?;
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("session {id} is not valid JSON: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("session {id} is not valid JSON: {e}"))
+}
+
+/// Load session `id` for the editor: its body (see [`read_session_in`]) and
+/// whether its recording can be played and still exists.
+pub fn load_session_in(dir: &Path, id: &str, served: Served) -> Result<LoadedSession, String> {
+    let value = read_session_in(dir, id)?;
     let audio_path = str_field(&value, "audioPath");
-    let (audio_exists, audio_available) = audio_status(dir, &approved_or_none(dir), &audio_path);
+    let (audio_exists, audio_available) =
+        audio_status(dir, &approved_or_none(dir), served, &audio_path);
     Ok(LoadedSession {
         audio_available,
         audio_exists,
@@ -226,7 +245,7 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<LoadedSession, String> {
 /// session's `audioPath` and `audioFilename` rewritten, so a refused choice
 /// leaves the session as it was. Returns the recording's canonical path.
 pub fn relink_recording_in(library: &Path, id: &str, selected: &Path) -> Result<PathBuf, String> {
-    let mut session = load_session_in(library, id)?.session;
+    let mut session = read_session_in(library, id)?;
     let Some(fields) = session.as_object_mut() else {
         return Err(format!("session {id} is not a JSON object"));
     };
@@ -268,14 +287,16 @@ pub fn save_session(app: tauri::AppHandle, session: Value) -> Result<(), String>
 #[tauri::command]
 pub fn list_sessions(app: tauri::AppHandle) -> Result<Vec<SessionMeta>, String> {
     let dir = library_dir(&app)?;
-    list_sessions_in(&dir)
+    let scope = app.asset_protocol_scope();
+    list_sessions_in(&dir, &|path| scope.is_allowed(path))
 }
 
 /// Load one saved session by id, with its audio-availability flag.
 #[tauri::command]
 pub fn load_session(app: tauri::AppHandle, id: String) -> Result<LoadedSession, String> {
     let dir = library_dir(&app)?;
-    load_session_in(&dir, &id)
+    let scope = app.asset_protocol_scope();
+    load_session_in(&dir, &id, &|path| scope.is_allowed(path))
 }
 
 /// Delete one saved session by id (idempotent).
@@ -293,7 +314,7 @@ pub fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
 pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Option<String>, String> {
     let library = library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let saved = str_field(&load_session_in(&library, &id)?.session, "audioFilename");
+        let saved = str_field(&read_session_in(&library, &id)?, "audioFilename");
         let mut dialog = app
             .dialog()
             .file()
@@ -317,13 +338,15 @@ pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Optio
 
 /// "Show in folder": open the folder holding session `id`'s recording, with
 /// the recording selected. Only the session's saved path is shown, and only
-/// when it's a recording Folio can play (approved, or in the recordings folder).
+/// when it's a recording Folio can play (see [`playable_recording`]).
 #[tauri::command]
 pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let library = library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let audio_path = str_field(&load_session_in(&library, &id)?.session, "audioPath");
-        let recording = playable_recording(&library, &approved_or_none(&library), &audio_path)
+        let audio_path = str_field(&read_session_in(&library, &id)?, "audioPath");
+        let scope = app.asset_protocol_scope();
+        let served = |path: &Path| scope.is_allowed(path);
+        let recording = playable_recording(&library, &approved_or_none(&library), &served, &audio_path)
             .ok_or_else(|| "This transcript's recording can't be shown.".to_string())?;
         reveal_in_folder(&recording)
     })
@@ -360,9 +383,18 @@ fn reveal_in_folder(recording: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot open the Finder: {error}"))
 }
 
+/// Open the folder holding `recording` in the desktop's file manager. There is
+/// no portable way to select the file there, so only the folder opens.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn reveal_in_folder(_recording: &Path) -> Result<(), String> {
-    Err("Show in folder isn't available on this system.".to_string())
+fn reveal_in_folder(recording: &Path) -> Result<(), String> {
+    let folder = recording
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", recording.display()))?;
+    std::process::Command::new("xdg-open")
+        .arg(folder)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open the file manager: {error}"))
 }
 
 /// Move everything in `old` into `new`, one item at a time, then point saved
@@ -530,7 +562,7 @@ mod tests {
     }
 
     fn audio_path(library: &Path, id: &str) -> String {
-        str_field(&load_session_in(library, id).unwrap().session, "audioPath")
+        str_field(&read_session_in(library, id).unwrap(), "audioPath")
     }
 
     /// The bug: Folio kept everything in AppData\Roaming, which roaming
@@ -630,6 +662,11 @@ mod tests {
         ))
     }
 
+    /// An asset protocol whose static scope serves nothing.
+    fn not_served(_: &Path) -> bool {
+        false
+    }
+
     /// save → list → load round-trip: two sessions persist, list returns both
     /// with the right fields, and load returns the EXACT stored body (nested
     /// `editorState` intact).
@@ -661,7 +698,7 @@ mod tests {
         save_session_in(&dir, &s1).unwrap();
         save_session_in(&dir, &s2).unwrap();
 
-        let metas = list_sessions_in(&dir).unwrap();
+        let metas = list_sessions_in(&dir, &not_served).unwrap();
         assert_eq!(metas.len(), 2, "both sessions listed");
 
         let alpha = metas.iter().find(|m| m.id == "alpha").unwrap();
@@ -675,9 +712,9 @@ mod tests {
         assert_eq!(beta.segments, 5);
 
         // load returns the EXACT stored Value, editorState untouched.
-        let loaded = load_session_in(&dir, "alpha").unwrap();
-        assert_eq!(loaded.session, s1, "loaded body must equal stored body");
-        assert_eq!(loaded.session["editorState"]["cursor"], json!(3));
+        let loaded = read_session_in(&dir, "alpha").unwrap();
+        assert_eq!(loaded, s1, "loaded body must equal stored body");
+        assert_eq!(loaded["editorState"]["cursor"], json!(3));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -701,7 +738,7 @@ mod tests {
         save_session_in(&dir, &older).unwrap();
         save_session_in(&dir, &newer).unwrap();
 
-        let metas = list_sessions_in(&dir).unwrap();
+        let metas = list_sessions_in(&dir, &not_served).unwrap();
         assert_eq!(metas.len(), 2);
         assert_eq!(metas[0].id, "newer", "newest updatedAt must sort first");
         assert_eq!(metas[1].id, "older");
@@ -724,7 +761,7 @@ mod tests {
         save_session_in(&dir, &good).unwrap();
         fs::write(dir.join("garbage.json"), b"not json at all {{{").unwrap();
 
-        let metas = list_sessions_in(&dir).unwrap();
+        let metas = list_sessions_in(&dir, &not_served).unwrap();
         assert_eq!(metas.len(), 1, "only the valid session is listed");
         assert_eq!(metas[0].id, "good");
 
@@ -742,11 +779,11 @@ mod tests {
             "audioPath": "", "audioFilename": "", "diarized": false, "segments": 0
         });
         save_session_in(&dir, &s).unwrap();
-        assert!(load_session_in(&dir, "gone").is_ok());
+        assert!(read_session_in(&dir, "gone").is_ok());
 
         delete_session_in(&dir, "gone").unwrap();
-        assert!(load_session_in(&dir, "gone").is_err(), "session removed");
-        assert!(list_sessions_in(&dir).unwrap().is_empty(), "session no longer listed");
+        assert!(read_session_in(&dir, "gone").is_err(), "session removed");
+        assert!(list_sessions_in(&dir, &not_served).unwrap().is_empty(), "session no longer listed");
 
         // Second delete of the same id is still Ok (idempotent).
         delete_session_in(&dir, "gone").expect("double delete must be Ok");
@@ -762,11 +799,11 @@ mod tests {
 
         let evil = json!({ "id": "../evil" });
         assert!(save_session_in(&dir, &evil).is_err(), "save must reject ../evil");
-        assert!(load_session_in(&dir, "../evil").is_err(), "load must reject ../evil");
+        assert!(read_session_in(&dir, "../evil").is_err(), "load must reject ../evil");
         assert!(delete_session_in(&dir, "../evil").is_err(), "delete must reject ../evil");
         // Separator-bearing and empty ids too.
-        assert!(load_session_in(&dir, "sub/dir").is_err());
-        assert!(load_session_in(&dir, "").is_err());
+        assert!(read_session_in(&dir, "sub/dir").is_err());
+        assert!(read_session_in(&dir, "").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -795,12 +832,12 @@ mod tests {
         save_session_in(&dir, &present).unwrap();
         save_session_in(&dir, &missing).unwrap();
 
-        let loaded_present = load_session_in(&dir, "present").unwrap();
+        let loaded_present = load_session_in(&dir, "present", &not_served).unwrap();
         assert!(loaded_present.audio_available, "real audio file → available");
-        let loaded_missing = load_session_in(&dir, "missing").unwrap();
+        let loaded_missing = load_session_in(&dir, "missing", &not_served).unwrap();
         assert!(!loaded_missing.audio_available, "bogus path → unavailable");
 
-        let metas = list_sessions_in(&dir).unwrap();
+        let metas = list_sessions_in(&dir, &not_served).unwrap();
         assert!(metas.iter().find(|m| m.id == "present").unwrap().audio_available);
         assert!(!metas.iter().find(|m| m.id == "missing").unwrap().audio_available);
 
@@ -822,11 +859,37 @@ mod tests {
         });
         save_session_in(&dir, &session).unwrap();
 
-        let metas = list_sessions_in(&dir).unwrap();
+        let metas = list_sessions_in(&dir, &not_served).unwrap();
 
         assert!(!metas[0].audio_available, "never approved, so not playable");
         assert!(metas[0].audio_exists, "but it is there, so not missing");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A transcript saved before Folio approved recordings, whose recording is
+    /// in a folder the asset protocol has always served (`$AUDIO/*` in
+    /// tauri.conf.json): it played then, so it still plays.
+    #[test]
+    fn a_recording_the_asset_protocol_already_serves_is_playable() {
+        let root = unique_tmp("served");
+        let library = root.join("library");
+        let music = root.join("Music");
+        fs::create_dir_all(&music).unwrap();
+        let audio = music.join("interview.mp3");
+        fs::write(&audio, b"ID3").unwrap();
+        let session = json!({
+            "id": "older", "updatedAt": "2026-06-01T10:00:00Z",
+            "audioPath": audio.to_string_lossy(), "audioFilename": "interview.mp3"
+        });
+        save_session_in(&library, &session).unwrap();
+        let app = tauri::test::mock_app();
+        let scope = app.asset_protocol_scope();
+        scope.allow_directory(&music, false).unwrap();
+        let served = |path: &Path| scope.is_allowed(path);
+
+        assert!(list_sessions_in(&library, &served).unwrap()[0].audio_available);
+        assert!(load_session_in(&library, "older", &served).unwrap().audio_available);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// "Find the file…": the session points at the recording the person chose,
@@ -849,7 +912,7 @@ mod tests {
 
         let canonical = found.canonicalize().unwrap();
         assert_eq!(relinked, canonical);
-        let saved = load_session_in(&library, "moved").unwrap();
+        let saved = load_session_in(&library, "moved", &not_served).unwrap();
         assert_eq!(saved.session["audioPath"], json!(canonical.to_string_lossy()));
         assert_eq!(saved.session["audioFilename"], json!("test-speech.mp3"));
         assert_eq!(saved.session["editorState"], json!({ "sentences": [] }));
@@ -878,7 +941,7 @@ mod tests {
 
         assert!(relink_recording_in(&library, "moved", &link).is_err());
 
-        assert_eq!(load_session_in(&library, "moved").unwrap().session, session);
+        assert_eq!(read_session_in(&library, "moved").unwrap(), session);
         assert!(crate::system::approved_recordings_in(&library).unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }

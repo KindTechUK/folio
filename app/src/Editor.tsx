@@ -143,6 +143,8 @@ export interface EditorProps {
   onFindRecording?: () => void;
   /** "Show in folder": for a recording that is there but won't load. */
   onShowRecording?: () => void;
+  /** The player gave up on `audioSrc`: the recording may have gone since it loaded. */
+  onPlaybackFailed?: () => void;
   /**
    * Whether the transcript was produced with speaker diarization. When `false`
    * (the default — paragraph QA mode) the document renders as plain pause-based
@@ -164,6 +166,7 @@ export default function Editor({
   audioProblem = null,
   onFindRecording,
   onShowRecording,
+  onPlaybackFailed,
   diarized = false,
   onUndo,
   onRedo,
@@ -202,6 +205,17 @@ export default function Editor({
   useEffect(() => {
     if (!unavailable) setWordNote(false);
   }, [unavailable]);
+
+  // A known problem takes over from the player's own failure, so once it is
+  // fixed the recording gets a fresh try, even at the same path.
+  useEffect(() => {
+    if (audioProblem) setFailure(null);
+  }, [audioProblem]);
+
+  function fail(src: string, code: number | undefined): void {
+    setFailure({ src, reason: failureReason(code) });
+    onPlaybackFailed?.();
+  }
 
   const turns = useMemo(() => groupTurns(state), [state]);
   const paragraphs = useMemo(
@@ -335,7 +349,7 @@ export default function Editor({
       // Paused again before it started: not a failure.
       if (error instanceof DOMException && error.name === "AbortError") return;
       const unsupported = error instanceof DOMException && error.name === "NotSupportedError";
-      if (src) setFailure({ src, reason: failureReason(unsupported ? 4 : undefined) });
+      if (src) fail(src, unsupported ? 4 : undefined);
     });
   }
 
@@ -459,9 +473,7 @@ export default function Editor({
           data-testid="audio"
           onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
           onDurationChange={(e) => setDuration(e.currentTarget.duration)}
-          onError={(e) =>
-            setFailure({ src: audioSrc, reason: failureReason(e.currentTarget.error?.code) })
-          }
+          onError={(e) => fail(audioSrc, e.currentTarget.error?.code)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
         />

@@ -86,6 +86,19 @@ interface EncryptionStatus {
   detail: string;
 }
 
+// Mirrors the Rust `LoadedSession` struct returned by `load_session`.
+interface LoadedSession {
+  session: SessionJson;
+  audioAvailable: boolean;
+  audioExists: boolean;
+}
+
+/** Why a loaded transcript's recording can't be played, or null when it can. */
+function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
+  if (loaded.audioAvailable) return null;
+  return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
+}
+
 export default function App() {
   const [view, setView] = useState<View>("library");
   const [status, setStatus] = useState<string>("idle");
@@ -340,11 +353,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await invoke<{
-        session: SessionJson;
-        audioAvailable: boolean;
-        audioExists: boolean;
-      }>("load_session", { id });
+      const res = await invoke<LoadedSession>("load_session", { id });
       savedStateRef.current = res.session.editorState;
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
@@ -361,13 +370,8 @@ export default function App() {
         diarized: res.session.diarized,
       });
       setStatus("idle");
-      const audioPath = res.session.audioPath;
-      setAudioSrc(res.audioAvailable ? convertFileSrc(audioPath) : undefined);
-      setAudioProblem(
-        res.audioAvailable
-          ? null
-          : { kind: res.audioExists ? "notApproved" : "missing", path: audioPath },
-      );
+      setAudioSrc(res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined);
+      setAudioProblem(audioProblemOf(res));
       setView("transcribe");
     } catch (e) {
       setStatus(`error opening transcript: ${String(e)}`);
@@ -375,12 +379,15 @@ export default function App() {
   }
 
   // "Find the file…": the backend asks for the recording in its own dialog,
-  // approves it and points the saved transcript at it. It joins the write
-  // queue, and the open transcript takes the new path before any later write
-  // runs, so no save writes the old path back.
+  // approves it and points the saved transcript at it. The latest correction
+  // is saved first, so it isn't left waiting behind an open dialog. The relink
+  // joins the write queue, and the open transcript takes the new path before
+  // any later write runs, so no save writes the old path back.
   async function findRecording() {
     const id = metaRef.current?.id;
     if (!id) return;
+    await flushPendingSave();
+    if (metaRef.current?.id !== id) return;
     const relink = writeQueueRef.current.then(async () => {
       const path = await invoke<string | null>("relink_recording", { id });
       const meta = metaRef.current;
@@ -398,6 +405,19 @@ export default function App() {
       setStatus("idle");
     } catch (e) {
       setStatus(`error: ${String(e)}`);
+    }
+  }
+
+  // The player gave up on the recording. If it has gone since the transcript
+  // opened (moved, or its drive unplugged), say so and offer "Find the file…".
+  async function recheckRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      const problem = audioProblemOf(await invoke<LoadedSession>("load_session", { id }));
+      if (problem && metaRef.current?.id === id) setAudioProblem(problem);
+    } catch {
+      // Not saved yet, or unreadable: the player's own message stands.
     }
   }
 
@@ -922,6 +942,7 @@ export default function App() {
                       audioProblem={audioProblem}
                       onFindRecording={() => void findRecording()}
                       onShowRecording={() => void showRecording()}
+                      onPlaybackFailed={() => void recheckRecording()}
                       diarized={diarized}
                       onUndo={onUndo}
                       onRedo={onRedo}

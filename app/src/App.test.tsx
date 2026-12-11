@@ -920,6 +920,67 @@ describe("Playing the recording", () => {
     expect(invokeMock).toHaveBeenCalledWith("relink_recording", { id: "second" });
     expect(screen.queryByText("Can't play this recording")).not.toBeInTheDocument();
   });
+
+  it("saves the latest correction before asking for the recording", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: false, audioExists: false }];
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({ session: SECOND_SESSION, audioAvailable: false, audioExists: false });
+      }
+      if (command === "relink_recording") return Promise.resolve(null);
+      return commands(command, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-second"));
+    await screen.findByTestId("paragraph");
+
+    correctTo("Corrected before the picker.");
+    fireEvent.click(screen.getByRole("button", { name: "Find the file…" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("relink_recording", { id: "second" }),
+    );
+    const order = invokeMock.mock.calls.map(([command]) => command);
+    expect(order).toContain("save_session");
+    expect(order.indexOf("save_session")).toBeLessThan(order.indexOf("relink_recording"));
+    expect(savedTexts()[0]).toBe("Corrected before the picker.");
+  });
+
+  it("offers to find a recording that disappears while its transcript is open", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
+    let onDisk = true;
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({
+          session: SECOND_SESSION,
+          audioAvailable: onDisk,
+          audioExists: onDisk,
+        });
+      }
+      if (command === "relink_recording") return Promise.resolve("/recordings/second.wav");
+      return commands(command, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-second"));
+    const audio = await screen.findByTestId("audio");
+
+    onDisk = false;
+    fireEvent.error(audio);
+
+    const find = await screen.findByRole("button", { name: "Find the file…" });
+    expect(screen.getByRole("status", { name: "Transcript playback" })).toHaveTextContent(
+      "It isn't at /recordings/second.wav any more.",
+    );
+
+    // The drive is back: the same file is found where it was, and plays.
+    fireEvent.click(find);
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav"),
+    );
+    expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+  });
 });
 
 describe("Recordings without a transcript", () => {
