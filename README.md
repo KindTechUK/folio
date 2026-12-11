@@ -6,14 +6,13 @@ A transcription app that runs entirely on your own computer: an interview or a m
 
 ## Try it
 
-1. Download the installer for your computer from the
+1. Download the full installer for your computer from the
    [latest release](https://github.com/KindTechUK/folio/releases/latest):
    macOS on Apple Silicon (`.dmg`), Windows (`-setup.exe`) or Linux
-   (`.AppImage` or `.deb`).
-2. From the same release, download the Parakeet model pack
-   (`asr-parakeet-tdt-0.6b-v2.zip`, about 480 MB). Don't unzip it.
-3. Open Folio, go to **Models & settings**, click **Choose the file…** and pick the zip.
-4. Open an audio file and transcribe it.
+   (`.AppImage` or `.deb`). It includes the speech model, so it's about 520 MB.
+   The smaller `_app-only` installers are for updates.
+2. Install it and open Folio.
+3. Open an audio file and transcribe it.
 
 The installers are not signed yet, so your computer warns you the first time
 you open Folio. The [install guide](https://kindtechuk.github.io/folio/install/)

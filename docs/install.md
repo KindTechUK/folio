@@ -6,13 +6,23 @@ see [Get started](get-started.md).
 ## 1. Download the app
 
 Grab the installer for your OS from the
-[**Releases**](https://github.com/KindTechUK/folio/releases) page:
+[**Releases**](https://github.com/KindTechUK/folio/releases) page. Each OS has two:
 
-| OS | Asset |
-|----|-------|
-| macOS (Apple Silicon) | `Folio_<version>_aarch64.dmg` |
-| Windows x64 | `Folio_<version>_x64-setup.exe` (NSIS) |
-| Linux x64 | `Folio_<version>_amd64.AppImage` or `Folio_<version>_amd64.deb` |
+| OS | Full installer (includes the models) | App only (for updates) |
+|----|-------|-------|
+| macOS (Apple Silicon) | `Folio_<version>_aarch64.dmg` | `Folio_<version>_aarch64_app-only.dmg` |
+| Windows x64 | `Folio_<version>_x64-setup.exe` (NSIS) | `Folio_<version>_x64-setup_app-only.exe` |
+| Linux x64 | `Folio_<version>_amd64.AppImage` or `.deb` | `Folio_<version>_amd64_app-only.AppImage` or `.deb` |
+
+The **full installer** includes the signed Parakeet speech pack and the speaker-labels
+pack (about 510 MB between them). On first launch the app verifies them and copies them
+into its packs folder, so it can transcribe straight away. It's the only file a computer
+needs, so for machines without internet access, copy it from a USB drive or a file share.
+The app never uses the network, during install or after.
+
+The **app-only installer** leaves the packs out. The app keeps the packs it already has
+when it's updated, so use it for updates, unless the release notes say a release changes
+the speech model. On a new machine, it needs a pack imported (step 2).
 
 There is no build for Intel Macs yet.
 
@@ -39,10 +49,13 @@ launch. This is expected.
     Make the AppImage executable: `chmod +x *.AppImage`, then run it. The `.deb`
     installs with `sudo apt install ./*.deb`.
 
-## 2. Import a model pack
+## 2. Import a model pack (optional)
 
-The app ships **without** model weights — you import a signed pack once. From the same
-release, download the packs you need (each is a `.zip` of `manifest.json` + `weights.bin`):
+The full installer already includes Parakeet and the speaker-labels pack. Import a pack
+if you installed the app-only file on a new machine. Folio uses Parakeet whenever it has
+it, so a Whisper pack only takes over on a machine set up with the app-only file and no
+Parakeet pack. From the same release, download the packs you need (each is a `.zip` of
+`manifest.json` + `weights.bin`):
 
 | Pack | Use it for | Download |
 |------|-----------|----------|

@@ -87,6 +87,16 @@ from upstream [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) weight
 | `asr-whisper-medium.en` | asr | Whisper medium.en (int8) + Silero VAD | MIT |
 | `diarization-pyannote-campplus` | diarization | pyannote segmentation-3.0 + 3D-Speaker CAM++ | MIT AND Apache-2.0 |
 
+The full installers include `asr-parakeet-tdt-0.6b-v2` and `diarization-pyannote-campplus`,
+unzipped, in the app's resources (`included-models/`). On first launch the app copies each
+one into its packs folder through a hidden staging folder, verifies the copy and only then
+moves it into place, so the packs survive an update with the app-only installer. It skips a
+pack whose folder already holds the copy it came with, or a verified pack of the same or a newer
+version, so a pack you imported from a newer release stays, and one that's lost its weights is
+replaced. A copy that doesn't verify is deleted, as an import is. Models &
+settings marks the packs it copied as **Came with Folio**. For a dev build, set
+`KINDTECH_INCLUDED_PACKS_DIR` to a folder of unzipped packs to do the same.
+
 No LLM pack ships yet. The candidate from spike S5 is `llm-qwen3-4b-instruct-2507`
 (Qwen3-4B-Instruct-2507, Q4_0 GGUF from `unsloth/Qwen3-4B-Instruct-2507-GGUF`,
 Apache-2.0, about 2.4 GB).
