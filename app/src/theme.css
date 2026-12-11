@@ -183,14 +183,9 @@ td {
   min-height: 0;
   padding: var(--space-5);
   /* The page scrolls here rather than the window, so on Windows the
-     scrollbar starts below the title bar instead of beside Close. This box
-     has a fixed height and really scrolls, so the sticky toolbar and
-     transport bar pin to it. That is why overflow-x was clip when the window
-     scrolled: hidden made this a scroll container that never scrolled, and
-     the bars had nothing to pin to. Next to overflow-y: auto, clip computes
-     to hidden. */
-  overflow-x: clip;
-  overflow-y: auto;
+     scrollbar starts below the title bar instead of beside Close, and the
+     sticky toolbar and transport bar pin to this box. */
+  overflow: hidden auto;
 }
 
 /* Under the title bar the page needs little top padding of its own. */
@@ -250,7 +245,6 @@ td {
 }
 
 .caption-button:focus-visible {
-  border-radius: 0;
   box-shadow: inset var(--ring);
 }
 
@@ -406,13 +400,18 @@ td {
     height: 22px;
   }
 
-  .sidebar-name {
+  /* Hidden as .sr-only: still read out, not shown. */
+  .sidebar-name,
+  .nav-hint {
     position: absolute;
     width: 1px;
     height: 1px;
+    padding: 0;
+    margin: -1px;
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
+    border: 0;
   }
 
   .sidebar-nav {
@@ -422,6 +421,7 @@ td {
 
   .nav-item,
   .sidebar-privacy {
+    position: relative;
     width: 44px;
     height: 44px;
     justify-content: center;
@@ -429,15 +429,11 @@ td {
     border-radius: var(--radius);
   }
 
-  .nav-item:hover {
+  .nav-item:not([aria-current="page"]):hover {
     background: var(--slate-100);
   }
 
-  .nav-item[aria-current="page"] {
-    background: var(--accent-soft);
-  }
-
-  .sidebar .nav-icon {
+  .nav-icon {
     display: block;
   }
 
@@ -465,14 +461,6 @@ td {
     opacity: 1;
   }
 
-  .nav-hint {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-  }
-
   .sidebar-divider {
     width: 32px;
     margin: 6px 0;
@@ -481,10 +469,6 @@ td {
   .sidebar-footer {
     display: flex;
     justify-content: center;
-  }
-
-  .sidebar-privacy {
-    position: relative;
   }
 
   .sidebar-note {
@@ -509,10 +493,6 @@ td {
 
 .transcript-workspace {
   padding: 0 var(--space-5);
-}
-
-.transcript-workspace .page-content {
-  max-width: none;
 }
 
 .draft-header {
