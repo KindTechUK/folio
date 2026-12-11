@@ -21,6 +21,8 @@ export type PackStatus = {
   attribution: string;
   verified: boolean;
   reason: string | null;
+  /** Verified, and the same model as one Folio came with (full installer). */
+  included?: boolean;
 };
 
 /** Mirrors the Rust `ImportProgress`, sent as `pack-import-progress`. */
@@ -89,6 +91,13 @@ export function selectAsrModel(packs: PackStatus[]): string | null {
   if (ids.some((id) => id.includes("small"))) return "small.en";
   if (ids.some((id) => id.includes("medium"))) return "medium.en";
   return null;
+}
+
+/** The verified speech pack Folio uses: the one `selectAsrModel` picks. */
+function speechPack(packs: PackStatus[]): PackStatus | undefined {
+  const part = selectAsrModel(packs)?.replace(".en", "");
+  if (!part) return undefined;
+  return packs.find((pack) => pack.verified && pack.task === "asr" && pack.id.toLocaleLowerCase().includes(part));
 }
 
 function speechModelName(packs: PackStatus[]): string | null {
@@ -223,7 +232,9 @@ export default function Models({
   }
 
   const speechModel = speechModelName(packs);
+  const speechIncluded = speechPack(packs)?.included === true;
   const speakersInstalled = packs.some((p) => p.verified && p.task === "diarization");
+  const speakersIncluded = packs.some((p) => p.verified && p.task === "diarization" && p.included);
   const speechJob = job?.card === "speech" ? job : null;
   const speakerJob = job?.card === "speakers" ? job : null;
 
@@ -263,7 +274,10 @@ export default function Models({
             <AddedIcon />
             <div>
               <div className="model-card-title">{speechModel}</div>
-              <div className="model-card-text">{GENUINE}</div>
+              <div className="model-card-text">
+                {speechIncluded && "Came with Folio. "}
+                {GENUINE}
+              </div>
             </div>
           </div>
           <div className="model-card-actions">
@@ -278,9 +292,10 @@ export default function Models({
       <>
         {refused}
         <p className="model-card-text">
-          Folio needs its speech model before it can transcribe. Download <b>{SPEECH_PACK}</b> from the
-          Folio release page on GitHub (github.com/KindTechUK/folio/releases), then choose it here.
-          There’s no need to unzip it.
+          Folio needs its speech model before it can transcribe. The full Folio installer includes
+          it. If you installed the app-only version, download <b>{SPEECH_PACK}</b> from the Folio
+          release page on GitHub (github.com/KindTechUK/folio/releases), then choose it here. There’s
+          no need to unzip it.
         </p>
         <div className="model-card-actions">
           <Button variant="primary" disabled={busy} onClick={() => void chooseFile("speech")}>
@@ -293,6 +308,7 @@ export default function Models({
 
   function speakerSummary() {
     if (speakerJob?.outcome?.kind === "added") return `Shows who said what. ${GENUINE} ${deleteNote(speakerJob)}`;
+    if (speakersIncluded) return `Shows who said what. Came with Folio: ${GENUINE}`;
     if (speakersInstalled) return `Shows who said what. Added: ${GENUINE}`;
     return `Shows who said what. Download ${SPEAKER_PACK} from the same page and add it the same way.`;
   }
