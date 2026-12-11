@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -53,6 +53,31 @@ const SPEECH_MODEL_NAMES: Record<string, string> = {
   "small.en": "Whisper small, English",
   "medium.en": "Whisper medium, English",
 };
+
+/** The import under way, or the one that just ended. It lives outside the view:
+ *  someone can go to another page while a pack is added and come back to its
+ *  bar, rather than to a picker that would start a second import. */
+let currentJob: Job | null = null;
+const jobListeners = new Set<() => void>();
+
+function updateJob(next: (job: Job | null) => Job | null) {
+  currentJob = next(currentJob);
+  jobListeners.forEach((listener) => listener());
+}
+
+function subscribeToJob(listener: () => void) {
+  jobListeners.add(listener);
+  return () => void jobListeners.delete(listener);
+}
+
+/** The open view's `refresh`, so an import that outlives the view that started
+ *  it updates the one showing. */
+let refreshOpenView: (() => Promise<void>) | null = null;
+
+/** The card for a pack's task: what someone chose it from doesn't matter. */
+function cardFor(pack: PackStatus): Card {
+  return pack.task === "diarization" ? "speakers" : "speech";
+}
 
 export function selectAsrModel(packs: PackStatus[]): string | null {
   const ids = packs
@@ -135,7 +160,7 @@ export default function Models({
   const [packs, setPacks] = useState<PackStatus[]>([]);
   // Whether the first look at the installed packs has answered.
   const [listed, setListed] = useState(false);
-  const [job, setJob] = useState<Job | null>(null);
+  const job = useSyncExternalStore(subscribeToJob, () => currentJob);
   const [listError, setListError] = useState("");
 
   async function refresh() {
@@ -153,16 +178,26 @@ export default function Models({
 
   useEffect(() => {
     void refresh();
+    // An import that ended is told once, in the view open when it ended (or
+    // the next one); one still running stays for the next view.
+    return () => updateJob((current) => (current?.outcome ? null : current));
   }, []);
+
+  useEffect(() => {
+    refreshOpenView = refresh;
+    return () => {
+      if (refreshOpenView === refresh) refreshOpenView = null;
+    };
+  });
 
   const busy = job !== null && !job.outcome;
 
   async function addPack(card: Card, path: string) {
-    setJob({ card, file: fileName(path), progress: { phase: "unpacking", fraction: 0 } });
+    updateJob(() => ({ card, file: fileName(path), progress: { phase: "unpacking", fraction: 0 } }));
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listen<ImportProgress>("pack-import-progress", (event) =>
-        setJob((current) => (current && !current.outcome ? { ...current, progress: event.payload } : current)),
+        updateJob((current) => (current && !current.outcome ? { ...current, progress: event.payload } : current)),
       );
     } catch {
       // Progress is a nicety: the import goes ahead without it.
@@ -172,10 +207,12 @@ export default function Models({
       const outcome: Job["outcome"] = pack.verified
         ? { kind: "added", pack }
         : { kind: "refused", reason: `It isn’t a genuine Folio model pack: ${pack.reason ?? "verification failed"}.` };
-      setJob((current) => current && { ...current, outcome });
-      await refresh();
+      // An added pack shows on the card for its task, whichever card it was chosen from.
+      updateJob((current) => current && { ...current, card: pack.verified ? cardFor(pack) : current.card, outcome });
+      // With no view open, this closed one's refresh still tells App about the pack.
+      await (refreshOpenView ?? refresh)();
     } catch (e) {
-      setJob((current) => current && { ...current, outcome: { kind: "refused", reason: String(e) } });
+      updateJob((current) => current && { ...current, outcome: { kind: "refused", reason: String(e) } });
     } finally {
       unlisten?.();
     }
@@ -202,9 +239,7 @@ export default function Models({
           <div className="model-added">
             <AddedIcon />
             <div>
-              <div className="model-added-title">
-                {pack.task === "diarization" ? "Speaker labels added" : "Speech model added"}
-              </div>
+              <div className="model-added-title">Speech model added</div>
               <div className="model-card-text">
                 {name}. Folio checked its signature, so it’s the genuine model. {deleteNote(speechJob)}
               </div>

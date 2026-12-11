@@ -122,4 +122,47 @@ describe("Models view", () => {
       srcDir: "/Users/sam/Desktop/asr-parakeet-tdt-0.6b-v2.zip",
     });
   });
+
+  it("an import still running on coming back to Models & settings keeps its bar, then shows the result", async () => {
+    let installed: PackStatus[] = [];
+    let finish: (pack: PackStatus) => void = () => {};
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve(installed);
+      if (cmd === "import_model_pack") return new Promise<PackStatus>((resolve) => (finish = resolve));
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    openMock.mockResolvedValue("/Users/sam/Downloads/asr-parakeet-tdt-0.6b-v2.zip");
+
+    const left = render(<Models />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose the file…" }));
+    await screen.findByRole("progressbar", { name: "Adding asr-parakeet-tdt-0.6b-v2.zip" });
+    left.unmount();
+    render(<Models />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "Adding asr-parakeet-tdt-0.6b-v2.zip" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose the file…" })).not.toBeInTheDocument();
+
+    installed = [verified];
+    finish(verified);
+
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+    expect(await screen.findByText(/✓ verified/)).toBeInTheDocument();
+  });
+
+  it("a speech pack chosen from Add speaker labels… shows as the speech model, not as speaker labels", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "import_model_pack") return Promise.resolve(verified);
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    openMock.mockResolvedValue("/Users/sam/Downloads/asr-parakeet-tdt-0.6b-v2.zip");
+
+    render(<Models />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add speaker labels…" }));
+
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+    expect(screen.queryByText("✓ Added")).not.toBeInTheDocument();
+  });
 });

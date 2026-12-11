@@ -8,7 +8,7 @@
 //! `weights.bin` (matching the `modelpack` crate's one-sha256-per-pack model and
 //! the `fixtures/modelpack/cases/*` layout, which double as test packs).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -358,12 +358,19 @@ fn pack_entries<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> Result<PackEntr
     Ok(entries)
 }
 
+/// The most bytes a pack's `manifest.json` may unpack to. A real one is under a
+/// kilobyte; checking a manifest reads it into memory whole, so a zip mustn't
+/// unpack a huge one before its signature is checked.
+const MANIFEST_MAX_BYTES: u64 = 1 << 20;
+
 /// Stream the zip entry `name` into the new file `to`, calling `on_write` with
-/// the bytes written by each chunk. The entry's CRC is checked as it's read.
+/// the bytes written by each chunk, and refusing an entry that unpacks to more
+/// than `limit` bytes. The entry's CRC is checked as it's read.
 fn unpack_entry<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     name: &str,
     to: &Path,
+    limit: u64,
     on_write: &mut dyn FnMut(u64),
 ) -> Result<(), String> {
     let mut entry = archive
@@ -372,6 +379,7 @@ fn unpack_entry<R: Read + Seek>(
     let mut out =
         std::fs::File::create(to).map_err(|e| format!("writing {}: {e}", to.display()))?;
     let mut buf = vec![0u8; 1 << 20];
+    let mut written = 0u64;
     loop {
         let n = match entry.read(&mut buf) {
             Ok(0) => break,
@@ -379,6 +387,10 @@ fn unpack_entry<R: Read + Seek>(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("unpacking {name}: {e}")),
         };
+        written += n as u64;
+        if written > limit {
+            return Err(format!("This file isn't a Folio model pack: its {name} is too big."));
+        }
         out.write_all(&buf[..n])
             .map_err(|e| format!("writing {}: {e}", to.display()))?;
         on_write(n as u64);
@@ -389,9 +401,10 @@ fn unpack_entry<R: Read + Seek>(
 /// Import a pack from its release `.zip`, with nothing to unzip first. Finds
 /// the pack in the zip (see [`pack_entries`]), unpacks its two files into the
 /// staging folder `packs_dir/.importing-<name>`, and verifies them there.
-/// Verified: the staging folder is renamed to `packs_dir/<name>`, or its files
-/// replace that pack's when it's already installed, and the verified status is
-/// returned. Rejected: the staging folder is deleted and the rejected status
+/// Verified: the staging folder is renamed to `packs_dir/<name>`, replacing
+/// that pack whole when it's already installed (see [`install`]), and the
+/// verified status is returned. An import of a pack that's already being
+/// imported is refused. Rejected: the staging folder is deleted and the rejected status
 /// returned (fail closed). `<name>` is the zip's top folder, else the zip's
 /// file name without `.zip`. `on_progress` hears each step.
 pub fn import_pack_zip_in(
@@ -414,6 +427,9 @@ pub fn import_pack_zip_in(
         .ok_or_else(|| "This file's name can't be a pack's name.".to_string())?;
 
     let staging = packs_dir.join(format!(".importing-{name}"));
+    let Some(_claim) = StagingClaim::take(&staging) else {
+        return Err(format!("Folio is already adding {name}. Wait for it to finish, then try again."));
+    };
     let _ = std::fs::remove_dir_all(&staging); // left by an import that stopped
     std::fs::create_dir_all(&staging)
         .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
@@ -428,20 +444,57 @@ pub fn import_pack_zip_in(
 
     on_progress(ImportProgress { phase: "finishing", fraction: CHECK_END });
     let dest = packs_dir.join(&name);
-    let installed = if dest.is_dir() {
-        ["manifest.json", "weights.bin"]
-            .iter()
-            .try_for_each(|file| rename_retrying(&staging.join(file), &dest.join(file)))
-            .and_then(|()| std::fs::remove_dir_all(&staging))
-    } else {
-        rename_retrying(&staging, &dest)
-    };
-    if let Err(e) = installed {
+    if let Err(e) = install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}"))) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("cannot install the pack into {}: {e}", dest.display()));
     }
     on_progress(ImportProgress { phase: "finishing", fraction: 1.0 });
     Ok(PackStatus { dir: name, ..status })
+}
+
+/// The staging folders of the imports under way. Two imports of one pack would
+/// share its staging folder, and one could install files only the other had
+/// verified, so the second is refused while the first runs.
+static IMPORTING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// An import's hold on its staging folder, let go when dropped.
+struct StagingClaim(PathBuf);
+
+impl StagingClaim {
+    /// The hold on `staging`, or `None` while another import has it.
+    fn take(staging: &Path) -> Option<Self> {
+        let mut importing = IMPORTING.lock().unwrap_or_else(|e| e.into_inner());
+        importing
+            .insert(staging.to_path_buf())
+            .then(|| StagingClaim(staging.to_path_buf()))
+    }
+}
+
+impl Drop for StagingClaim {
+    fn drop(&mut self) {
+        IMPORTING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// Move the verified pack folder `staging` to `dest`. A pack already at `dest`
+/// is moved aside to `old` first, and back if the move fails, so `dest` holds
+/// one whole pack, the old one or the new, never half of each.
+fn install(staging: &Path, dest: &Path, old: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(old); // left by an import that stopped
+    let replacing = dest.exists();
+    if replacing {
+        rename_retrying(dest, old)?;
+    }
+    if let Err(e) = rename_retrying(staging, dest) {
+        if replacing {
+            let _ = rename_retrying(old, dest);
+        }
+        return Err(e);
+    }
+    if replacing {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(())
 }
 
 /// `std::fs::rename`, tried a few times over about two seconds: on Windows an
@@ -476,8 +529,11 @@ fn unpack_and_verify<R: Read + Seek>(
     let total = (size(archive, &entries.manifest) + weights_size).max(1);
     let mut written = 0u64;
     on_progress(ImportProgress { phase: "unpacking", fraction: 0.0 });
-    for (name, file) in [(&entries.manifest, "manifest.json"), (&entries.weights, "weights.bin")] {
-        unpack_entry(archive, name, &staging.join(file), &mut |n| {
+    for (name, file, limit) in [
+        (&entries.manifest, "manifest.json", MANIFEST_MAX_BYTES),
+        (&entries.weights, "weights.bin", u64::MAX),
+    ] {
+        unpack_entry(archive, name, &staging.join(file), limit, &mut |n| {
             written += n;
             let done = (written as f64 / total as f64).min(1.0);
             on_progress(ImportProgress { phase: "unpacking", fraction: UNPACK_END * done });
@@ -1144,6 +1200,81 @@ pub(crate) mod tests {
         );
         assert!(names_in(&packs).is_empty());
         assert_eq!(names_in(&tmp), ["Downloads", "built"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_second_import_of_a_pack_while_the_first_runs_is_refused() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("zip-import-twice");
+        let pack = signed_pack(&tmp.join("built"), "asr-test", "asr", b"model weights");
+        let zip = tmp.join("Downloads/asr-test.zip");
+        release_zip(&zip, "asr-test", &pack, b"model weights");
+        let packs = tmp.join("packs");
+
+        // The second import starts as the first reports its first step.
+        let mut second = None;
+        let status = import_pack_zip_in(&zip, &packs, &pubkey, &versions, &mut |_| {
+            if second.is_none() {
+                second = Some(import_pack_zip_in(&zip, &packs, &pubkey, &versions, &mut |_| {}));
+            }
+        })
+        .expect("the first import must finish");
+
+        assert!(status.verified, "got reason {:?}", status.reason);
+        assert_eq!(
+            second.expect("the second import ran").expect_err("the second import must be refused"),
+            "Folio is already adding asr-test. Wait for it to finish, then try again."
+        );
+        assert_eq!(names_in(&packs), ["asr-test"]);
+        assert!(verify_pack_dir(&packs.join("asr-test"), &pubkey, &versions).verified);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_zip_replaces_a_broken_install_of_its_pack_whole() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("zip-import-replace");
+        let pack = signed_pack(&tmp.join("built"), "asr-test", "asr", b"model weights");
+        let zip = tmp.join("Downloads/asr-test.zip");
+        release_zip(&zip, "asr-test", &pack, b"model weights");
+        let packs = tmp.join("packs");
+        // Its weights.bin is a folder, so no file can be renamed over it.
+        fs::create_dir_all(packs.join("asr-test/weights.bin/stray")).unwrap();
+        fs::write(packs.join("asr-test/manifest.json"), b"{}").unwrap();
+
+        let status = import_pack_zip_in(&zip, &packs, &pubkey, &versions, &mut |_| {})
+            .expect("the zip must import");
+
+        assert!(status.verified, "got reason {:?}", status.reason);
+        assert_eq!(names_in(&packs), ["asr-test"]);
+        assert_eq!(names_in(&packs.join("asr-test")), ["manifest.json", "weights.bin"]);
+        assert!(verify_pack_dir(&packs.join("asr-test"), &pubkey, &versions).verified);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_zip_whose_manifest_is_over_a_megabyte_is_refused_before_it_is_checked() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("zip-import-big-manifest");
+        let zip = tmp.join("Downloads/asr-test.zip");
+        fs::create_dir_all(zip.parent().unwrap()).unwrap();
+        let manifest = vec![b' '; (1 << 20) + 1];
+        fs::write(
+            &zip,
+            zip_of(&[("asr-test/manifest.json", &manifest), ("asr-test/weights.bin", b"model weights")]),
+        )
+        .unwrap();
+        let packs = tmp.join("packs");
+
+        let err = import_pack_zip_in(&zip, &packs, &pubkey, &versions, &mut |_| {})
+            .expect_err("a manifest that big must be refused");
+
+        assert_eq!(err, "This file isn't a Folio model pack: its asr-test/manifest.json is too big.");
+        assert!(names_in(&packs).is_empty(), "left behind: {:?}", names_in(&packs));
         let _ = fs::remove_dir_all(&tmp);
     }
 
