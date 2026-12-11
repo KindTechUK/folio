@@ -1506,7 +1506,7 @@ pub(crate) fn allow_playback(app: &AppHandle) -> Result<(), String> {
     allow_playback_in(&app.asset_protocol_scope(), &library)
 }
 
-pub(crate) fn allow_playback_in(scope: &tauri::scope::fs::Scope, library: &Path) -> Result<(), String> {
+pub fn allow_playback_in(scope: &tauri::scope::fs::Scope, library: &Path) -> Result<(), String> {
     let dir = recordings_dir(library);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     scope
@@ -1539,28 +1539,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("folio-rec-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn an_imported_recording_outside_the_library_can_be_played() {
-        let root = unique_tmp("playback");
-        let library = root.join("library");
-        let downloads = root.join("Downloads");
-        std::fs::create_dir_all(&downloads).unwrap();
-        std::fs::write(downloads.join("test-speech.mp3"), b"audio").unwrap();
-        std::fs::write(downloads.join("not-chosen.mp3"), b"audio").unwrap();
-        let chosen = system::approve_recording_in(&library, &downloads.join("test-speech.mp3")).unwrap();
-
-        let app = tauri::test::mock_app();
-        let scope = app.asset_protocol_scope();
-        allow_playback_in(&scope, &library).unwrap();
-
-        assert!(scope.is_allowed(&chosen), "the chosen recording can't be played");
-        assert!(
-            !scope.is_allowed(downloads.join("not-chosen.mp3")),
-            "a file that wasn't chosen can be played"
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
