@@ -40,20 +40,16 @@ Folio opens. Next time, find it in the **Start** menu.
 
 ### 3. Add the speech model
 
-Folio needs the speech model before it can transcribe. You add it once.
+Folio needs the speech model before it can transcribe. You add it once, and there's no need
+to unzip it.
 
-1. In **Downloads**, right-click `asr-parakeet-tdt-0.6b-v2.zip` and choose
-   **Extract All…**, then click **Extract**. A new folder opens.
-2. In Folio, click **Models & settings** at the bottom of the left-hand menu, then
-   **Import model pack…**.
-3. Go to **Downloads** and open the folder `asr-parakeet-tdt-0.6b-v2`. If there's a folder
-   with the same name inside it, open that one too. You've found the right folder when you
-   can see `manifest.json` and `weights.bin` inside it.
-4. Click **Select Folder**.
+1. In Folio, click **Models & settings** at the bottom of the left-hand menu.
+2. Click **Choose the file…**. Go to **Downloads**, click `asr-parakeet-tdt-0.6b-v2.zip`
+   and click **Open**.
 
 Folio checks the model is the genuine one before using it. After a moment, it says
-**imported** with a tick, and the model appears in the table marked **✓ verified**. You can
-now delete the `.zip` file and the folder from Downloads; Folio has its own copy.
+**Speech model added**, and the model appears in the table marked **✓ verified**. You can
+now delete the `.zip` file; Folio has its own copy.
 
 ### 4. Make a test recording
 
@@ -118,16 +114,20 @@ Folio opens. Next time, open it from **Applications** as usual.
 
 ### 3. Add the speech model
 
-1. In **Downloads**, double-click `asr-parakeet-tdt-0.6b-v2.zip`. A folder with the same
-   name appears next to it.
-2. In Folio, click **Models & settings** at the bottom of the left-hand menu, then
-   **Import model pack…**.
-3. Go to **Downloads**, click the folder `asr-parakeet-tdt-0.6b-v2` once, then click
-   **Open**.
+Folio needs the speech model before it can transcribe. You add it once, and there's no need
+to unzip it.
+
+1. In Folio, click **Models & settings** at the bottom of the left-hand menu.
+2. Click **Choose the file…**. Go to **Downloads**, click `asr-parakeet-tdt-0.6b-v2.zip`
+   and click **Open**.
+
+If Safari unzipped the file into a folder called `asr-parakeet-tdt-0.6b-v2`, right-click
+that folder and choose **Compress "asr-parakeet-tdt-0.6b-v2"**, then choose the `.zip` it
+makes.
 
 Folio checks the model is the genuine one before using it. After a moment, it says
-**imported** with a tick, and the model appears in the table marked **✓ verified**. You can
-now delete the `.zip` file and the folder from Downloads; Folio has its own copy.
+**Speech model added**, and the model appears in the table marked **✓ verified**. You can
+now delete the `.zip` file; Folio has its own copy.
 
 ### 4. Make a test recording
 
