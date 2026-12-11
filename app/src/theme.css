@@ -784,10 +784,7 @@ td {
 
 .transport-controls select {
   padding: 4px 6px;
-  border: 1px solid var(--slate-300);
   border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
   font: inherit;
   font-size: var(--text-sm);
 }

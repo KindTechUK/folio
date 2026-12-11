@@ -37,9 +37,10 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
  * there, but an earlier version of Folio saved it without approving it for
  * playback. Both are fixed by finding the file again.
  */
-export type AudioProblem =
-  | { kind: "missing"; path: string }
-  | { kind: "notApproved"; path: string };
+export interface AudioProblem {
+  kind: "missing" | "notApproved";
+  path: string;
+}
 
 /** What the player says in place of its controls when it can't play. */
 interface PlaybackProblem {
@@ -56,17 +57,14 @@ function shownPath(path: string): string {
 
 function knownProblem(problem: AudioProblem): PlaybackProblem {
   const path = shownPath(problem.path);
-  return problem.kind === "missing"
-    ? {
-        title: "Can't play this recording",
-        detail: `It isn't at ${path} any more. It may have been moved or deleted.`,
-        action: "find",
-      }
-    : {
-        title: "Can't play this recording",
-        detail: `An earlier version of Folio saved it at ${path}. Find the file once to play it here.`,
-        action: "find",
-      };
+  return {
+    title: "Can't play this recording",
+    detail:
+      problem.kind === "missing"
+        ? `It isn't at ${path} any more. It may have been moved or deleted.`
+        : `An earlier version of Folio saved it at ${path}. Find the file once to play it here.`,
+    action: "find",
+  };
 }
 
 /** A plain reason the player gave up on a file that is there, from its `MediaError` code. */
@@ -344,17 +342,12 @@ export default function Editor({
       a.pause();
       return;
     }
-    const src = audioSrc;
     Promise.resolve(a.play()).catch((error: unknown) => {
       // Paused again before it started: not a failure.
       if (error instanceof DOMException && error.name === "AbortError") return;
       const unsupported = error instanceof DOMException && error.name === "NotSupportedError";
-      if (src) fail(src, unsupported ? 4 : undefined);
+      if (audioSrc) fail(audioSrc, unsupported ? 4 : undefined);
     });
-  }
-
-  function setDuration(d: number): void {
-    setDur(Number.isFinite(d) ? d : 0);
   }
 
   function applySpeed(s: number): void {
@@ -463,6 +456,40 @@ export default function Editor({
     );
   }
 
+  // The play and skip controls, switched off when nothing can play.
+  const playButton = (
+    <button
+      type="button"
+      className="transport-play"
+      data-testid="play"
+      aria-label={unavailable ? "Play (unavailable)" : playing ? "Pause" : "Play"}
+      disabled={unavailable}
+      onClick={togglePlay}
+    >
+      <PlayIcon playing={!unavailable && playing} />
+    </button>
+  );
+  const skipButtons = (
+    <>
+      <Button
+        variant="ghost"
+        onClick={() => skip(-5)}
+        aria-label="Back 5 seconds"
+        disabled={unavailable}
+      >
+        −5 s
+      </Button>
+      <Button
+        variant="ghost"
+        onClick={() => skip(5)}
+        aria-label="Forward 5 seconds"
+        disabled={unavailable}
+      >
+        +5 s
+      </Button>
+    </>
+  );
+
   return (
     <div className="editor">
       {audioSrc && !audioProblem && (
@@ -471,8 +498,11 @@ export default function Editor({
           src={audioSrc}
           preload="metadata"
           data-testid="audio"
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-          onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+          // Fired when metadata loads and whenever the length becomes known.
+          onDurationChange={(e) => {
+            const d = e.currentTarget.duration;
+            setDur(Number.isFinite(d) ? d : 0);
+          }}
           onError={(e) => fail(audioSrc, e.currentTarget.error?.code)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
@@ -819,15 +849,7 @@ export default function Editor({
           role="status"
           aria-label="Transcript playback"
         >
-          <button
-            type="button"
-            className="transport-play"
-            data-testid="play"
-            aria-label="Play (unavailable)"
-            disabled
-          >
-            <PlayIcon playing={false} />
-          </button>
+          {playButton}
           <div className="transport-message">
             <strong>{problem.title}</strong>
             <span>{problem.detail}</span>
@@ -842,12 +864,7 @@ export default function Editor({
             <Button onClick={onShowRecording}>Show in folder</Button>
           )}
           <div className="transport-controls">
-            <Button variant="ghost" aria-label="Back 5 seconds" disabled>
-              −5 s
-            </Button>
-            <Button variant="ghost" aria-label="Forward 5 seconds" disabled>
-              +5 s
-            </Button>
+            {skipButtons}
             <select aria-label="Playback speed" disabled value={1}>
               <option value={1}>1×</option>
             </select>
@@ -867,15 +884,7 @@ export default function Editor({
             disabled={!audioSrc || dur === 0}
           />
           <div className="transport-row">
-            <button
-              type="button"
-              className="transport-play"
-              data-testid="play"
-              aria-label={playing ? "Pause" : "Play"}
-              onClick={togglePlay}
-            >
-              <PlayIcon playing={playing} />
-            </button>
+            {playButton}
             <div className="transport-clock">
               <span className="tabular transport-time">
                 {mmss(cur)} / {mmss(dur)}
@@ -883,12 +892,7 @@ export default function Editor({
               <span className="transport-hint">Click any word to hear it</span>
             </div>
             <div className="transport-controls">
-              <Button variant="ghost" onClick={() => skip(-5)} aria-label="Back 5 seconds">
-                −5 s
-              </Button>
-              <Button variant="ghost" onClick={() => skip(5)} aria-label="Forward 5 seconds">
-                +5 s
-              </Button>
+              {skipButtons}
               <label className="transport-speed">
                 Speed
                 <select

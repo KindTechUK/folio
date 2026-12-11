@@ -90,6 +90,9 @@ pub fn delete_paths(paths: &[String]) -> DeleteReport {
     DeleteReport { deleted, failed }
 }
 
+/// The kinds of recording Folio's file pickers offer.
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"];
+
 const APPROVED_RECORDINGS_FILE: &str = ".approved-recordings";
 
 pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
@@ -444,10 +447,7 @@ pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, Str
         let selected = app
             .dialog()
             .file()
-            .add_filter(
-                "Audio",
-                &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-            )
+            .add_filter("Audio", AUDIO_EXTENSIONS)
             .blocking_pick_file();
         let Some(selected) = selected else {
             return Ok(None);
@@ -518,10 +518,7 @@ pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<Dele
                 let selected = app
                     .dialog()
                     .file()
-                    .add_filter(
-                        "Audio",
-                        &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-                    )
+                    .add_filter("Audio", AUDIO_EXTENSIONS)
                     .blocking_pick_file()
                     .ok_or_else(|| "recording re-authorization was cancelled".to_string())?
                     .into_path()

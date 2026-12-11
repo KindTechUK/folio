@@ -103,8 +103,8 @@ pub type Served<'a> = &'a dyn Fn(&Path) -> bool;
 /// The canonical path of `audio_path` when the player may load it: a regular
 /// file, not a symlink, that Folio's own file picker approved, that sits in
 /// Folio's recordings folder, or that the asset protocol's static scope already
-/// serves (`served`). These are exactly the files the asset protocol is allowed
-/// to serve (see `recorder::allow_playback_in`).
+/// serves (`served`). The first two mirror what `recorder::allow_playback_in`
+/// grants the asset protocol at launch.
 pub(crate) fn playable_recording(
     library: &Path,
     approved: &BTreeSet<PathBuf>,
@@ -122,21 +122,29 @@ pub(crate) fn playable_recording(
         .then_some(canonical)
 }
 
-/// `(exists, playable)` for a session's `audioPath`.
+/// Whether a session's `audioPath` is there, and whether the player may load it.
+struct AudioStatus {
+    exists: bool,
+    playable: bool,
+}
+
 fn audio_status(
     library: &Path,
     approved: &BTreeSet<PathBuf>,
     served: Served,
     audio_path: &str,
-) -> (bool, bool) {
+) -> AudioStatus {
     let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
-    (exists, exists && playable_recording(library, approved, served, audio_path).is_some())
+    AudioStatus {
+        exists,
+        playable: exists && playable_recording(library, approved, served, audio_path).is_some(),
+    }
 }
 
 /// The approved recordings, or none when the registry can't be read: an
 /// unreadable registry makes recordings outside the library unplayable, never
 /// the listing fail.
-fn approved_or_none(library: &Path) -> BTreeSet<PathBuf> {
+fn approved_or_empty(library: &Path) -> BTreeSet<PathBuf> {
     crate::system::approved_recordings_in(library).unwrap_or_default()
 }
 
@@ -171,10 +179,10 @@ pub fn save_session_in(dir: &Path, value: &Value) -> Result<(), String> {
 /// never panics). Returns `[]` when `dir` is absent.
 pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, String> {
     let mut out: Vec<SessionMeta> = Vec::new();
-    let approved = approved_or_none(dir);
+    let approved = approved_or_empty(dir);
     for value in stored_sessions(dir) {
         let audio_path = str_field(&value, "audioPath");
-        let (audio_exists, audio_available) = audio_status(dir, &approved, served, &audio_path);
+        let audio = audio_status(dir, &approved, served, &audio_path);
         out.push(SessionMeta {
             id: str_field(&value, "id"),
             created_at: str_field(&value, "createdAt"),
@@ -182,8 +190,8 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
             audio_filename: str_field(&value, "audioFilename"),
             diarized: value.get("diarized").and_then(Value::as_bool).unwrap_or(false),
             segments: value.get("segments").and_then(Value::as_u64).unwrap_or(0),
-            audio_available,
-            audio_exists,
+            audio_available: audio.playable,
+            audio_exists: audio.exists,
         });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -230,11 +238,10 @@ pub fn read_session_in(dir: &Path, id: &str) -> Result<Value, String> {
 pub fn load_session_in(dir: &Path, id: &str, served: Served) -> Result<LoadedSession, String> {
     let value = read_session_in(dir, id)?;
     let audio_path = str_field(&value, "audioPath");
-    let (audio_exists, audio_available) =
-        audio_status(dir, &approved_or_none(dir), served, &audio_path);
+    let audio = audio_status(dir, &approved_or_empty(dir), served, &audio_path);
     Ok(LoadedSession {
-        audio_available,
-        audio_exists,
+        audio_available: audio.playable,
+        audio_exists: audio.exists,
         session: value,
     })
 }
@@ -283,20 +290,27 @@ pub fn save_session(app: tauri::AppHandle, session: Value) -> Result<(), String>
 }
 
 /// List every saved session, newest-first. Empty list (not an error) on a fresh
-/// install with no library dir yet.
+/// install with no library dir yet. Checking each recording touches the disk,
+/// so it runs off the main thread.
 #[tauri::command]
-pub fn list_sessions(app: tauri::AppHandle) -> Result<Vec<SessionMeta>, String> {
+pub async fn list_sessions(app: tauri::AppHandle) -> Result<Vec<SessionMeta>, String> {
     let dir = library_dir(&app)?;
     let scope = app.asset_protocol_scope();
-    list_sessions_in(&dir, &|path| scope.is_allowed(path))
+    tauri::async_runtime::spawn_blocking(move || list_sessions_in(&dir, &|path| scope.is_allowed(path)))
+        .await
+        .map_err(|error| format!("list-sessions task failed: {error}"))?
 }
 
-/// Load one saved session by id, with its audio-availability flag.
+/// Load one saved session by id, with whether its recording can be played.
 #[tauri::command]
-pub fn load_session(app: tauri::AppHandle, id: String) -> Result<LoadedSession, String> {
+pub async fn load_session(app: tauri::AppHandle, id: String) -> Result<LoadedSession, String> {
     let dir = library_dir(&app)?;
     let scope = app.asset_protocol_scope();
-    load_session_in(&dir, &id, &|path| scope.is_allowed(path))
+    tauri::async_runtime::spawn_blocking(move || {
+        load_session_in(&dir, &id, &|path| scope.is_allowed(path))
+    })
+    .await
+    .map_err(|error| format!("load-session task failed: {error}"))?
 }
 
 /// Delete one saved session by id (idempotent).
@@ -318,7 +332,7 @@ pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Optio
         let mut dialog = app
             .dialog()
             .file()
-            .add_filter("Audio", &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"]);
+            .add_filter("Audio", crate::system::AUDIO_EXTENSIONS);
         if !saved.is_empty() {
             dialog = dialog.set_title(format!("Find {saved}"));
         }
@@ -346,7 +360,7 @@ pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Resu
         let audio_path = str_field(&read_session_in(&library, &id)?, "audioPath");
         let scope = app.asset_protocol_scope();
         let served = |path: &Path| scope.is_allowed(path);
-        let recording = playable_recording(&library, &approved_or_none(&library), &served, &audio_path)
+        let recording = playable_recording(&library, &approved_or_empty(&library), &served, &audio_path)
             .ok_or_else(|| "This transcript's recording can't be shown.".to_string())?;
         reveal_in_folder(&recording)
     })

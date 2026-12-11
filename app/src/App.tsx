@@ -247,6 +247,13 @@ export default function App() {
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const queuedWritesRef = useRef(0);
 
+  // Run `write` after every queued write; later writes wait for it, even if it fails.
+  function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const run = writeQueueRef.current.then(write);
+    writeQueueRef.current = run.catch(() => {});
+    return run;
+  }
+
   // Queue one snapshot for the library. Never rejects; false means the save failed.
   // A write whose transcript was closed or deleted while it waited is dropped.
   function persist(
@@ -255,7 +262,7 @@ export default function App() {
     notesText: string,
   ): Promise<boolean> {
     queuedWritesRef.current += 1;
-    const write = writeQueueRef.current.then(async () => {
+    return enqueueWrite(async () => {
       // The open transcript as it is now: "Find the file…" may have moved its
       // recording since this write was queued.
       const live = metaRef.current;
@@ -298,8 +305,6 @@ export default function App() {
         return false;
       }
     });
-    writeQueueRef.current = write;
-    return write;
   }
 
   // Before leaving a transcript: wait for every queued write, then save the
@@ -388,21 +393,16 @@ export default function App() {
     if (!id) return;
     await flushPendingSave();
     if (metaRef.current?.id !== id) return;
-    const relink = writeQueueRef.current.then(async () => {
-      const path = await invoke<string | null>("relink_recording", { id });
-      const meta = metaRef.current;
-      if (path && meta?.id === id) {
-        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
-      }
-      return path;
-    });
-    writeQueueRef.current = relink.catch(() => {});
     try {
-      const path = await relink;
-      if (!path || metaRef.current?.id !== id) return;
-      setAudioProblem(null);
-      setAudioSrc(convertFileSrc(path));
-      setStatus("idle");
+      await enqueueWrite(async () => {
+        const path = await invoke<string | null>("relink_recording", { id });
+        const meta = metaRef.current;
+        if (!path || meta?.id !== id) return;
+        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
+        setAudioProblem(null);
+        setAudioSrc(convertFileSrc(path));
+        setStatus("idle");
+      });
     } catch (e) {
       setStatus(`error: ${String(e)}`);
     }
@@ -438,17 +438,15 @@ export default function App() {
     const id = metaRef.current?.id ?? "";
     // Deletion joins the write queue: earlier saves finish first, and closing
     // the session inside the queue drops any save queued after it.
-    const deletion = writeQueueRef.current.then(async () => {
-      const report = await invoke<{ deleted: string[]; failed: unknown[] }>(
-        "delete_transcript",
-        { id },
-      );
-      if (report.failed.length === 0) setCurrentSessionMeta(null);
-      return report;
-    });
-    writeQueueRef.current = deletion.catch(() => {});
     try {
-      const report = await deletion;
+      const report = await enqueueWrite(async () => {
+        const result = await invoke<{ deleted: string[]; failed: unknown[] }>(
+          "delete_transcript",
+          { id },
+        );
+        if (result.failed.length === 0) setCurrentSessionMeta(null);
+        return result;
+      });
       if (report.failed.length > 0) {
         setStatus("error deleting transcript: source audio could not be deleted");
         return;
