@@ -146,7 +146,7 @@ export default function Library({ onOpen, onImport }: LibraryProps) {
                   </td>
                   <td>
                     <Chip tone={s.audioAvailable ? "privacy" : "danger"}>
-                      {s.audioAvailable ? "Available" : "Missing"}
+                      {s.audioAvailable ? "Available" : s.audioExists ? "Can’t play" : "Missing"}
                     </Chip>
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>

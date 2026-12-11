@@ -90,6 +90,9 @@ pub fn delete_paths(paths: &[String]) -> DeleteReport {
     DeleteReport { deleted, failed }
 }
 
+/// The kinds of recording Folio's file pickers offer.
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"];
+
 const APPROVED_RECORDINGS_FILE: &str = ".approved-recordings";
 
 pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
@@ -144,7 +147,7 @@ pub fn approve_recording_in(library_dir: &Path, path: &Path) -> Result<PathBuf, 
     Ok(canonical)
 }
 
-fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| {
         format!(
             "cannot inspect selected recording {}: {error}",
@@ -221,9 +224,8 @@ pub fn delete_transcript_authorized_in<F>(
 where
     F: FnOnce(Option<&Path>, bool) -> bool,
 {
-    let loaded = crate::library::load_session_in(library_dir, id)?;
-    let audio_path = loaded
-        .session
+    let session = crate::library::read_session_in(library_dir, id)?;
+    let audio_path = session
         .get("audioPath")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
@@ -445,10 +447,7 @@ pub async fn pick_recording(app: tauri::AppHandle) -> Result<Option<String>, Str
         let selected = app
             .dialog()
             .file()
-            .add_filter(
-                "Audio",
-                &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-            )
+            .add_filter("Audio", AUDIO_EXTENSIONS)
             .blocking_pick_file();
         let Some(selected) = selected else {
             return Ok(None);
@@ -491,9 +490,8 @@ pub async fn recording_duration(app: tauri::AppHandle, path: String) -> Option<f
 pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<DeleteReport, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let loaded = crate::library::load_session_in(&library, &id)?;
-        let saved_audio = loaded
-            .session
+        let session = crate::library::read_session_in(&library, &id)?;
+        let saved_audio = session
             .get("audioPath")
             .and_then(serde_json::Value::as_str)
             .filter(|path| !path.is_empty())
@@ -520,10 +518,7 @@ pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<Dele
                 let selected = app
                     .dialog()
                     .file()
-                    .add_filter(
-                        "Audio",
-                        &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"],
-                    )
+                    .add_filter("Audio", AUDIO_EXTENSIONS)
                     .blocking_pick_file()
                     .ok_or_else(|| "recording re-authorization was cancelled".to_string())?
                     .into_path()
@@ -800,7 +795,7 @@ mod tests {
 
         let report = delete_transcript_authorized_in(&library, "legacy", |_, _| true).unwrap();
         assert_eq!(report.deleted, vec![canonical.to_string_lossy()]);
-        assert!(crate::library::load_session_in(&library, "legacy").is_err());
+        assert!(crate::library::read_session_in(&library, "legacy").is_err());
         assert!(other.exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -822,7 +817,7 @@ mod tests {
             false
         });
         assert!(denied.is_err());
-        assert!(crate::library::load_session_in(&library, "missing-audio").is_ok());
+        assert!(crate::library::read_session_in(&library, "missing-audio").is_ok());
 
         delete_transcript_authorized_in(&library, "missing-audio", |path, exists| {
             assert_eq!(path, Some(audio.as_path()));
@@ -830,7 +825,7 @@ mod tests {
             true
         })
         .unwrap();
-        assert!(crate::library::load_session_in(&library, "missing-audio").is_err());
+        assert!(crate::library::read_session_in(&library, "missing-audio").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

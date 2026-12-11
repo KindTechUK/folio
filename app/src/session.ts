@@ -25,7 +25,10 @@ export interface SessionMeta {
   audioFilename: string;
   diarized: boolean;
   segments: number;
+  /** The player can load the recording. */
   audioAvailable: boolean;
+  /** Something is at the saved path (it may still not be playable). */
+  audioExists: boolean;
 }
 
 /** Extract the filename from a path (handles both `/` and Windows `\` separators). */

@@ -17,6 +17,7 @@ import type { History } from "./history";
 import { basename, buildSession } from "./session";
 import type { SessionJson } from "./session";
 import Editor from "./Editor";
+import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
 import type { PackStatus } from "./Models";
 import Library from "./Library";
@@ -85,6 +86,19 @@ interface EncryptionStatus {
   detail: string;
 }
 
+// Mirrors the Rust `LoadedSession` struct returned by `load_session`.
+interface LoadedSession {
+  session: SessionJson;
+  audioAvailable: boolean;
+  audioExists: boolean;
+}
+
+/** Why a loaded transcript's recording can't be played, or null when it can. */
+function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
+  if (loaded.audioAvailable) return null;
+  return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
+}
+
 export default function App() {
   const [view, setView] = useState<View>("library");
   const [status, setStatus] = useState<string>("idle");
@@ -96,6 +110,8 @@ export default function App() {
   const onUndo = () => setHistory((h) => (h ? undo(h) : h));
   const onRedo = () => setHistory((h) => (h ? redo(h) : h));
   const [audioSrc, setAudioSrc] = useState<string | undefined>(undefined);
+  // Why the open transcript's recording can't be played (moved, or never approved).
+  const [audioProblem, setAudioProblem] = useState<AudioProblem | null>(null);
   // Picked (backend-approved) recording waiting for "Create transcript".
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [encryption, setEncryption] = useState<EncryptionStatus | null>(null);
@@ -231,6 +247,13 @@ export default function App() {
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const queuedWritesRef = useRef(0);
 
+  // Run `write` after every queued write; later writes wait for it, even if it fails.
+  function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const run = writeQueueRef.current.then(write);
+    writeQueueRef.current = run.catch(() => {});
+    return run;
+  }
+
   // Queue one snapshot for the library. Never rejects; false means the save failed.
   // A write whose transcript was closed or deleted while it waited is dropped.
   function persist(
@@ -239,9 +262,13 @@ export default function App() {
     notesText: string,
   ): Promise<boolean> {
     queuedWritesRef.current += 1;
-    const write = writeQueueRef.current.then(async () => {
+    return enqueueWrite(async () => {
+      // The open transcript as it is now: "Find the file…" may have moved its
+      // recording since this write was queued.
+      const live = metaRef.current;
       if (
-        metaRef.current?.id !== meta.id ||
+        !live ||
+        live.id !== meta.id ||
         (snapshot === savedStateRef.current && notesText === savedNotesRef.current)
       ) {
         queuedWritesRef.current -= 1;
@@ -251,11 +278,11 @@ export default function App() {
       try {
         await invoke("save_session", {
           session: buildSession({
-            id: meta.id,
-            createdAt: meta.createdAt,
+            id: live.id,
+            createdAt: live.createdAt,
             updatedAt: new Date().toISOString(),
-            audioPath: meta.audioPath,
-            diarized: meta.diarized,
+            audioPath: live.audioPath,
+            diarized: live.diarized,
             state: snapshot,
             notes: notesText,
           }),
@@ -278,8 +305,6 @@ export default function App() {
         return false;
       }
     });
-    writeQueueRef.current = write;
-    return write;
   }
 
   // Before leaving a transcript: wait for every queued write, then save the
@@ -323,8 +348,9 @@ export default function App() {
   }, [state, notes, currentSessionMeta, saveCount]);
 
   // Open a saved session from the Library: load its JSON, restore the editor
-  // and audio, and switch to the review view. Audio may be missing if the
-  // referenced source file was moved/deleted.
+  // and audio, and switch to the review view. When the recording can't be
+  // played (moved or deleted, or saved by an older version without approval),
+  // the player says so and offers "Find the file…".
   async function openSession(id: string) {
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
@@ -332,10 +358,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await invoke<{ session: SessionJson; audioAvailable: boolean }>(
-        "load_session",
-        { id },
-      );
+      const res = await invoke<LoadedSession>("load_session", { id });
       savedStateRef.current = res.session.editorState;
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
@@ -352,12 +375,60 @@ export default function App() {
         diarized: res.session.diarized,
       });
       setStatus("idle");
-      setAudioSrc(
-        res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined,
-      );
+      setAudioSrc(res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined);
+      setAudioProblem(audioProblemOf(res));
       setView("transcribe");
     } catch (e) {
       setStatus(`error opening transcript: ${String(e)}`);
+    }
+  }
+
+  // "Find the file…": the backend asks for the recording in its own dialog,
+  // approves it and points the saved transcript at it. The latest correction
+  // is saved first, so it isn't left waiting behind an open dialog. The relink
+  // joins the write queue, and the open transcript takes the new path before
+  // any later write runs, so no save writes the old path back.
+  async function findRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    await flushPendingSave();
+    if (metaRef.current?.id !== id) return;
+    try {
+      await enqueueWrite(async () => {
+        const path = await invoke<string | null>("relink_recording", { id });
+        const meta = metaRef.current;
+        if (!path || meta?.id !== id) return;
+        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
+        setAudioProblem(null);
+        setAudioSrc(convertFileSrc(path));
+        setStatus("idle");
+      });
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
+    }
+  }
+
+  // The player gave up on the recording. If it has gone since the transcript
+  // opened (moved, or its drive unplugged), say so and offer "Find the file…".
+  async function recheckRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      const problem = audioProblemOf(await invoke<LoadedSession>("load_session", { id }));
+      if (problem && metaRef.current?.id === id) setAudioProblem(problem);
+    } catch {
+      // Not saved yet, or unreadable: the player's own message stands.
+    }
+  }
+
+  // "Show in folder", for a recording that is there but won't play.
+  async function showRecording() {
+    const id = metaRef.current?.id;
+    if (!id) return;
+    try {
+      await invoke("show_recording_in_folder", { id });
+    } catch (e) {
+      setStatus(`error: ${String(e)}`);
     }
   }
 
@@ -367,17 +438,15 @@ export default function App() {
     const id = metaRef.current?.id ?? "";
     // Deletion joins the write queue: earlier saves finish first, and closing
     // the session inside the queue drops any save queued after it.
-    const deletion = writeQueueRef.current.then(async () => {
-      const report = await invoke<{ deleted: string[]; failed: unknown[] }>(
-        "delete_transcript",
-        { id },
-      );
-      if (report.failed.length === 0) setCurrentSessionMeta(null);
-      return report;
-    });
-    writeQueueRef.current = deletion.catch(() => {});
     try {
-      const report = await deletion;
+      const report = await enqueueWrite(async () => {
+        const result = await invoke<{ deleted: string[]; failed: unknown[] }>(
+          "delete_transcript",
+          { id },
+        );
+        if (result.failed.length === 0) setCurrentSessionMeta(null);
+        return result;
+      });
       if (report.failed.length > 0) {
         setStatus("error deleting transcript: source audio could not be deleted");
         return;
@@ -451,6 +520,7 @@ export default function App() {
     setTranscriptNote(note);
     notesFileRef.current = fromRecording ? path : null;
     setAudioSrc(convertFileSrc(path));
+    setAudioProblem(null);
     setSelectedPath(null);
     const meta = {
       id: newId(),
@@ -806,11 +876,6 @@ export default function App() {
                       {errorMessage}
                     </Banner>
                   )}
-                  {!audioSrc && (
-                    <Banner variant="info" role="note" style={{ marginTop: "var(--space-3)" }}>
-                      The source recording was not found, so playback is unavailable.
-                    </Banner>
-                  )}
                   {transcriptNote && (
                     <Banner variant="warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
                       {transcriptNote}
@@ -872,6 +937,10 @@ export default function App() {
                       state={state}
                       setState={setState}
                       audioSrc={audioSrc}
+                      audioProblem={audioProblem}
+                      onFindRecording={() => void findRecording()}
+                      onShowRecording={() => void showRecording()}
+                      onPlaybackFailed={() => void recheckRecording()}
                       diarized={diarized}
                       onUndo={onUndo}
                       onRedo={onRedo}
