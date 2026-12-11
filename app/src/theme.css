@@ -819,20 +819,13 @@ td {
   font-weight: 400;
 }
 
-.model-card-row,
-.model-found {
+.model-card-row {
   display: flex;
   align-items: center;
   gap: var(--space-3);
 }
 
-.model-found svg {
-  flex: none;
-  color: var(--accent);
-}
-
 .model-card-grow,
-.model-found > div,
 .model-added > div {
   flex: 1;
   min-width: 0;

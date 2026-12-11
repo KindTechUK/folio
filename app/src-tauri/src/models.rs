@@ -254,10 +254,10 @@ const CHECK_END: f64 = 0.95;
 
 /// Verify the chosen pack and, if it's verified, install it into the packs
 /// dir, returning its status. `src_dir` is a pack's `.zip`, as the release
-/// publishes it (see [`import_pack_zip_in`]), or a pack folder, such as one a
-/// browser or Extract All unzipped (see [`pack_folder_in`]). A pack that isn't
-/// verified is returned with its reason, and nothing is installed (fail
-/// closed). The import reports `pack-import-progress` events.
+/// publishes it (see [`import_pack_zip_in`]), or a pack folder (see
+/// [`pack_folder_in`]). A pack that isn't verified is returned with its
+/// reason, and nothing is installed (fail closed). A zip's import reports
+/// `pack-import-progress` events.
 #[tauri::command]
 pub async fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result<PackStatus, String> {
     use tauri::Emitter;
@@ -266,20 +266,18 @@ pub async fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result
         let src = Path::new(&src_dir);
         let pubkey = PublicKey::SpkiPem(vendor_pubkey_pem());
         let versions = engine_versions();
+        if !src.is_file() {
+            return import_pack_folder_in(&pack_folder_in(src), &packs, &pubkey, &versions);
+        }
         // One event per percent, not one per chunk read.
         let mut last: Option<(&str, i64)> = None;
-        let mut on_progress = |p: ImportProgress| {
+        import_pack_zip_in(src, &packs, &pubkey, &versions, &mut |p| {
             let now = (p.phase, (p.fraction * 100.0) as i64);
             if last != Some(now) {
                 last = Some(now);
                 let _ = app.emit("pack-import-progress", p);
             }
-        };
-        if src.is_file() {
-            import_pack_zip_in(src, &packs, &pubkey, &versions, &mut on_progress)
-        } else {
-            import_pack_folder_in(&pack_folder_in(src), &packs, &pubkey, &versions, &mut on_progress)
-        }
+        })
     })
     .await
     .map_err(|e| format!("the import stopped: {e}"))?
@@ -287,27 +285,17 @@ pub async fn import_model_pack(app: tauri::AppHandle, src_dir: String) -> Result
 
 /// Verify the pack folder `src`; if verified, copy it into `packs_dir` under
 /// its own name, replacing that pack's files if it's already there.
-/// `on_progress` hears the check and the copy.
 fn import_pack_folder_in(
     src: &Path,
     packs_dir: &Path,
     pubkey: &PublicKey<'_>,
     engine_versions: &BTreeMap<String, String>,
-    on_progress: &mut dyn FnMut(ImportProgress),
 ) -> Result<PackStatus, String> {
-    let weights_size = std::fs::metadata(src.join("weights.bin")).map_or(0, |m| m.len()).max(1);
-    let mut hashed = 0u64;
-    on_progress(ImportProgress { phase: "checking", fraction: 0.0 });
-    let status = verify_pack_dir_reporting(src, pubkey, engine_versions, &mut |n| {
-        hashed += n;
-        let done = (hashed as f64 / weights_size as f64).min(1.0);
-        on_progress(ImportProgress { phase: "checking", fraction: CHECK_END * done });
-    });
+    let status = verify_pack_dir(src, pubkey, engine_versions);
     if !status.verified {
         return Ok(status); // rejected → surface reason, install nothing.
     }
 
-    on_progress(ImportProgress { phase: "finishing", fraction: CHECK_END });
     let name = src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -322,7 +310,6 @@ fn import_pack_folder_in(
                 .map_err(|e| format!("cannot copy {file}: {e}"))?;
         }
     }
-    on_progress(ImportProgress { phase: "finishing", fraction: 1.0 });
     Ok(status)
 }
 
@@ -507,140 +494,6 @@ fn unpack_and_verify<R: Read + Seek>(
             fraction: UNPACK_END + (CHECK_END - UNPACK_END) * done,
         });
     }))
-}
-
-/// A model pack found in the Downloads folder: its `.zip`, or a folder it was
-/// unzipped into.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadedPack {
-    /// The zip's or folder's name, such as `asr-parakeet-tdt-0.6b-v2.zip`.
-    pub name: String,
-    /// What to import: the zip, or the folder in Downloads.
-    pub path: String,
-    /// Whether it's an unzipped folder rather than a `.zip`.
-    pub folder: bool,
-    /// In bytes: the zip's size, or the size of the folder's pack files.
-    pub size: u64,
-    /// When it last changed, in milliseconds since the Unix epoch. For an
-    /// unzipped folder that's often the archive's date, not the download's.
-    pub modified_ms: u64,
-    /// The pack's manifest `id` and `task`, read without verifying the pack.
-    pub id: String,
-    pub task: String,
-    /// Whether a pack with this exact manifest is already installed.
-    pub installed: bool,
-}
-
-/// The largest `manifest.json` read while looking for packs.
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-
-/// The manifest of the pack in the zip at `path`, read from the zip's file
-/// list and its small `manifest.json` only. `None` when it isn't a pack.
-fn zip_manifest(path: &Path) -> Option<Value> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
-    let entries = pack_entries(&archive).ok()?;
-    let entry = archive.by_name(&entries.manifest).ok()?;
-    if entry.size() > MAX_MANIFEST_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    entry.take(MAX_MANIFEST_BYTES).read_to_end(&mut bytes).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-/// The manifest of the pack in the folder `dir`, or in the one folder it holds
-/// (see [`pack_folder_in`]), and the size of the pack's two files. `None` when
-/// it holds no `manifest.json` with `weights.bin` beside it.
-fn folder_manifest(dir: &Path) -> Option<(Value, u64)> {
-    let pack = pack_folder_in(dir);
-    let manifest = std::fs::metadata(pack.join("manifest.json")).ok()?;
-    let weights = std::fs::metadata(pack.join("weights.bin")).ok()?;
-    if !manifest.is_file() || !weights.is_file() || manifest.len() > MAX_MANIFEST_BYTES {
-        return None;
-    }
-    let value = serde_json::from_slice(&std::fs::read(pack.join("manifest.json")).ok()?).ok()?;
-    Some((value, manifest.len() + weights.len()))
-}
-
-/// Every model pack at the top level of `downloads`, newest first: each pack
-/// `.zip`, and each folder a pack was unzipped into (by a browser such as
-/// Safari, or Windows' Extract All), saying whether each is already installed
-/// in `packs_dir`. Other zips, such as a `folio-diagnostics…zip`, other
-/// folders and other files are left out. Only file lists and manifests are
-/// read, not verified: an import verifies.
-pub fn find_downloaded_packs_in(downloads: &Path, packs_dir: &Path) -> Vec<DownloadedPack> {
-    let installed: Vec<Value> = pack_dirs(packs_dir)
-        .iter()
-        .filter_map(|dir| std::fs::read(dir.join("manifest.json")).ok())
-        .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-        .collect();
-    let Ok(entries) = std::fs::read_dir(downloads) else {
-        return Vec::new();
-    };
-    let mut found: Vec<DownloadedPack> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| e.path())
-        .filter_map(|path| {
-            let meta = std::fs::metadata(&path).ok()?;
-            let is_zip = meta.is_file()
-                && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-            let (manifest, size) = if is_zip {
-                (zip_manifest(&path)?, meta.len())
-            } else if meta.is_dir() {
-                folder_manifest(&path)?
-            } else {
-                return None;
-            };
-            let field = |k: &str| manifest.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            let (id, task) = (field("id"), field("task"));
-            if id.is_empty() {
-                return None;
-            }
-            let modified_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
-            Some(DownloadedPack {
-                name: path.file_name()?.to_string_lossy().into_owned(),
-                path: path.to_string_lossy().into_owned(),
-                folder: !is_zip,
-                size,
-                modified_ms,
-                id,
-                task,
-                installed: installed.contains(&manifest),
-            })
-        })
-        .collect();
-    found.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then(a.name.cmp(&b.name)));
-    found
-}
-
-/// The folder to look in for packs: `KINDTECH_DOWNLOADS_DIR` env (dev/test)
-/// else the user's Downloads folder.
-fn downloads_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-    if let Ok(dir) = std::env::var("KINDTECH_DOWNLOADS_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    app.path().download_dir().ok()
-}
-
-/// The model packs in the Downloads folder (see [`find_downloaded_packs_in`]).
-/// Empty when there's no Downloads folder.
-#[tauri::command]
-pub async fn find_downloaded_packs(app: tauri::AppHandle) -> Result<Vec<DownloadedPack>, String> {
-    let Some(downloads) = downloads_dir(&app) else {
-        return Ok(Vec::new());
-    };
-    let packs = packs_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || find_downloaded_packs_in(&downloads, &packs))
-        .await
-        .map_err(|e| format!("looking in Downloads stopped: {e}"))
 }
 
 // --- verified-pack resolver -----------------------------------------------
@@ -1291,52 +1144,6 @@ pub(crate) mod tests {
         );
         assert!(names_in(&packs).is_empty());
         assert_eq!(names_in(&tmp), ["Downloads", "built"]);
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn find_downloaded_packs_in_finds_the_pack_zip_and_ignores_other_files() {
-        let tmp = unique_tmp("find-pack-zips");
-        let pack = signed_pack(&tmp.join("built"), "asr-test", "asr", b"model weights");
-        let downloads = tmp.join("Downloads");
-        release_zip(&downloads.join("asr-test.zip"), "asr-test", &pack, b"model weights");
-        let diagnostics: &[(&str, &[u8])] = &[
-            ("folio-diagnostics/report.txt", b"Folio 0.3.0"),
-            ("folio-diagnostics/system.json", b"{}"),
-        ];
-        fs::write(downloads.join("folio-diagnostics.zip"), zip_of(diagnostics)).unwrap();
-        fs::write(downloads.join("notes.txt"), b"not a zip").unwrap();
-        fs::create_dir_all(downloads.join("asr-test")).unwrap();
-
-        let packs = find_downloaded_packs_in(&downloads, &tmp.join("packs"));
-
-        let found: Vec<(&str, &str, &str, bool)> = packs
-            .iter()
-            .map(|p| (p.name.as_str(), p.id.as_str(), p.task.as_str(), p.installed))
-            .collect();
-        assert_eq!(found, [("asr-test.zip", "test/asr-test", "asr", false)]);
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    /// Safari unzips a download, and Windows' Extract All puts the pack a
-    /// folder deeper: either way the folder in Downloads is found.
-    #[test]
-    fn find_downloaded_packs_in_finds_a_pack_folder_that_was_unzipped() {
-        let tmp = unique_tmp("find-pack-folder");
-        let downloads = tmp.join("Downloads");
-        signed_pack(&downloads.join("asr-test"), "asr-test", "asr", b"model weights");
-
-        let packs = find_downloaded_packs_in(&downloads, &tmp.join("packs"));
-
-        let found: Vec<(&str, &str, bool, &str, &str, bool)> = packs
-            .iter()
-            .map(|p| (p.name.as_str(), p.path.as_str(), p.folder, p.id.as_str(), p.task.as_str(), p.installed))
-            .collect();
-        let path = downloads.join("asr-test");
-        assert_eq!(
-            found,
-            [("asr-test", path.to_str().unwrap(), true, "test/asr-test", "asr", false)]
-        );
         let _ = fs::remove_dir_all(&tmp);
     }
 

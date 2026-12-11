@@ -22,19 +22,6 @@ export type PackStatus = {
   reason: string | null;
 };
 
-/** Mirrors the Rust `DownloadedPack`: a model pack in Downloads, as its .zip
- * or the folder it was unzipped into. */
-export type DownloadedPack = {
-  name: string;
-  path: string;
-  folder: boolean;
-  size: number;
-  modifiedMs: number;
-  id: string;
-  task: string;
-  installed: boolean;
-};
-
 /** Mirrors the Rust `ImportProgress`, sent as `pack-import-progress`. */
 type ImportProgress = {
   phase: "unpacking" | "checking" | "finishing";
@@ -47,7 +34,6 @@ type Card = "speech" | "speakers";
 type Job = {
   card: Card;
   file: string;
-  fromDownloads: boolean;
   progress: ImportProgress;
   outcome?: { kind: "added"; pack: PackStatus } | { kind: "refused"; reason: string };
 };
@@ -87,35 +73,6 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
 
-/** "455 MB", with a non-breaking space so the unit never wraps alone. */
-function sizeText(bytes: number): string {
-  const mb = bytes / 1024 / 1024;
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)}\u00a0GB`;
-  if (mb >= 1) return `${Math.round(mb)}\u00a0MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))}\u00a0KB`;
-}
-
-/** "today at 11:30", "yesterday at 09:05" or "on 3 December". */
-function downloadedWhen(ms: number, now = new Date()): string {
-  const at = new Date(ms);
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((day(now) - day(at)) / 86_400_000);
-  if (days === 0) return `today at ${time}`;
-  if (days === 1) return `yesterday at ${time}`;
-  const year = at.getFullYear() === now.getFullYear() ? undefined : "numeric";
-  return `on ${at.toLocaleDateString(undefined, { day: "numeric", month: "long", year })}`;
-}
-
-function ZipIcon() {
-  return (
-    <svg width="36" height="36" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <path d="M6 2.75h8.5L19 7.25V20a1.25 1.25 0 0 1-1.25 1.25H6A1.25 1.25 0 0 1 4.75 20V4A1.25 1.25 0 0 1 6 2.75z" />
-      <path d="M10 3v2h2v2h-2v2h2v2h-2" />
-    </svg>
-  );
-}
-
 function AddedIcon() {
   return (
     <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true">
@@ -150,9 +107,7 @@ function Progress({ job }: { job: Job }) {
 
 /** Where the zip can go now its pack is installed. */
 function deleteNote(job: Job): string {
-  return job.fromDownloads
-    ? `You can delete ${job.file} from Downloads now.`
-    : `You can delete ${job.file} now: Folio has its own copy.`;
+  return `You can delete ${job.file} now: Folio has its own copy.`;
 }
 
 /** Why the last import didn't add anything. */
@@ -178,8 +133,8 @@ export default function Models({
   onRecord?: () => void;
 }) {
   const [packs, setPacks] = useState<PackStatus[]>([]);
-  // The packs in Downloads; null until the first look answers.
-  const [downloaded, setDownloaded] = useState<DownloadedPack[] | null>(null);
+  // Whether the first look at the installed packs has answered.
+  const [listed, setListed] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [listError, setListError] = useState("");
 
@@ -191,29 +146,19 @@ export default function Models({
       onPacksChanged?.(nextPacks);
     } catch (e) {
       setListError(`error listing packs: ${String(e)}`);
-    }
-  }
-
-  async function lookInDownloads() {
-    try {
-      setDownloaded((await invoke<DownloadedPack[]>("find_downloaded_packs")) ?? []);
-    } catch {
-      setDownloaded([]); // Looking is a convenience; the picker still works.
+    } finally {
+      setListed(true);
     }
   }
 
   useEffect(() => {
     void refresh();
-    void lookInDownloads();
   }, []);
 
   const busy = job !== null && !job.outcome;
 
   async function addPack(card: Card, path: string) {
-    const found = downloaded?.find((pack) => pack.path === path);
-    // An unzipped folder has nothing to unpack: its import starts by checking.
-    const phase = found?.folder ? "checking" : "unpacking";
-    setJob({ card, file: fileName(path), fromDownloads: !!found, progress: { phase, fraction: 0 } });
+    setJob({ card, file: fileName(path), progress: { phase: "unpacking", fraction: 0 } });
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listen<ImportProgress>("pack-import-progress", (event) =>
@@ -228,7 +173,7 @@ export default function Models({
         ? { kind: "added", pack }
         : { kind: "refused", reason: `It isn’t a genuine Folio model pack: ${pack.reason ?? "verification failed"}.` };
       setJob((current) => current && { ...current, outcome });
-      await Promise.all([refresh(), lookInDownloads()]);
+      await refresh();
     } catch (e) {
       setJob((current) => current && { ...current, outcome: { kind: "refused", reason: String(e) } });
     } finally {
@@ -242,8 +187,6 @@ export default function Models({
     await addPack(card, picked);
   }
 
-  const speechFound = downloaded?.find((pack) => pack.task === "asr" && !pack.installed);
-  const speakerFound = downloaded?.find((pack) => pack.task === "diarization" && !pack.installed);
   const speechModel = speechModelName(packs);
   const speakersInstalled = packs.some((p) => p.verified && p.task === "diarization");
   const speechJob = job?.card === "speech" ? job : null;
@@ -277,38 +220,8 @@ export default function Models({
         </>
       );
     }
-    if (downloaded === null) return null;
+    if (!listed) return null;
     const refused = speechJob && <Refused job={speechJob} />;
-    if (speechFound) {
-      return (
-        <>
-          {refused}
-          <div className="model-found">
-            <ZipIcon />
-            <div>
-              <div className="model-card-title">Found in your Downloads: {speechFound.name}</div>
-              <div className="model-card-sub">
-                {sizeText(speechFound.size)}
-                {/* Unzipping keeps the archive's dates, so a folder's would mislead. */}
-                {!speechFound.folder &&
-                  speechFound.modifiedMs > 0 &&
-                  `, downloaded ${downloadedWhen(speechFound.modifiedMs)}`}
-                . Folio
-                checks it’s genuine before using it.
-              </div>
-            </div>
-          </div>
-          <div className="model-card-actions">
-            <Button variant="primary" disabled={busy} onClick={() => void addPack("speech", speechFound.path)}>
-              Add speech model
-            </Button>
-            <Button disabled={busy} onClick={() => void chooseFile("speech")}>
-              Choose a different file…
-            </Button>
-          </div>
-        </>
-      );
-    }
     if (speechModel) {
       return (
         <>
@@ -333,14 +246,11 @@ export default function Models({
         {refused}
         <p className="model-card-text">
           Folio needs its speech model before it can transcribe. Download <b>{SPEECH_PACK}</b> from the
-          Folio release page on GitHub (github.com/KindTechUK/folio/releases). There’s no need to unzip
-          it: Folio looks for it in Downloads.
+          Folio release page on GitHub (github.com/KindTechUK/folio/releases), then choose it here.
+          There’s no need to unzip it.
         </p>
         <div className="model-card-actions">
-          <Button variant="primary" disabled={busy} onClick={() => void lookInDownloads()}>
-            Look in Downloads again
-          </Button>
-          <Button disabled={busy} onClick={() => void chooseFile("speech")}>
+          <Button variant="primary" disabled={busy} onClick={() => void chooseFile("speech")}>
             Choose the file…
           </Button>
         </div>
@@ -353,9 +263,6 @@ export default function Models({
       return `Shows who said what. Folio checked its signature, so it’s the genuine model. ${deleteNote(speakerJob)}`;
     }
     if (speakersInstalled) return "Shows who said what. Added: Folio checked its signature, so it’s the genuine model.";
-    if (speakerFound) {
-      return `Shows who said what. Found in your Downloads: ${speakerFound.name} · ${sizeText(speakerFound.size)}.`;
-    }
     return `Shows who said what. Download ${SPEAKER_PACK} from the same page and add it the same way.`;
   }
 
@@ -363,13 +270,6 @@ export default function Models({
     if (speakerJob && !speakerJob.outcome) return null;
     if (speakerJob?.outcome?.kind === "added" || speakersInstalled) {
       return <Chip tone="privacy">✓ Added</Chip>;
-    }
-    if (speakerFound) {
-      return (
-        <Button disabled={busy} onClick={() => void addPack("speakers", speakerFound.path)}>
-          Add speaker labels
-        </Button>
-      );
     }
     return (
       <Button disabled={busy} onClick={() => void chooseFile("speakers")}>
