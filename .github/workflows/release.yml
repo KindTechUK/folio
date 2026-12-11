@@ -3,7 +3,11 @@
 # Produces, on the GitHub Release for the tag:
 #   • signed model packs  (asr-parakeet-tdt-0.6b-v2, asr-whisper-small.en,
 #     asr-whisper-medium.en, diarization-pyannote-campplus) + SHA256SUMS
-#   • desktop installers for macOS (.dmg), Windows (.exe), Linux (.AppImage/.deb)
+#   • desktop installers for macOS (.dmg), Windows (.exe), Linux (.AppImage/.deb),
+#     two of each: the full installer, under Tauri's usual name, includes the
+#     Parakeet speech pack and the speaker-labels pack (in the app's resources,
+#     `included-models/`, which the app copies into its packs folder on first
+#     launch); the `_app-only` one leaves them out, for updates.
 #
 # The app and the packs share ONE ed25519 keypair (see docs/model-packs.md):
 #   • secrets.MODELPACK_SIGNING_KEY  — PKCS8 private PEM, signs the packs.
@@ -59,6 +63,15 @@ jobs:
           export KEY="$RUNNER_TEMP/private.pkcs8.pem"
           export OUT="$GITHUB_WORKSPACE/dist-packs"
           bash scripts/build-model-packs.sh
+      - name: Keep the packs the full installers include
+        uses: actions/upload-artifact@v4
+        with:
+          name: included-models
+          path: |
+            dist-packs/asr-parakeet-tdt-0.6b-v2/
+            dist-packs/diarization-pyannote-campplus/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload packs to release
         uses: softprops/action-gh-release@28ab305d0ffa26d60ec4bd614126329e26c7a0ec # v3.0.4
         with:
@@ -70,19 +83,18 @@ jobs:
 
   app:
     name: build app (${{ matrix.platform }})
-    needs: create-release
+    needs: [create-release, model-packs]
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Space-separated globs of the installers one build makes.
           - platform: macos-latest
             bundles: app/src-tauri/target/release/bundle/dmg/*.dmg
           - platform: windows-latest
             bundles: app/src-tauri/target/release/bundle/nsis/*.exe
           - platform: ubuntu-latest
-            bundles: |
-              app/src-tauri/target/release/bundle/appimage/*.AppImage
-              app/src-tauri/target/release/bundle/deb/*.deb
+            bundles: app/src-tauri/target/release/bundle/appimage/*.AppImage app/src-tauri/target/release/bundle/deb/*.deb
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
@@ -103,10 +115,13 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
             libgtk-3-dev patchelf libasound2-dev
-      # Build the installers. No tagName is passed, so tauri-action only BUILDS
-      # (it does not manage the release); we attach the bundles ourselves below so
-      # they land on the single draft release alongside the model packs.
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+      # Build the installers twice: first the app-only ones, then the full ones,
+      # which add the packs to the app's resources. No tagName is passed, so
+      # tauri-action only BUILDS (it does not manage the release); we attach the
+      # bundles ourselves below so they land on the single draft release
+      # alongside the model packs.
+      - name: Build the app-only installers
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Compile the real vendor public key into the app so it trusts the
@@ -116,13 +131,39 @@ jobs:
         with:
           projectPath: app
           args: --features hardened
+      - name: Set the app-only installers aside, named _app-only
+        shell: bash
+        run: |
+          mkdir -p dist-installers
+          for f in ${{ matrix.bundles }}; do
+            name="$(basename "$f")"
+            mv "$f" "dist-installers/${name%.*}_app-only.${name##*.}"
+          done
+      - name: Get the packs the full installers include
+        uses: actions/download-artifact@v4
+        with:
+          name: included-models
+          path: app/src-tauri/included-models
+      - name: Build the full installers
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VENDOR_PUBKEY_SPKI_PEM: ${{ secrets.VENDOR_PUBKEY_SPKI_PEM }}
+        with:
+          projectPath: app
+          # Adds src-tauri/included-models/ to the app's resources.
+          args: --features hardened --config src-tauri/included-models.conf.json
+      - name: Set the full installers aside
+        shell: bash
+        run: |
+          for f in ${{ matrix.bundles }}; do mv "$f" dist-installers/; done
       - name: Upload installers to release
         uses: softprops/action-gh-release@28ab305d0ffa26d60ec4bd614126329e26c7a0ec # v3.0.4
         with:
           tag_name: ${{ github.ref_name }}
           draft: true
           fail_on_unmatched_files: true
-          files: ${{ matrix.bundles }}
+          files: dist-installers/*
 
   publish-release:
     name: publish release

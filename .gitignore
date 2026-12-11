@@ -25,6 +25,8 @@ node_modules/
 # Built docs site (mkdocs build) + release model-pack staging
 /site/
 /dist-packs/
+# The packs a full installer includes, copied in by the release workflow
+/app/src-tauri/included-models/
 
 # Generated transcripts and audio
 out/
