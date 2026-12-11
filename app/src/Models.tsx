@@ -22,10 +22,12 @@ export type PackStatus = {
   reason: string | null;
 };
 
-/** Mirrors the Rust `PackZip`: a model pack's .zip found in Downloads. */
-export type PackZip = {
+/** Mirrors the Rust `DownloadedPack`: a model pack in Downloads, as its .zip
+ * or the folder it was unzipped into. */
+export type DownloadedPack = {
   name: string;
   path: string;
+  folder: boolean;
   size: number;
   modifiedMs: number;
   id: string;
@@ -176,8 +178,8 @@ export default function Models({
   onRecord?: () => void;
 }) {
   const [packs, setPacks] = useState<PackStatus[]>([]);
-  // The pack zips in Downloads; null until the first look answers.
-  const [zips, setZips] = useState<PackZip[] | null>(null);
+  // The packs in Downloads; null until the first look answers.
+  const [downloaded, setDownloaded] = useState<DownloadedPack[] | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [listError, setListError] = useState("");
 
@@ -194,9 +196,9 @@ export default function Models({
 
   async function lookInDownloads() {
     try {
-      setZips((await invoke<PackZip[]>("find_pack_zips")) ?? []);
+      setDownloaded((await invoke<DownloadedPack[]>("find_downloaded_packs")) ?? []);
     } catch {
-      setZips([]); // Looking is a convenience; the picker still works.
+      setDownloaded([]); // Looking is a convenience; the picker still works.
     }
   }
 
@@ -208,8 +210,10 @@ export default function Models({
   const busy = job !== null && !job.outcome;
 
   async function addPack(card: Card, path: string) {
-    const fromDownloads = zips?.some((zip) => zip.path === path) ?? false;
-    setJob({ card, file: fileName(path), fromDownloads, progress: { phase: "unpacking", fraction: 0 } });
+    const found = downloaded?.find((pack) => pack.path === path);
+    // An unzipped folder has nothing to unpack: its import starts by checking.
+    const phase = found?.folder ? "checking" : "unpacking";
+    setJob({ card, file: fileName(path), fromDownloads: !!found, progress: { phase, fraction: 0 } });
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listen<ImportProgress>("pack-import-progress", (event) =>
@@ -238,8 +242,8 @@ export default function Models({
     await addPack(card, picked);
   }
 
-  const speechZip = zips?.find((zip) => zip.task === "asr" && !zip.installed);
-  const speakerZip = zips?.find((zip) => zip.task === "diarization" && !zip.installed);
+  const speechFound = downloaded?.find((pack) => pack.task === "asr" && !pack.installed);
+  const speakerFound = downloaded?.find((pack) => pack.task === "diarization" && !pack.installed);
   const speechModel = speechModelName(packs);
   const speakersInstalled = packs.some((p) => p.verified && p.task === "diarization");
   const speechJob = job?.card === "speech" ? job : null;
@@ -273,25 +277,29 @@ export default function Models({
         </>
       );
     }
-    if (zips === null) return null;
+    if (downloaded === null) return null;
     const refused = speechJob && <Refused job={speechJob} />;
-    if (speechZip) {
+    if (speechFound) {
       return (
         <>
           {refused}
           <div className="model-found">
             <ZipIcon />
             <div>
-              <div className="model-card-title">Found in your Downloads: {speechZip.name}</div>
+              <div className="model-card-title">Found in your Downloads: {speechFound.name}</div>
               <div className="model-card-sub">
-                {sizeText(speechZip.size)}
-                {speechZip.modifiedMs > 0 && `, downloaded ${downloadedWhen(speechZip.modifiedMs)}`}. Folio
+                {sizeText(speechFound.size)}
+                {/* Unzipping keeps the archive's dates, so a folder's would mislead. */}
+                {!speechFound.folder &&
+                  speechFound.modifiedMs > 0 &&
+                  `, downloaded ${downloadedWhen(speechFound.modifiedMs)}`}
+                . Folio
                 checks it’s genuine before using it.
               </div>
             </div>
           </div>
           <div className="model-card-actions">
-            <Button variant="primary" disabled={busy} onClick={() => void addPack("speech", speechZip.path)}>
+            <Button variant="primary" disabled={busy} onClick={() => void addPack("speech", speechFound.path)}>
               Add speech model
             </Button>
             <Button disabled={busy} onClick={() => void chooseFile("speech")}>
@@ -345,8 +353,8 @@ export default function Models({
       return `Shows who said what. Folio checked its signature, so it’s the genuine model. ${deleteNote(speakerJob)}`;
     }
     if (speakersInstalled) return "Shows who said what. Added: Folio checked its signature, so it’s the genuine model.";
-    if (speakerZip) {
-      return `Shows who said what. Found in your Downloads: ${speakerZip.name} · ${sizeText(speakerZip.size)}.`;
+    if (speakerFound) {
+      return `Shows who said what. Found in your Downloads: ${speakerFound.name} · ${sizeText(speakerFound.size)}.`;
     }
     return `Shows who said what. Download ${SPEAKER_PACK} from the same page and add it the same way.`;
   }
@@ -356,9 +364,9 @@ export default function Models({
     if (speakerJob?.outcome?.kind === "added" || speakersInstalled) {
       return <Chip tone="privacy">✓ Added</Chip>;
     }
-    if (speakerZip) {
+    if (speakerFound) {
       return (
-        <Button disabled={busy} onClick={() => void addPack("speakers", speakerZip.path)}>
+        <Button disabled={busy} onClick={() => void addPack("speakers", speakerFound.path)}>
           Add speaker labels
         </Button>
       );

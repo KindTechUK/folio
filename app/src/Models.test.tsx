@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => openMoc
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
 
 import Models, { selectAsrModel } from "./Models";
-import type { PackZip } from "./Models";
+import type { DownloadedPack } from "./Models";
 
 const verified: PackStatus = {
   dir: "whisper-small-en",
@@ -105,9 +105,10 @@ describe("Models view", () => {
   });
 
   it("with a pack zip found in Downloads, Add speech model imports that zip", async () => {
-    const zip: PackZip = {
+    const zip: DownloadedPack = {
       name: "asr-parakeet-tdt-0.6b-v2.zip",
       path: "C:\\Users\\sam\\Downloads\\asr-parakeet-tdt-0.6b-v2.zip",
+      folder: false,
       size: 477124608,
       modifiedMs: Date.parse("2026-12-11T11:30:00"),
       id: "asr-parakeet-tdt-0.6b-v2",
@@ -121,7 +122,7 @@ describe("Models view", () => {
     };
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "list_model_packs") return Promise.resolve([]);
-      if (cmd === "find_pack_zips") return Promise.resolve([zip]);
+      if (cmd === "find_downloaded_packs") return Promise.resolve([zip]);
       if (cmd === "import_model_pack") return Promise.resolve(parakeet);
       throw new Error(`unexpected command ${cmd}`);
     });
@@ -142,7 +143,7 @@ describe("Models view", () => {
   it("with none found, Choose the file… opens a picker filtered to .zip and imports the chosen file", async () => {
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "list_model_packs") return Promise.resolve([]);
-      if (cmd === "find_pack_zips") return Promise.resolve([]);
+      if (cmd === "find_downloaded_packs") return Promise.resolve([]);
       if (cmd === "import_model_pack") return Promise.resolve(verified);
       throw new Error(`unexpected command ${cmd}`);
     });

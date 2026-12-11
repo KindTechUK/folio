@@ -46,7 +46,7 @@ pub fn run() {
             commands::debug_asr_model_override,
             models::list_model_packs,
             models::import_model_pack,
-            models::find_pack_zips,
+            models::find_downloaded_packs,
             library::save_session,
             library::list_sessions,
             library::load_session,
