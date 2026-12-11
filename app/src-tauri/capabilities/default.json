@@ -1,10 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main-window capability for the hardened build: open/save dialogs + write to dialog-scoped user files only. Backend-owned application data is excluded. Grants NO network permission — Tauri v2 has no network capability without the http plugin, which this app omits by design (zero-egress).",
+  "description": "Main-window capability for the hardened build: open/save dialogs + write to dialog-scoped user files only; the window controls behind the title bar Folio draws on Windows (minimise, maximise, close, drag). Backend-owned application data is excluded. Grants NO network permission — Tauri v2 has no network capability without the http plugin, which this app omits by design (zero-egress).",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
     "dialog:allow-open",
     "dialog:allow-save",
     "fs:allow-write-file"
