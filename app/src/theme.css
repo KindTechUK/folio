@@ -541,6 +541,50 @@ td {
   }
 }
 
+/* Folio is getting ready: opening the microphone, loading the speech model. */
+.spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: var(--space-2);
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: spinner-turn 0.9s linear infinite;
+}
+
+@keyframes spinner-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+/* Busy, not unavailable: Start keeps its colours (and focus) while Folio gets ready. */
+.btn[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.start-status {
+  min-height: 1.45em;
+  max-width: 560px;
+  margin: 0 0 var(--space-4);
+  color: var(--slate-600);
+  font-size: var(--text-sm);
+}
+
+.recording-hint {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
 .recording-device {
   color: var(--slate-500);
   font-size: var(--text-sm);
