@@ -64,14 +64,17 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 default = []
 hardened = []
 
-# Reading whether the microphone offers raw capture (src/microphone.rs). The
-# same `windows` version cpal already uses, so nothing new is built.
+# Reading whether the microphone offers raw capture (src/microphone.rs), and
+# keeping the computer awake while recording (src/keep_awake.rs). The same
+# `windows` version cpal already uses, so nothing new is built.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Media_Audio",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  "Win32_System_Power",
+  "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
 ] }
@@ -80,3 +83,7 @@ windows = { version = "0.62", features = [
 # same Core Audio bindings cpal already uses, so nothing new is built.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+# Keeping the Mac awake while recording (src/keep_awake.rs). The same objc2
+# crates Tauri already uses, so nothing new is built.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject"] }

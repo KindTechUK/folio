@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -37,6 +38,19 @@ interface Status {
   transient: boolean;
 }
 
+/** A stretch the computer slept through while recording (`record-slept`), in local clock time. */
+interface Slept {
+  from: string;
+  to: string;
+}
+
+/** What `start_recording` returns. */
+interface StartedRecording {
+  audioPath: string;
+  /** The system was asked to stay awake while recording (macOS and Windows). */
+  keepsAwake: boolean;
+}
+
 /** What `stop_recording` and `transcribe` return. */
 export interface NewTranscript {
   transcript: Transcript;
@@ -58,6 +72,20 @@ const NARROWBAND_MESSAGE =
   "This looks like a headset microphone. Headsets are tuned to pick up only the wearer, so other " +
   "people in the room may be missed. For a conversation in a room, use the computer's built-in " +
   "microphone or a USB desk microphone.";
+const OPENING_MESSAGE = "Opening the microphone…";
+const OPENING_HINT =
+  "Bluetooth headsets can take a few seconds to connect. If your computer asks whether Folio " +
+  "can use the microphone, choose Allow.";
+/** Add the hint once opening the microphone has taken this long (ms). */
+const OPENING_HINT_DELAY = 2500;
+/** What the live text panel says until the first words arrive. */
+const LIVE_EMPTY = {
+  loading:
+    "Live text starts in a moment, once the speech model has loaded. Everything said from now " +
+    "on is already being recorded.",
+  ready: "Text appears here a few seconds after someone speaks.",
+  failed: "Live text isn't available for this recording.",
+};
 /** Save notes this long after the last keystroke (ms). */
 const NOTES_SAVE_DELAY = 800;
 /** Show the catching-up note once live text is this far behind (seconds). */
@@ -122,6 +150,17 @@ export default function Record({
   const audioPathRef = useRef<string | null>(null);
   const unlistenRef = useRef<UnlistenFn[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // Getting ready: the microphone is slow to open, so say why.
+  const [openingSlow, setOpeningSlow] = useState(false);
+  const openingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The speech model loads while recording starts; live text follows once it has.
+  const [live, setLive] = useState<keyof typeof LIVE_EMPTY>("loading");
+  const [keepsAwake, setKeepsAwake] = useState(false);
+  const [slept, setSlept] = useState<Slept | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement | null>(null);
+  const statusRef = useRef<HTMLElement | null>(null);
+  // Where focus goes once the next screen is up: the card that held it has gone.
+  const focusNext = useRef<RefObject<HTMLElement | null> | null>(null);
 
   const active = phase !== "idle";
 
@@ -130,6 +169,14 @@ export default function Record({
   }, [active]); // onActiveChange is a fresh closure each render; only changes matter
 
   useEffect(() => () => stopListening(), []);
+
+  useEffect(() => {
+    const target = focusNext.current?.current;
+    if (target) {
+      focusNext.current = null;
+      target.focus();
+    }
+  }, [phase]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -141,6 +188,7 @@ export default function Record({
     unlistenRef.current = [];
     if (statusTimer.current) clearTimeout(statusTimer.current);
     if (notesTimer.current) clearTimeout(notesTimer.current);
+    if (openingTimer.current) clearTimeout(openingTimer.current);
   }
 
   function showStatus(status: Status) {
@@ -163,6 +211,10 @@ export default function Record({
     notesRef.current = "";
     setNotes("");
     setNotesError(null);
+    setOpeningSlow(false);
+    setLive("loading");
+    setKeepsAwake(false);
+    setSlept(null);
     setPhase("idle");
   }
 
@@ -173,6 +225,14 @@ export default function Record({
     setNotes(text);
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = setTimeout(saveNotesNow, NOTES_SAVE_DELAY);
+  }
+
+  /** Save now any notes still waiting for their save timer. */
+  function flushNotes() {
+    if (notesTimer.current) {
+      clearTimeout(notesTimer.current);
+      saveNotesNow();
+    }
   }
 
   function saveNotesNow() {
@@ -186,10 +246,11 @@ export default function Record({
   }
 
   async function start() {
-    if (!asrModel) return;
+    if (!asrModel || phase !== "idle") return;
     setError(null);
     setUtterances([]);
     setPhase("starting");
+    openingTimer.current = setTimeout(() => setOpeningSlow(true), OPENING_HINT_DELAY);
     try {
       unlistenRef.current = await Promise.all([
         listen<Utterance>("record-utterance", (e) =>
@@ -200,11 +261,17 @@ export default function Record({
         listen<Warnings>("record-warnings", (e) => setWarnings(e.payload)),
         listen<Status>("record-status", (e) => showStatus(e.payload)),
         listen<string>("record-device", (e) => setDeviceName(e.payload)),
+        listen<null>("record-live-ready", () => setLive("ready")),
+        listen<null>("record-live-failed", () => setLive("failed")),
+        listen<Slept>("record-slept", (e) => setSlept(e.payload)),
       ]);
-      const started = await invoke<{ audioPath: string }>("start_recording", {
+      const started = await invoke<StartedRecording>("start_recording", {
         model: asrModel,
       });
       audioPathRef.current = started.audioPath;
+      if (openingTimer.current) clearTimeout(openingTimer.current);
+      setKeepsAwake(started.keepsAwake);
+      focusNext.current = statusRef;
       setPhase("recording");
     } catch (e) {
       reset();
@@ -228,10 +295,7 @@ export default function Record({
     setPhase("stopping");
     setConfirmDiscard(false);
     // Back up what was typed just before Stop; typing can carry on while it finishes.
-    if (notesTimer.current) {
-      clearTimeout(notesTimer.current);
-      saveNotesNow();
-    }
+    flushNotes();
     const startedAt = Date.now();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
     try {
@@ -248,6 +312,9 @@ export default function Record({
       reset();
       onFinished(finished);
     } catch (e) {
+      // The recording is kept for later: back up what was typed while it finished.
+      flushNotes();
+      focusNext.current = startButtonRef;
       reset();
       setError(String(e));
     }
@@ -258,6 +325,7 @@ export default function Record({
     setPhase("discarding");
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = null;
+    focusNext.current = startButtonRef;
     try {
       await invoke("discard_recording");
       reset();
@@ -267,9 +335,18 @@ export default function Record({
     }
   }
 
-  if (!active) {
+  // Announced once recording has really started; kept in place across both cards.
+  const announcer = (
+    <p className="sr-only" role="status">
+      {active && phase !== "starting" ? "Recording started" : ""}
+    </p>
+  );
+
+  const starting = phase === "starting";
+  if (phase === "idle" || starting) {
     return (
       <>
+      {announcer}
       {device && !hintDismissed && <RecordHint device={device} onDismiss={onDismissHint} />}
       <section className="import-card">
         <h2>Record a conversation</h2>
@@ -310,14 +387,25 @@ export default function Record({
                 finishes.
               </Banner>
             )}
+            {/* Start stays put while Folio gets ready, so focus stays on it. */}
             <Button
               variant="primary"
+              ref={startButtonRef}
               onClick={() => void start()}
               disabled={!modelsChecked || importRunning}
-              style={{ margin: "var(--space-5) 0 var(--space-4)" }}
+              aria-disabled={starting || undefined}
+              style={{ margin: "var(--space-5) 0 var(--space-2)" }}
             >
-              {modelsChecked ? "Start recording" : "Checking transcription model…"}
+              {starting && <span className="spinner" aria-hidden="true" />}
+              {starting
+                ? "Starting…"
+                : modelsChecked
+                  ? "Start recording"
+                  : "Checking transcription model…"}
             </Button>
+            <p className="start-status" role="status">
+              {starting && (openingSlow ? `${OPENING_MESSAGE} ${OPENING_HINT}` : OPENING_MESSAGE)}
+            </p>
           </>
         )}
         {error && (
@@ -330,26 +418,28 @@ export default function Record({
     );
   }
 
-  const busy = phase === "starting" || phase === "stopping" || phase === "discarding";
+  const busy = phase === "stopping" || phase === "discarding";
   const stateLabel =
-    phase === "starting"
-      ? "Starting…"
-      : phase === "paused"
-        ? "Paused"
-        : phase === "stopping"
-          ? "Finishing…"
-          : phase === "discarding"
-            ? "Discarding…"
-            : "Recording";
+    phase === "paused"
+      ? "Paused"
+      : phase === "stopping"
+        ? "Finishing…"
+        : phase === "discarding"
+          ? "Discarding…"
+          : "Recording";
 
   return (
+    <>
+    {announcer}
     <section className="recording-card" aria-label="Recording">
       <div className="recording-status">
         <span
           className={phase === "recording" ? "recording-dot live" : "recording-dot"}
           aria-hidden="true"
         />
-        <strong data-testid="recording-state">{stateLabel}</strong>
+        <strong data-testid="recording-state" tabIndex={-1} ref={statusRef}>
+          {stateLabel}
+        </strong>
         {deviceName && (
           <span className="recording-device" data-testid="recording-device" title="Microphone">
             {deviceName}
@@ -369,6 +459,12 @@ export default function Record({
           <div style={{ width: `${Math.round((phase === "recording" ? level.level : 0) * 100)}%` }} />
         </div>
       </div>
+      {keepsAwake && (
+        <p className="recording-hint">
+          The screen can lock while Folio records. If the computer goes to sleep, recording pauses
+          until it wakes.
+        </p>
+      )}
 
       <div className="recording-tabs" role="tablist" aria-label="Recording view">
         <button
@@ -437,7 +533,10 @@ export default function Record({
         hidden={tab !== "transcript"}
       >
         {utterances.length === 0 && phase !== "stopping" && (
-          <p className="live-empty">Text appears here a few seconds after someone speaks.</p>
+          <p className="live-empty">
+            {live === "loading" && <span className="spinner" aria-hidden="true" />}
+            {LIVE_EMPTY[live]}
+          </p>
         )}
         {utterances.map((u, i) => (
           <p key={`${u.start}-${i}`} className="live-utterance">
@@ -503,6 +602,12 @@ export default function Record({
           {deviceStatus}
         </Banner>
       )}
+      {slept && (
+        <Banner variant="info" role="status" style={{ marginBottom: 0 }}>
+          This computer was asleep from {slept.from} to {slept.to}, so that part wasn't recorded.
+          Recording resumed when it woke.
+        </Banner>
+      )}
       {warnings.silent && phase === "recording" && (
         <Banner variant="warning" role="alert" style={{ marginBottom: 0 }}>
           {SILENT_MESSAGE}
@@ -521,5 +626,6 @@ export default function Record({
       )}
 
     </section>
+    </>
   );
 }

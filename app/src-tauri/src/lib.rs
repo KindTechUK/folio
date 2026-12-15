@@ -6,6 +6,7 @@
 
 mod commands;
 mod device;
+mod keep_awake;
 mod microphone;
 mod library;
 mod models;

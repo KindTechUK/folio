@@ -1,11 +1,11 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentProps } from "react";
 
 // Button primitive; looks live in theme.css (`.btn`, `.btn--<variant>`, `.btn--<size>`).
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 type Size = "xs" | "sm" | "md";
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentProps<"button"> {
   variant?: Variant;
   size?: Size;
 }

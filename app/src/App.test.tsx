@@ -664,6 +664,85 @@ describe("Record", () => {
     expect(live).toHaveTextContent(/Thanks for coming in\..*Happy to help\./);
   });
 
+  it("keeps Start in place, saying Folio is getting ready, until recording has started", async () => {
+    startRecording = () => new Promise(() => {});
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Record/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording" }));
+
+    const start = await screen.findByRole("button", { name: "Starting…" });
+    expect(start).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Opening the microphone…")).toHaveAttribute("role", "status");
+    expect(screen.queryByTestId("recording-elapsed")).not.toBeInTheDocument();
+  });
+
+  it("moves focus to the recording status once recording has started", async () => {
+    await startRecordingFromSidebar();
+
+    await waitFor(() => expect(screen.getByText("Recording")).toHaveFocus());
+  });
+
+  it("says live text is on its way until the speech model has loaded", async () => {
+    await startRecordingFromSidebar();
+    const live = screen.getByTestId("live-transcript");
+    expect(live).toHaveTextContent(
+      "Live text starts in a moment, once the speech model has loaded. Everything said from now on is already being recorded.",
+    );
+
+    emit("record-live-ready", null);
+
+    expect(live).toHaveTextContent("Text appears here a few seconds after someone speaks.");
+    expect(live).not.toHaveTextContent("Live text starts in a moment");
+  });
+
+  it("stops saying live text is on its way when the speech model can't be loaded", async () => {
+    await startRecordingFromSidebar();
+    const live = screen.getByTestId("live-transcript");
+
+    emit("record-live-failed", null);
+
+    expect(live).toHaveTextContent("Live text isn't available for this recording.");
+    expect(live).not.toHaveTextContent("Live text starts in a moment");
+  });
+
+  it("says the screen can lock when Folio keeps the computer awake", async () => {
+    startRecording = () =>
+      Promise.resolve({
+        audioPath: "/library/recordings/Recording 2026-11-10 14-03-22.wav",
+        keepsAwake: true,
+      });
+    await startRecordingFromSidebar();
+
+    expect(
+      screen.getByText(
+        "The screen can lock while Folio records. If the computer goes to sleep, recording pauses until it wakes.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about the screen locking when Folio can't keep the computer awake", async () => {
+    startRecording = () =>
+      Promise.resolve({
+        audioPath: "/library/recordings/Recording 2026-11-10 14-03-22.wav",
+        keepsAwake: false,
+      });
+    await startRecordingFromSidebar();
+
+    expect(screen.queryByText(/The screen can lock/)).not.toBeInTheDocument();
+  });
+
+  it("says when the computer slept through part of the recording", async () => {
+    await startRecordingFromSidebar();
+
+    emit("record-slept", { from: "14:05", to: "14:20" });
+
+    expect(
+      screen.getByText(
+        "This computer was asleep from 14:05 to 14:20, so that part wasn't recorded. Recording resumed when it woke.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("pauses and resumes the recording", async () => {
     await startRecordingFromSidebar();
 
@@ -890,6 +969,31 @@ describe("Record", () => {
         }),
       { timeout: 3000 },
     );
+  });
+
+  it("backs up notes typed while the recording is finishing when no transcript can be made", async () => {
+    let failStop: (reason: unknown) => void = () => {};
+    stopRecording = () => new Promise((_, reject) => (failStop = reject));
+    await startRecordingFromSidebar();
+    fireEvent.click(screen.getByRole("tab", { name: "Your notes" }));
+    const box = screen.getByRole("textbox", { name: "Your notes" });
+    fireEvent.change(box, { target: { value: "First point." } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop and create transcript" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("stop_recording", expect.anything()),
+    );
+    fireEvent.change(box, { target: { value: "First point. Second point." } });
+    await act(async () =>
+      failStop(
+        "No transcript was made because the speech model couldn't be loaded (missing file). The recording is kept, and Folio offers to transcribe it the next time it opens.",
+      ),
+    );
+
+    expect(invokeMock).toHaveBeenCalledWith("save_recording_notes", {
+      audioPath: "/library/recordings/Recording 2026-11-10 14-03-22.wav",
+      text: "First point. Second point.",
+    });
   });
 
   it("keeps the recording's notes file until the transcript holding the notes is saved", async () => {

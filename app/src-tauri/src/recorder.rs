@@ -30,7 +30,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use engine::segment::PieceCutter;
@@ -44,6 +44,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::commands::{
     finish_transcript, label_speakers, resolve_models_dir, speaker_diarizer, NewTranscript,
 };
+use crate::keep_awake::KeepAwake;
 use crate::system;
 
 const SAMPLE_RATE: u32 = 16_000;
@@ -587,6 +588,61 @@ impl SilenceWatch {
     }
 }
 
+/// A jump in the wall clock this long between two passes of the capture loop
+/// (which runs at least once a second) means the computer may have slept,
+/// however briefly.
+const WAKE_GAP: Duration = Duration::from_secs(5);
+/// A jump this long is reported as a stretch the computer slept through. Over
+/// a minute, so the two times shown always differ.
+const SLEEP_GAP: Duration = Duration::from_secs(60);
+
+/// Notices the computer sleeping while recording: nothing runs while it
+/// sleeps, so the wall clock jumps between two passes of the capture loop.
+pub(crate) struct SleepWatch {
+    last: SystemTime,
+}
+
+/// What the wall clock shows happened since the last pass of the capture loop.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Woke {
+    /// The loop was held up for a few seconds: a brief sleep, or a slow device.
+    Briefly,
+    /// The computer slept through this stretch.
+    After(SystemTime, SystemTime),
+}
+
+impl SleepWatch {
+    pub(crate) fn new(now: SystemTime) -> Self {
+        Self { last: now }
+    }
+
+    /// Whether the computer may have slept since the last pass, and through
+    /// what stretch if it slept for long. A clock set back is not sleep.
+    pub(crate) fn pass(&mut self, now: SystemTime) -> Option<Woke> {
+        let last = std::mem::replace(&mut self.last, now);
+        match now.duration_since(last) {
+            Ok(gap) if gap > SLEEP_GAP => Some(Woke::After(last, now)),
+            Ok(gap) if gap > WAKE_GAP => Some(Woke::Briefly),
+            _ => None,
+        }
+    }
+}
+
+/// A stretch the computer slept through while recording, in local clock time
+/// (`record-slept`, and a note on the transcript). Nothing was recorded then.
+#[derive(Serialize)]
+struct Slept {
+    from: String,
+    to: String,
+}
+
+impl Slept {
+    fn new(from: SystemTime, to: SystemTime) -> Self {
+        let clock = |t: SystemTime| chrono::DateTime::<chrono::Local>::from(t).format("%H:%M").to_string();
+        Self { from: clock(from), to: clock(to) }
+    }
+}
+
 /// Time the microphone was unavailable while recording (not while paused),
 /// which is written to the WAV as silence when the device comes back.
 pub(crate) struct OutageClock {
@@ -631,9 +687,11 @@ struct Active {
     path: PathBuf,
     cfg: EngineConfig,
     control: Sender<Control>,
-    capture: JoinHandle<()>,
+    /// Ends with the stretches the computer slept through.
+    capture: JoinHandle<Vec<Slept>>,
     process: JoinHandle<Result<(), String>>,
-    decode: JoinHandle<()>,
+    /// Ends with why the speech model couldn't be loaded, if it couldn't.
+    decode: JoinHandle<Option<String>>,
     segments: Arc<Mutex<Vec<AsrSegment>>>,
     /// Record samples that couldn't be read back for decoding.
     unread: Arc<AtomicUsize>,
@@ -648,6 +706,8 @@ pub struct RecorderState(Mutex<Option<Active>>);
 #[serde(rename_all = "camelCase")]
 pub struct StartedRecording {
     audio_path: String,
+    /// The system was asked to stay awake while recording.
+    keeps_awake: bool,
 }
 
 fn to_f32<T>(data: &[T]) -> Vec<f32>
@@ -757,13 +817,18 @@ fn status(app: &AppHandle, message: Option<String>, transient: bool) {
 /// Capture thread: owns the stream (not `Send` on every platform), turns
 /// control messages into stream pause/play plus markers in the audio queue,
 /// and reopens the default microphone when the device fails or goes quiet.
+/// While it runs it keeps the computer awake, reports any stretch the
+/// computer slept through anyway, and returns them all when it ends.
 fn capture_thread(
     app: AppHandle,
     tx: Sender<Audio>,
     control_tx: Sender<Control>,
     control: Receiver<Control>,
-    ready: Sender<Result<Input, String>>,
-) {
+    ready: Sender<Result<(Input, bool), String>>,
+) -> Vec<Slept> {
+    // Held until this thread ends, so the computer stays awake exactly as long
+    // as the microphone is open.
+    let mut awake = KeepAwake::begin();
     let t0 = Instant::now();
     let last_frame = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let open = || open_input(app.clone(), tx.clone(), control_tx.clone(), last_frame.clone(), t0);
@@ -775,19 +840,36 @@ fn capture_thread(
         match open().and_then(|(s, input)| start(&s).map(|()| (s, input))) {
             Ok((stream, input)) => {
                 let name = input.name.clone();
-                let _ = ready.send(Ok(input));
+                let _ = ready.send(Ok((input, awake.is_some())));
                 announce_device(&app, &name);
                 (Some(stream), name)
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
-                return;
+                return Vec::new();
             }
         };
     let mut paused = false;
     // Every reconnection attempt failed; a new default microphone can still recover.
     let mut gave_up = false;
+    let mut sleep = SleepWatch::new(SystemTime::now());
+    let mut slept = Vec::new();
     loop {
+        if let Some(woke) = sleep.pass(SystemTime::now()) {
+            // Windows ends the request when the computer sleeps, however
+            // briefly: ask again. The old one ends as it's dropped.
+            if let Some(renewed) = KeepAwake::begin() {
+                awake.replace(renewed);
+            }
+            if let Woke::After(from, to) = woke {
+                // While paused nothing was being recorded anyway.
+                if !paused {
+                    let gap = Slept::new(from, to);
+                    let _ = app.emit("record-slept", &gap);
+                    slept.push(gap);
+                }
+            }
+        }
         let msg = match control.recv_timeout(Duration::from_secs(1)) {
             Ok(msg) => msg,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -909,6 +991,7 @@ fn capture_thread(
     }
     drop(stream);
     let _ = tx.send(Audio::End);
+    slept
 }
 
 /// Processing thread: resample, write, VAD, and hand utterances to the decoder.
@@ -1099,6 +1182,11 @@ impl Processor {
 /// record fills the gaps and becomes the transcript. After Stop, waiting
 /// preview captions are dropped and progress is reported through the rest of
 /// the record. Record audio that can't be read back is counted in `unread`.
+///
+/// It loads the speech model first, while recording has already started, and
+/// works through what queued meanwhile. If the model can't be loaded it says
+/// so (`record-live-failed`), only empties the queue from then on, and returns
+/// why when it ends.
 #[allow(clippy::too_many_arguments)]
 fn decode_thread(
     app: AppHandle,
@@ -1106,13 +1194,28 @@ fn decode_thread(
     path: PathBuf,
     jobs: Receiver<Job>,
     segments: Arc<Mutex<Vec<AsrSegment>>>,
-    mut recognizer: engine::Recognizer,
     backlog: Arc<AtomicUsize>,
     record_backlog: Arc<AtomicUsize>,
     unread: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
-) {
+) -> Option<String> {
+    let (mut recognizer, model_failed) = match engine.recognizer() {
+        Ok(recognizer) => {
+            let _ = app.emit("record-live-ready", ());
+            (Some(recognizer), None)
+        }
+        Err(e) => {
+            let _ = app.emit("record-live-failed", ());
+            let _ = app.emit(
+                "record-error",
+                format!(
+                    "Folio couldn't load the speech model: {e}. The audio is still being recorded. Press Stop to keep it: Folio offers to transcribe it the next time it opens."
+                ),
+            );
+            (None, Some(e.to_string()))
+        }
+    };
     let mut built = Instant::now();
     // Samples transcribed since Stop, for the drain progress bar.
     let mut drained = 0usize;
@@ -1147,14 +1250,14 @@ fn decode_thread(
         if let Some(utt) = captions.pop_front() {
             let len = utt.len();
             // A preview: a caption that can't be read back is just not shown.
-            if let Ok(Some(seg)) = decode(&path, &recognizer, utt) {
+            if let Some(Ok(Some(seg))) = recognizer.as_ref().map(|r| decode(&path, r, utt)) {
                 let _ = app.emit("record-utterance", &seg);
             }
             backlog.fetch_sub(len, Ordering::Relaxed);
         } else if let Some((utt, caption)) = pieces.pop_front() {
             let len = utt.len();
-            if !cancel.load(Ordering::Relaxed) {
-                match decode(&path, &recognizer, utt) {
+            if let Some(recognizer) = recognizer.as_ref().filter(|_| !cancel.load(Ordering::Relaxed)) {
+                match decode(&path, recognizer, utt) {
                     Ok(Some(seg)) => {
                         if caption {
                             let _ = app.emit("record-utterance", &seg);
@@ -1188,21 +1291,23 @@ fn decode_thread(
         } else if !open {
             break;
         }
-        if built.elapsed() >= RECOGNIZER_REFRESH {
+        if recognizer.is_some() && built.elapsed() >= RECOGNIZER_REFRESH {
             if let Ok(fresh) = engine.recognizer() {
-                recognizer = fresh;
+                recognizer = Some(fresh);
             }
             built = Instant::now();
         }
     }
+    model_failed
 }
 
 fn local_name() -> String {
     chrono::Local::now().format("Recording %Y-%m-%d %H-%M-%S").to_string()
 }
 
-/// Start recording from the default microphone. Loads the model, opens the
-/// device, and returns the path of the new recording.
+/// Start recording from the default microphone. Checks the model is there,
+/// opens the device, and returns the path of the new recording as soon as it
+/// records; the model loads meanwhile (`record-live-ready` once it has).
 #[tauri::command]
 pub async fn start_recording(
     app: AppHandle,
@@ -1217,8 +1322,8 @@ pub async fn start_recording(
         let mut cfg = EngineConfig::new("");
         cfg.asr_model = crate::commands::parse_asr_model(model.as_deref());
         cfg.models_dir = resolve_models_dir(&app, cfg.asr_model)?;
+        // Only checks the model's files; the decoder loads it.
         let engine = SherpaEngine::new(&cfg).map_err(|e| e.to_string())?;
-        let recognizer = engine.recognizer().map_err(|e| e.to_string())?;
 
         let (audio_tx, audio_rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel();
@@ -1227,7 +1332,7 @@ pub async fn start_recording(
         let capture = std::thread::spawn(move || {
             capture_thread(capture_app, audio_tx, capture_control, control_rx, ready_tx)
         });
-        let input = ready_rx
+        let (input, keeps_awake) = ready_rx
             .recv()
             .map_err(|_| "The microphone thread stopped unexpectedly.".to_string())??;
         eprintln!("recording from {:?}", crate::microphone::default_microphone());
@@ -1257,8 +1362,8 @@ pub async fn start_recording(
             let (cancel, stopping) = (cancel.clone(), stopping.clone());
             std::thread::spawn(move || {
                 decode_thread(
-                    app, decode_engine, path, job_rx, segments, recognizer, backlog,
-                    record_backlog, unread, cancel, stopping,
+                    app, decode_engine, path, job_rx, segments, backlog, record_backlog, unread,
+                    cancel, stopping,
                 )
             })
         };
@@ -1299,7 +1404,7 @@ pub async fn start_recording(
             cancel,
             stopping,
         });
-        Ok(StartedRecording { audio_path: path.to_string_lossy().into_owned() })
+        Ok(StartedRecording { audio_path: path.to_string_lossy().into_owned(), keeps_awake })
     })
     .await
     .map_err(|e| format!("recording task failed: {e}"))?
@@ -1329,6 +1434,10 @@ struct Finished {
     segments: Vec<AsrSegment>,
     /// Seconds of the record that couldn't be transcribed.
     unread_s: f64,
+    /// Stretches the computer slept through.
+    slept: Vec<Slept>,
+    /// Why the speech model couldn't be loaded, if it couldn't.
+    model_failed: Option<String>,
 }
 
 /// Stop capture and wait for the worker threads. Always returns the recording
@@ -1349,15 +1458,22 @@ fn finish(app: &AppHandle, discarding: bool) -> Result<Finished, String> {
         active.stopping.store(true, Ordering::Relaxed);
     }
     let _ = active.control.send(Control::Stop);
-    let _ = active.capture.join();
+    let slept = active.capture.join().unwrap_or_default();
     if let Ok(Err(e)) | Err(e) = active.process.join().map_err(|_| "panicked".to_string()) {
         eprintln!("recording processing failed: {e}");
     }
-    let _ = active.decode.join();
+    let model_failed = active.decode.join().ok().flatten();
     let mut segments = active.segments.lock().unwrap().clone();
     segments.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
     let unread_s = active.unread.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64;
-    Ok(Finished { path: active.path, num_threads: active.cfg.num_threads, segments, unread_s })
+    Ok(Finished {
+        path: active.path,
+        num_threads: active.cfg.num_threads,
+        segments,
+        unread_s,
+        slept,
+        model_failed,
+    })
 }
 
 /// Stop recording and build the transcript from the record's pieces, with
@@ -1371,7 +1487,20 @@ pub async fn stop_recording(
 ) -> Result<NewTranscript, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let done = finish(&app, false)?;
+        // Without the model nothing was transcribed. Leave the recording
+        // without a transcript, so Folio offers to transcribe it at next launch.
+        if let Some(e) = &done.model_failed {
+            return Err(format!(
+                "No transcript was made because the speech model couldn't be loaded ({e}). The recording is kept, and Folio offers to transcribe it the next time it opens."
+            ));
+        }
         let mut notes = Vec::new();
+        for gap in &done.slept {
+            notes.push(format!(
+                "Folio wasn't recording from {} to {} while this computer was asleep.",
+                gap.from, gap.to
+            ));
+        }
         if done.unread_s > 0.0 {
             notes.push(format!(
                 "About {} s of the recording couldn't be read back, so the transcript is missing that part. The audio file is kept.",
@@ -1896,5 +2025,22 @@ mod tests {
         let mut clock = OutageClock::start(at(0), true);
         clock.resume(at(5));
         assert_eq!(clock.gap(at(6)), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_a_long_jump_in_the_clock_counts_as_the_computer_sleeping() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let at = |secs: u64| t + Duration::from_secs(secs);
+        let mut watch = SleepWatch::new(at(0));
+
+        // Passes every second, then a 10 s stall (a slow device switch, or a
+        // sleep too short to report).
+        assert_eq!(watch.pass(at(1)), None);
+        assert_eq!(watch.pass(at(2)), None);
+        assert_eq!(watch.pass(at(12)), Some(Woke::Briefly));
+
+        // The lid was closed for 15 minutes.
+        assert_eq!(watch.pass(at(12 + 15 * 60)), Some(Woke::After(at(12), at(12 + 15 * 60))));
+        assert_eq!(watch.pass(at(13 + 15 * 60)), None);
     }
 }
