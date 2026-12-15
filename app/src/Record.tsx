@@ -145,7 +145,7 @@ export default function Record({
   const [openingSlow, setOpeningSlow] = useState(false);
   const openingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The speech model loads while recording starts; live text follows once it has.
-  const [liveReady, setLiveReady] = useState(false);
+  const [live, setLive] = useState<"loading" | "ready" | "failed">("loading");
   const [keepsAwake, setKeepsAwake] = useState(false);
   const [slept, setSlept] = useState<Slept | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -209,7 +209,7 @@ export default function Record({
     setNotes("");
     setNotesError(null);
     setOpeningSlow(false);
-    setLiveReady(false);
+    setLive("loading");
     setKeepsAwake(false);
     setSlept(null);
     setAnnouncement("");
@@ -223,6 +223,14 @@ export default function Record({
     setNotes(text);
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = setTimeout(saveNotesNow, NOTES_SAVE_DELAY);
+  }
+
+  /** Save now any notes still waiting for their save timer. */
+  function flushNotes() {
+    if (notesTimer.current) {
+      clearTimeout(notesTimer.current);
+      saveNotesNow();
+    }
   }
 
   function saveNotesNow() {
@@ -251,7 +259,8 @@ export default function Record({
         listen<Warnings>("record-warnings", (e) => setWarnings(e.payload)),
         listen<Status>("record-status", (e) => showStatus(e.payload)),
         listen<string>("record-device", (e) => setDeviceName(e.payload)),
-        listen<null>("record-live-ready", () => setLiveReady(true)),
+        listen<null>("record-live-ready", () => setLive("ready")),
+        listen<null>("record-live-failed", () => setLive("failed")),
         listen<Slept>("record-slept", (e) => setSlept(e.payload)),
       ]);
       const started = await invoke<StartedRecording>("start_recording", {
@@ -286,10 +295,7 @@ export default function Record({
     setPhase("stopping");
     setConfirmDiscard(false);
     // Back up what was typed just before Stop; typing can carry on while it finishes.
-    if (notesTimer.current) {
-      clearTimeout(notesTimer.current);
-      saveNotesNow();
-    }
+    flushNotes();
     const startedAt = Date.now();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
     try {
@@ -306,6 +312,8 @@ export default function Record({
       reset();
       onFinished(finished);
     } catch (e) {
+      // The recording is kept for later: back up what was typed while it finished.
+      flushNotes();
       focusNext.current = "start";
       reset();
       setError(String(e));
@@ -453,8 +461,8 @@ export default function Record({
       </div>
       {keepsAwake && (
         <p className="recording-hint">
-          The screen can lock while Folio records. Closing the lid or putting the computer to sleep
-          pauses recording until it wakes.
+          The screen can lock while Folio records. If the computer goes to sleep, recording pauses
+          until it wakes.
         </p>
       )}
 
@@ -526,8 +534,10 @@ export default function Record({
       >
         {utterances.length === 0 &&
           phase !== "stopping" &&
-          (liveReady ? (
+          (live === "ready" ? (
             <p className="live-empty">Text appears here a few seconds after someone speaks.</p>
+          ) : live === "failed" ? (
+            <p className="live-empty">Live text isn't available for this recording.</p>
           ) : (
             <p className="live-empty">
               <span className="spinner" aria-hidden="true" />

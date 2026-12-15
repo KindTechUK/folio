@@ -3,11 +3,12 @@
 //! The screen may still sleep and lock; only the system's own idle sleep is
 //! held off, so a meeting on a laptop left on the table keeps recording.
 //! Closing the lid, or choosing Sleep, still sleeps the computer (the recorder
-//! then reports the gap). On Modern Standby laptops on battery, Windows ends
-//! the request 5 minutes after its sleep timeout.
+//! then reports the gap). Windows ends the request when the computer sleeps,
+//! and on Modern Standby laptops on battery 5 minutes after its sleep timeout.
 //!
 //! The recorder's capture thread holds a [`KeepAwake`] for as long as the
-//! microphone is open; dropping it ends the request.
+//! microphone is open, and asks again after the computer wakes; dropping it
+//! ends the request.
 
 /// An active request to stay awake. Dropping it ends the request.
 pub struct KeepAwake {

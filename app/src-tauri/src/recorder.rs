@@ -818,7 +818,7 @@ fn capture_thread(
 ) {
     // Held until this thread ends, so the computer stays awake exactly as long
     // as the microphone is open.
-    let awake = KeepAwake::begin();
+    let mut awake = KeepAwake::begin();
     let t0 = Instant::now();
     let last_frame = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let open = || open_input(app.clone(), tx.clone(), control_tx.clone(), last_frame.clone(), t0);
@@ -845,9 +845,14 @@ fn capture_thread(
     let mut sleep = SleepWatch::new(SystemTime::now());
     loop {
         if let Some((from, to)) = sleep.pass(SystemTime::now()) {
-            let gap = Slept::new(from, to);
-            let _ = app.emit("record-slept", &gap);
-            slept.lock().unwrap().push(gap);
+            // Windows ends the request when the computer sleeps: ask again.
+            awake = KeepAwake::begin();
+            // While paused nothing was being recorded anyway.
+            if !paused {
+                let gap = Slept::new(from, to);
+                let _ = app.emit("record-slept", &gap);
+                slept.lock().unwrap().push(gap);
+            }
         }
         let msg = match control.recv_timeout(Duration::from_secs(1)) {
             Ok(msg) => msg,
@@ -1163,7 +1168,8 @@ impl Processor {
 ///
 /// It loads the speech model first, while recording has already started, and
 /// works through what queued meanwhile. If the model can't be loaded it says
-/// so, records why in `model_failed`, and only empties the queue from then on.
+/// so (`record-live-failed`), records why in `model_failed`, and only empties
+/// the queue from then on.
 #[allow(clippy::too_many_arguments)]
 fn decode_thread(
     app: AppHandle,
@@ -1184,6 +1190,7 @@ fn decode_thread(
             recognizer
         }
         Err(e) => {
+            let _ = app.emit("record-live-failed", ());
             let _ = app.emit(
                 "record-error",
                 format!(
