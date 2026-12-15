@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::Manager;
-use tauri_plugin_dialog::DialogExt;
 
 /// Folio's per-user data folder: model packs, the library, the vocabulary.
 ///
@@ -70,7 +69,7 @@ pub struct SessionMeta {
     pub audio_filename: String,
     pub diarized: bool,
     pub segments: u64,
-    /// True iff the player can load the recording: see [`playable_recording`].
+    /// True iff the player can load the recording: see [`Playback::recording`].
     pub audio_available: bool,
     /// True iff the session's `audioPath` is non-empty and something is there.
     /// A recording that exists but isn't playable is one an older version of
@@ -100,53 +99,57 @@ fn str_field(value: &Value, key: &str) -> String {
 /// Folio approved them one by one.
 pub type Served<'a> = &'a dyn Fn(&Path) -> bool;
 
-/// The canonical path of `audio_path` when the player may load it: a regular
-/// file, not a symlink, that Folio's own file picker approved, that sits in
-/// Folio's recordings folder, or that the asset protocol's static scope already
-/// serves (`served`). The first two mirror what `recorder::allow_playback_in`
-/// grants the asset protocol at launch.
-pub(crate) fn playable_recording(
-    library: &Path,
-    approved: &BTreeSet<PathBuf>,
-    served: Served,
-    audio_path: &str,
-) -> Option<PathBuf> {
-    if audio_path.is_empty() {
-        return None;
+/// What decides whether the player may load a library's recordings, read
+/// once for a whole listing rather than once per session.
+struct Playback<'a> {
+    /// Folio's recordings folder, canonical; `None` when it isn't there yet.
+    recordings: Option<PathBuf>,
+    /// The approved recordings, or none when the registry can't be read: an
+    /// unreadable registry makes recordings outside the library unplayable,
+    /// never the listing fail.
+    approved: BTreeSet<PathBuf>,
+    served: Served<'a>,
+}
+
+impl<'a> Playback<'a> {
+    fn of(library: &Path, served: Served<'a>) -> Self {
+        Playback {
+            recordings: crate::recorder::recordings_dir(library).canonicalize().ok(),
+            approved: crate::system::approved_recordings_in(library).unwrap_or_default(),
+            served,
+        }
     }
-    let canonical = crate::system::canonical_recording(Path::new(audio_path)).ok()?;
-    let in_recordings = crate::recorder::recordings_dir(library)
-        .canonicalize()
-        .is_ok_and(|dir| canonical.parent() == Some(dir.as_path()));
-    (in_recordings || approved.contains(&canonical) || served(Path::new(audio_path)))
-        .then_some(canonical)
+
+    /// The canonical path of `audio_path` when the player may load it: a
+    /// regular file, not a symlink, that Folio's own file picker approved,
+    /// that sits in Folio's recordings folder, or that the asset protocol's
+    /// static scope already serves. The first two mirror what
+    /// `recorder::allow_playback_in` grants the asset protocol at launch.
+    fn recording(&self, audio_path: &str) -> Option<PathBuf> {
+        if audio_path.is_empty() {
+            return None;
+        }
+        let canonical = crate::system::canonical_recording(Path::new(audio_path)).ok()?;
+        let in_recordings = self.recordings.is_some() && canonical.parent() == self.recordings.as_deref();
+        (in_recordings || self.approved.contains(&canonical) || (self.served)(Path::new(audio_path)))
+            .then_some(canonical)
+    }
+
+    /// Whether `audio_path` is there, and the recording the player may load.
+    fn status(&self, audio_path: &str) -> AudioStatus {
+        let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
+        AudioStatus {
+            exists,
+            playable: exists.then(|| self.recording(audio_path)).flatten(),
+        }
+    }
 }
 
 /// Whether a session's `audioPath` is there, and the recording the player may
-/// load, if it may (see [`playable_recording`]).
+/// load, if it may (see [`Playback::recording`]).
 struct AudioStatus {
     exists: bool,
     playable: Option<PathBuf>,
-}
-
-fn audio_status(
-    library: &Path,
-    approved: &BTreeSet<PathBuf>,
-    served: Served,
-    audio_path: &str,
-) -> AudioStatus {
-    let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
-    AudioStatus {
-        exists,
-        playable: exists.then(|| playable_recording(library, approved, served, audio_path)).flatten(),
-    }
-}
-
-/// The approved recordings, or none when the registry can't be read: an
-/// unreadable registry makes recordings outside the library unplayable, never
-/// the listing fail.
-fn approved_or_empty(library: &Path) -> BTreeSet<PathBuf> {
-    crate::system::approved_recordings_in(library).unwrap_or_default()
 }
 
 /// Persist `value` as `<dir>/<id>.json`. Reads `value["id"]` as a
@@ -180,10 +183,9 @@ pub fn save_session_in(dir: &Path, value: &Value) -> Result<(), String> {
 /// never panics). Returns `[]` when `dir` is absent.
 pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, String> {
     let mut out: Vec<SessionMeta> = Vec::new();
-    let approved = approved_or_empty(dir);
+    let playback = Playback::of(dir, served);
     for value in stored_sessions(dir) {
-        let audio_path = str_field(&value, "audioPath");
-        let audio = audio_status(dir, &approved, served, &audio_path);
+        let audio = playback.status(&str_field(&value, "audioPath"));
         out.push(SessionMeta {
             id: str_field(&value, "id"),
             created_at: str_field(&value, "createdAt"),
@@ -248,7 +250,7 @@ fn load_with_recording(
 ) -> Result<(LoadedSession, Option<PathBuf>), String> {
     let value = read_session_in(dir, id)?;
     let audio_path = str_field(&value, "audioPath");
-    let audio = audio_status(dir, &approved_or_empty(dir), served, &audio_path);
+    let audio = Playback::of(dir, served).status(&audio_path);
     let loaded = LoadedSession {
         audio_available: audio.playable.is_some(),
         audio_exists: audio.exists,
@@ -357,19 +359,14 @@ pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Optio
     let library = library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let saved = str_field(&read_session_in(&library, &id)?, "audioFilename");
-        let mut dialog = app
-            .dialog()
-            .file()
-            .add_filter("Audio", crate::system::AUDIO_EXTENSIONS);
+        let mut dialog = crate::system::recording_picker(&app);
         if !saved.is_empty() {
             dialog = dialog.set_title(format!("Find {saved}"));
         }
         let Some(selected) = dialog.blocking_pick_file() else {
             return Ok(None);
         };
-        let selected = selected
-            .into_path()
-            .map_err(|error| format!("selected recording is not a local file: {error}"))?;
+        let selected = crate::system::chosen_recording(selected)?;
         let approved = relink_recording_in(&library, &id, &selected)?;
         crate::recorder::allow_playback_of(&app.asset_protocol_scope(), &approved)?;
         Ok(Some(approved.to_string_lossy().into_owned()))
@@ -380,7 +377,7 @@ pub async fn relink_recording(app: tauri::AppHandle, id: String) -> Result<Optio
 
 /// "Show in folder": open the folder holding session `id`'s recording, with
 /// the recording selected. Only the session's saved path is shown, and only
-/// when it's a recording Folio can play (see [`playable_recording`]).
+/// when it's a recording Folio can play (see [`Playback::recording`]).
 #[tauri::command]
 pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let library = library_dir(&app)?;
@@ -388,7 +385,8 @@ pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Resu
         let audio_path = str_field(&read_session_in(&library, &id)?, "audioPath");
         let scope = app.asset_protocol_scope();
         let served = |path: &Path| scope.is_allowed(path);
-        let recording = playable_recording(&library, &approved_or_empty(&library), &served, &audio_path)
+        let recording = Playback::of(&library, &served)
+            .recording(&audio_path)
             .ok_or_else(|| "This transcript's recording can't be shown.".to_string())?;
         reveal_in_folder(&recording)
     })
@@ -402,7 +400,7 @@ pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Resu
 #[cfg(windows)]
 fn reveal_in_folder(recording: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let (_, path) = plain_path(&recording.to_string_lossy());
+    let (_, path) = crate::system::plain_path(&recording.to_string_lossy());
     std::process::Command::new("explorer.exe")
         .raw_arg(format!("/select,\"{path}\""))
         .spawn()
@@ -554,17 +552,6 @@ fn remove_all(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// A Windows path without the `\\?\` prefix of a canonical one, as people and
-/// Explorer write it (`\\?\C:\x` is `C:\x`, `\\?\UNC\server\share` is
-/// `\\server\share`), and whether it had one. Other paths come back as they are.
-fn plain_path(path: &str) -> (bool, String) {
-    match (path.strip_prefix(r"\\?\UNC\"), path.strip_prefix(r"\\?\")) {
-        (Some(share), _) => (true, format!(r"\\{share}")),
-        (None, Some(rest)) => (true, rest.to_string()),
-        (None, None) => (false, path.to_string()),
-    }
-}
-
 /// Point paths that lead into `old_library` at `new_library`: each saved
 /// transcript's `audioPath`, and the approved-recordings registry (which holds
 /// canonical paths: on Windows `\\?\C:\...`, or `\\?\UNC\server\share\...` for
@@ -573,7 +560,7 @@ fn repoint_recordings_in(old_library: &Path, new_library: &Path) -> Vec<String> 
     let mut problems = Vec::new();
     let (old_prefix, new_prefix) = (old_library.to_string_lossy(), new_library.to_string_lossy());
     let repoint = |path: &str| -> Option<String> {
-        let (verbatim, plain) = plain_path(path);
+        let (verbatim, plain) = crate::system::plain_path(path);
         let tail = plain.strip_prefix(&*old_prefix)?;
         if !(tail.is_empty() || tail.starts_with(['\\', '/'])) {
             return None;
@@ -586,45 +573,22 @@ fn repoint_recordings_in(old_library: &Path, new_library: &Path) -> Vec<String> 
         })
     };
 
-    let Ok(entries) = std::fs::read_dir(new_library) else {
-        return problems;
-    };
-    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(mut session) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
-            continue;
-        };
-        let Some(moved) = repoint(&str_field(&session, "audioPath")) else {
-            continue;
-        };
-        session["audioPath"] = Value::String(moved);
-        let tmp = path.with_extension("json.tmp");
-        let written = serde_json::to_vec_pretty(&session)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| std::fs::write(&tmp, bytes).map_err(|e| e.to_string()))
-            .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()));
-        if let Err(e) = written {
-            problems.push(format!("cannot update {}: {e}", path.display()));
+    for mut session in stored_sessions(new_library) {
+        if let Some(moved) = repoint(&str_field(&session, "audioPath")) {
+            session["audioPath"] = Value::String(moved);
+            if let Err(e) = save_session_in(new_library, &session) {
+                problems.push(e);
+            }
         }
     }
 
     match crate::system::approved_recordings_in(new_library) {
         Ok(approved) => {
-            let mut changed = false;
-            let repointed: std::collections::BTreeSet<PathBuf> = approved
-                .into_iter()
-                .map(|p| match repoint(&p.to_string_lossy()) {
-                    Some(moved) => {
-                        changed = true;
-                        PathBuf::from(moved)
-                    }
-                    None => p,
-                })
+            let repointed: BTreeSet<PathBuf> = approved
+                .iter()
+                .map(|p| repoint(&p.to_string_lossy()).map_or_else(|| p.clone(), PathBuf::from))
                 .collect();
-            if changed {
+            if repointed != approved {
                 if let Err(e) = crate::system::write_approved_recordings_in(new_library, &repointed) {
                     problems.push(e);
                 }

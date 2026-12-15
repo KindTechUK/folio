@@ -95,6 +95,17 @@ pub fn delete_paths(paths: &[String]) -> DeleteReport {
 /// The kinds of recording Folio's file pickers offer.
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "flac", "mp4", "mov", "aac", "ogg"];
 
+/// Folio's own file picker for recordings: the kinds in [`AUDIO_EXTENSIONS`].
+pub(crate) fn recording_picker(app: &tauri::AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    app.dialog().file().add_filter("Audio", AUDIO_EXTENSIONS)
+}
+
+/// Where a recording chosen in [`recording_picker`] is on disk.
+pub(crate) fn chosen_recording(file: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
+    file.into_path()
+        .map_err(|error| format!("selected recording is not a local file: {error}"))
+}
+
 const APPROVED_RECORDINGS_FILE: &str = ".approved-recordings";
 
 pub(crate) fn approved_recordings_in(library_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
@@ -160,6 +171,17 @@ fn approve_recordings_in(
     approved.extend(canonical.iter().cloned());
     write_approved_recordings_in(library_dir, &approved)?;
     Ok(canonical)
+}
+
+/// A Windows path without the `\\?\` prefix of a canonical one, as people and
+/// Explorer write it (`\\?\C:\x` is `C:\x`, `\\?\UNC\server\share` is
+/// `\\server\share`), and whether it had one. Other paths come back as they are.
+pub(crate) fn plain_path(path: &str) -> (bool, String) {
+    match (path.strip_prefix(r"\\?\UNC\"), path.strip_prefix(r"\\?\")) {
+        (Some(share), _) => (true, format!(r"\\{share}")),
+        (None, Some(rest)) => (true, rest.to_string()),
+        (None, None) => (false, path.to_string()),
+    }
 }
 
 pub(crate) fn canonical_recording(path: &Path) -> Result<PathBuf, String> {
@@ -407,7 +429,7 @@ pub(crate) fn volume_encryption_status_in(
 /// start with a drive letter (a network path, for example).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn drive_root(path: &str) -> Option<String> {
-    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let (_, path) = plain_path(path);
     let mut chars = path.chars();
     let letter = chars.next()?;
     (letter.is_ascii_alphabetic() && chars.next() == Some(':'))
@@ -467,19 +489,10 @@ fn bitlocker_protection(root: &str) -> Option<i32> {
 pub async fn pick_recordings(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let selected = app
-            .dialog()
-            .file()
-            .add_filter("Audio", AUDIO_EXTENSIONS)
-            .blocking_pick_files();
-        let Some(selected) = selected else {
+        let Some(selected) = recording_picker(&app).blocking_pick_files() else {
             return Ok(Vec::new());
         };
-        let paths = selected
-            .into_iter()
-            .map(|file| file.into_path())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("selected recording is not a local file: {error}"))?;
+        let paths = selected.into_iter().map(chosen_recording).collect::<Result<Vec<_>, _>>()?;
         let approved = approve_recordings_in(&library, paths)?;
         let scope = app.asset_protocol_scope();
         approved
@@ -546,16 +559,11 @@ pub async fn delete_transcript(app: tauri::AppHandle, id: String) -> Result<Dele
                 if !continue_reauthorization {
                     return Err("Deletion was cancelled.".to_string());
                 }
-                let selected = app
-                    .dialog()
-                    .file()
-                    .add_filter("Audio", AUDIO_EXTENSIONS)
-                    .blocking_pick_file()
-                    .ok_or_else(|| "recording re-authorization was cancelled".to_string())?
-                    .into_path()
-                    .map_err(|error| {
-                        format!("selected recording is not a local file: {error}")
-                    })?;
+                let selected = chosen_recording(
+                    recording_picker(&app)
+                        .blocking_pick_file()
+                        .ok_or_else(|| "recording re-authorization was cancelled".to_string())?,
+                )?;
                 reauthorize_recording_in(&library, saved_audio, &selected)?;
             }
         }

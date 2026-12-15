@@ -86,7 +86,13 @@ async function transcribeToLibrary(
       notes: "",
     }),
   });
-  return { sessionId: id, note: result.note, speakerPackMissing: result.speakerPackMissing };
+  // Speakers asked for and not labelled: the note says why.
+  const unlabelled = options.diarize && !result.speakersLabelled;
+  return {
+    sessionId: id,
+    note: unlabelled ? result.note : null,
+    speakerPackMissing: unlabelled && result.speakerPackMissing,
+  };
 }
 
 /** Transcribing, or waiting its turn. */
@@ -403,7 +409,7 @@ export function ImportQueue({
           {finished} of {total} done
         </span>
       </div>
-      <div className="queue-bar queue-overall">
+      <div className="queue-bar">
         <div style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
       </div>
       {unlabelled.length > 0 && (

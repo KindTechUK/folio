@@ -1637,20 +1637,24 @@ td {
   gap: var(--space-2);
 }
 
-.model-progress {
+/* A progress bar: a track with a fill whose width is set inline. */
+.model-progress,
+.queue-bar {
   height: 8px;
   overflow: hidden;
   border-radius: 999px;
   background: var(--slate-100);
 }
 
-/* No width transition: the bar moves a percent per event, and a transition
-   doesn't run while the window is hidden, leaving the bar behind. */
-.model-progress > div {
+.model-progress > div,
+.queue-bar > div {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
 }
+
+/* The model bar has no width transition: it moves a percent per event, and a
+   transition doesn't run while the window is hidden, leaving the bar behind. */
 
 .model-added {
   display: flex;
@@ -1934,15 +1938,9 @@ td {
 
 .queue-bar {
   height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--slate-100);
 }
 
 .queue-bar > div {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
   transition: width 200ms ease;
 }
 

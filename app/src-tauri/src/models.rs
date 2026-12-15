@@ -196,7 +196,7 @@ fn packs_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     static INCLUDED_INSTALLED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let packs = match std::env::var("KINDTECH_PACKS_DIR") {
         Ok(dir) => PathBuf::from(dir),
-        Err(_) => app_cache_base(app)?.join("packs"),
+        Err(_) => crate::library::data_dir(app)?.join("packs"),
     };
     let mut installed = INCLUDED_INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
     if !*installed {
@@ -437,6 +437,26 @@ fn import_pack_folder_in(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| "source directory has no name".to_string())?;
+    import_staged(packs_dir, &name, |staging| {
+        for file in ["manifest.json", "weights.bin"] {
+            let from = src.join(file);
+            if from.exists() {
+                std::fs::copy(&from, staging.join(file))
+                    .map_err(|e| format!("cannot copy {file}: {e}"))?;
+            }
+        }
+        Ok(verify_pack_dir(staging, pubkey, engine_versions))
+    })
+}
+
+/// Import the pack `name` through its staging folder: `fill` puts the pack's
+/// files there and verifies them, and only a verified pack is moved into
+/// place (fail closed). Refused while another import of `name` is under way.
+fn import_staged(
+    packs_dir: &Path,
+    name: &str,
+    fill: impl FnOnce(&Path) -> Result<PackStatus, String>,
+) -> Result<PackStatus, String> {
     let staging = packs_dir.join(format!(".importing-{name}"));
     let Some(_claim) = StagingClaim::take(&staging) else {
         return Err(format!("Folio is already adding {name}. Wait for it to finish, then try again."));
@@ -444,20 +464,12 @@ fn import_pack_folder_in(
     let _ = std::fs::remove_dir_all(&staging); // left by an import that stopped
     std::fs::create_dir_all(&staging)
         .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
-    for file in ["manifest.json", "weights.bin"] {
-        let from = src.join(file);
-        if from.exists() {
-            std::fs::copy(&from, staging.join(file))
-                .map_err(|e| format!("cannot copy {file}: {e}"))?;
-        }
+    let status = PackStatus { dir: name.to_string(), ..fill(&staging)? };
+    if status.verified {
+        let dest = packs_dir.join(name);
+        install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
+            .map_err(|e| format!("cannot install the pack into {}: {e}", dest.display()))?;
     }
-    let status = PackStatus { dir: name.clone(), ..verify_pack_dir(&staging, pubkey, engine_versions) };
-    if !status.verified {
-        return Ok(status);
-    }
-    let dest = packs_dir.join(&name);
-    install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
-        .map_err(|e| format!("cannot install the pack into {}: {e}", dest.display()))?;
     Ok(status)
 }
 
@@ -566,24 +578,17 @@ pub fn import_pack_zip_in(
         .filter(|n| matches!(Path::new(n).components().collect::<Vec<_>>()[..], [Component::Normal(_)]))
         .ok_or_else(|| "This file's name can't be a pack's name.".to_string())?;
 
-    let staging = packs_dir.join(format!(".importing-{name}"));
-    let Some(_claim) = StagingClaim::take(&staging) else {
-        return Err(format!("Folio is already adding {name}. Wait for it to finish, then try again."));
-    };
-    let _ = std::fs::remove_dir_all(&staging); // left by an import that stopped
-    std::fs::create_dir_all(&staging)
-        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
-    let status = unpack_and_verify(&mut archive, &entries, &staging, pubkey, engine_versions, on_progress)?;
-    if !status.verified {
-        return Ok(PackStatus { dir: name, ..status });
+    let status = import_staged(packs_dir, &name, |staging| {
+        let status = unpack_and_verify(&mut archive, &entries, staging, pubkey, engine_versions, on_progress)?;
+        if status.verified {
+            on_progress(ImportProgress { phase: "finishing", fraction: CHECK_END });
+        }
+        Ok(status)
+    })?;
+    if status.verified {
+        on_progress(ImportProgress { phase: "finishing", fraction: 1.0 });
     }
-
-    on_progress(ImportProgress { phase: "finishing", fraction: CHECK_END });
-    let dest = packs_dir.join(&name);
-    install(&staging, &dest, &packs_dir.join(format!(".replacing-{name}")))
-        .map_err(|e| format!("cannot install the pack into {}: {e}", dest.display()))?;
-    on_progress(ImportProgress { phase: "finishing", fraction: 1.0 });
-    Ok(PackStatus { dir: name, ..status })
+    Ok(status)
 }
 
 /// The staging folders of the imports under way. Two imports of one pack would
@@ -916,11 +921,6 @@ pub fn resolve_verified_speaker_dir(app: &tauri::AppHandle) -> Result<Option<Pat
     with_installed(app, resolve_verified_speaker_dir_in)
 }
 
-/// The per-user data dir: where packs are installed and unpacked.
-fn app_cache_base(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    crate::library::data_dir(app)
-}
-
 /// Run a `_in` resolver against this app's packs folder, cache folder, trusted
 /// vendor key and engine versions.
 fn with_installed<T>(
@@ -928,7 +928,7 @@ fn with_installed<T>(
     resolve: impl FnOnce(&Path, &Path, &PublicKey<'_>, &BTreeMap<String, String>) -> Result<T, String>,
 ) -> Result<T, String> {
     let packs = packs_dir(app)?;
-    let cache_base = app_cache_base(app)?;
+    let cache_base = crate::library::data_dir(app)?;
     resolve(&packs, &cache_base, &PublicKey::SpkiPem(vendor_pubkey_pem()), &engine_versions())
 }
 
