@@ -6,7 +6,7 @@ import { progressView } from "./progress";
 import type { Progress, ProgressView } from "./progress";
 import { basename, buildSession, newId } from "./session";
 import type { NewTranscript } from "./Record";
-import { Button } from "./ui";
+import { Banner, Button, Chip } from "./ui";
 
 // Several recordings chosen at once: transcribed one at a time, each saved to
 // Transcripts as it finishes, without opening it in the editor.
@@ -25,6 +25,10 @@ interface QueueItem extends ChosenRecording {
   progress: ProgressView | null;
   /** The saved transcript, once saved. */
   sessionId?: string;
+  /** Why the saved transcript has no speakers, when they were asked for. */
+  note?: string | null;
+  /** That is because no speaker-detection pack is installed. */
+  speakerPackMissing?: boolean;
   /** Why it couldn't be transcribed, once failed. */
   error?: string;
 }
@@ -59,14 +63,15 @@ export async function transcribeWithProgress(
 
 /**
  * Transcribe one recording and save it as a new transcript in the library,
- * without opening it. Resolves to the new transcript's id; rejects with the
- * reason it couldn't be transcribed or saved.
+ * without opening it. Resolves to the new transcript's id, with why it has no
+ * speakers if they were asked for; rejects with the reason it couldn't be
+ * transcribed or saved.
  */
 async function transcribeToLibrary(
   path: string,
   options: TranscribeOptions,
   onProgress: (progress: ProgressView) => void,
-): Promise<string> {
+): Promise<Pick<QueueItem, "sessionId" | "note" | "speakerPackMissing">> {
   const result = await transcribeWithProgress(path, options, onProgress);
   const now = new Date().toISOString();
   const id = newId();
@@ -81,7 +86,7 @@ async function transcribeToLibrary(
       notes: "",
     }),
   });
-  return id;
+  return { sessionId: id, note: result.note, speakerPackMissing: result.speakerPackMissing };
 }
 
 /** Transcribing, or waiting its turn. */
@@ -128,10 +133,10 @@ export function useImportQueue(onTranscribed: (saved: boolean) => void) {
         if (!next) break;
         patch(next.path, { status: "running", progress: null, error: undefined });
         try {
-          const id = await transcribeToLibrary(next.path, options, (progress) =>
+          const saved = await transcribeToLibrary(next.path, options, (progress) =>
             patch(next.path, { progress }),
           );
-          patch(next.path, { status: "saved", progress: null, sessionId: id });
+          patch(next.path, { status: "saved", progress: null, ...saved });
           onTranscribed(true);
         } catch (e) {
           patch(next.path, { status: "failed", progress: null, error: String(e) });
@@ -202,6 +207,14 @@ function recordingLength(seconds: number): string {
   const m = Math.floor((s % 3600) / 60);
   const ss = String(s % 60).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** "these 3 transcripts have", or while the queue runs "the 1 transcript saved so far has". */
+function transcriptsHave(count: number, busy: boolean): string {
+  const transcripts = count === 1 ? "transcript" : "transcripts";
+  const have = count === 1 ? "has" : "have";
+  if (busy) return `the ${count} ${transcripts} saved so far ${have}`;
+  return count === 1 ? `1 ${transcripts} ${have}` : `these ${count} ${transcripts} ${have}`;
 }
 
 function timeLeft(seconds: number): string {
@@ -321,6 +334,7 @@ function QueueRowState({
             <SavedIcon />
             Saved
           </span>
+          {item.note && <Chip tone="warning">No speakers</Chip>}
           <Button size="sm" onClick={onOpen} aria-describedby={nameId}>
             Open
           </Button>
@@ -351,7 +365,8 @@ export function ImportQueue({
 }: {
   items: QueueItem[];
   stopping: boolean;
-  onOpen: (sessionId: string) => void;
+  /** Open a saved transcript, with why it has no speakers if it was asked for them. */
+  onOpen: (sessionId: string, note: string | null) => void;
   onRetry: (path: string) => void;
   onStop: () => void;
   onResume: () => void;
@@ -364,6 +379,11 @@ export function ImportQueue({
   const failed = items.filter((item) => item.status === "failed").length;
   const busy = items.some(pending);
   const stopped = items.some((item) => item.status === "stopped");
+  // Saved without the speakers asked for: for want of the pack (all alike), or
+  // because labelling failed (each its own reason).
+  const unlabelled = items.filter((item) => item.status === "saved" && item.note);
+  const packMissing = unlabelled.filter((item) => item.speakerPackMissing).length;
+  const labellingFailed = unlabelled.filter((item) => !item.speakerPackMissing);
 
   let heading = `Transcribing ${total} recordings`;
   if (!busy && stopped) heading = `Stopped: ${saved} saved, the rest not started`;
@@ -386,13 +406,27 @@ export function ImportQueue({
       <div className="queue-bar queue-overall">
         <div style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
       </div>
+      {unlabelled.length > 0 && (
+        <Banner variant="warning" role="status">
+          {packMissing > 0 && (
+            <span style={{ display: "block" }}>
+              {`The speaker-detection pack isn't installed, so ${transcriptsHave(packMissing, busy)} no speakers. Add it on the Models page.`}
+            </span>
+          )}
+          {labellingFailed.map((item) => (
+            <span key={item.path} style={{ display: "block" }}>
+              {`${basename(item.path)}: ${item.note}`}
+            </span>
+          ))}
+        </Banner>
+      )}
       <ul className="queue-list" aria-label="Recordings">
         {items.map((item, i) => (
           <RecordingRow key={item.path} item={item} nameId={`${id}-${i}`}>
             <QueueRowState
               item={item}
               nameId={`${id}-${i}`}
-              onOpen={() => item.sessionId && onOpen(item.sessionId)}
+              onOpen={() => item.sessionId && onOpen(item.sessionId, item.note ?? null)}
               onRetry={() => onRetry(item.path)}
             />
           </RecordingRow>

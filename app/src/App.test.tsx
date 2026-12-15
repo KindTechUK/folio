@@ -680,6 +680,32 @@ describe("Importing several recordings", () => {
     await waitFor(() => expect(savedAudioPaths()).toEqual([CHOSEN[0], CHOSEN[2]]));
   });
 
+  it("says why their transcripts have no speakers, and again on opening one", async () => {
+    const NO_PACK =
+      "The speaker-detection pack isn't installed, so this transcript has no speakers. Add it on the Models page.";
+    transcribe = () =>
+      Promise.resolve({ transcript, speakersLabelled: false, note: NO_PACK, speakerPackMissing: true });
+    pickRecording = () => Promise.resolve(CHOSEN);
+    render(<App />);
+    await screen.findByText("Import your first recording");
+    fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
+    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe 3 recordings" }));
+
+    expect(
+      await screen.findByText(
+        "The speaker-detection pack isn't installed, so these 3 transcripts have no speakers. Add it on the Models page.",
+      ),
+    ).toBeInTheDocument();
+    const rows = screen.getAllByTestId("queue-row");
+    for (const row of rows) expect(within(row).getByText("No speakers")).toBeInTheDocument();
+
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "Open" }));
+
+    expect(await screen.findByText(NO_PACK)).toBeInTheDocument();
+  });
+
   it("stops after the current recording, leaving the rest not started", async () => {
     const finish: (() => void)[] = [];
     transcribe = () =>

@@ -334,6 +334,12 @@ td {
   color: var(--accent-strong);
 }
 
+.chip--warning {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
 .chip--danger {
   background: var(--danger-soft);
   color: var(--danger);

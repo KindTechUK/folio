@@ -43,6 +43,8 @@ export interface NewTranscript {
   speakersLabelled: boolean;
   /** Something the user should know about the result (e.g. labelling failed). */
   note: string | null;
+  /** Speakers were asked for, but no speaker-detection pack is installed. */
+  speakerPackMissing: boolean;
 }
 
 /** What a finished recording hands to the transcript view. */

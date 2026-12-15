@@ -405,8 +405,10 @@ export default function App() {
   // Open a saved session from the Library: load its JSON, restore the editor
   // and audio, and switch to the review view. When the recording can't be
   // played (moved or deleted, or saved by an older version without approval),
-  // the player says so and offers "Find the file…".
-  async function openSession(id: string) {
+  // the player says so and offers "Find the file…". `note` is shown above it,
+  // as when a transcript has just been created: a queue opens its transcripts
+  // with why they have no speakers.
+  async function openSession(id: string, note: string | null = null) {
     const opening = ++openingRef.current;
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
@@ -421,7 +423,7 @@ export default function App() {
       notesRef.current = savedNotesRef.current;
       setNotes(savedNotesRef.current);
       setReviewTab("transcript");
-      setTranscriptNote(null);
+      setTranscriptNote(note);
       setHistory(initHistory(res.session.editorState));
       setDiarized(res.session.diarized);
       setCurrentSessionMeta({
@@ -825,7 +827,7 @@ export default function App() {
                 <ImportQueue
                   items={queue.items}
                   stopping={queue.stopping}
-                  onOpen={(id) => void openSession(id)}
+                  onOpen={(id, note) => void openSession(id, note)}
                   onRetry={queue.retry}
                   onStop={queue.stopAfterCurrent}
                   onResume={queue.resume}
