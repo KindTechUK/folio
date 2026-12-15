@@ -1085,6 +1085,41 @@ describe("Your notes", () => {
   });
 });
 
+describe("Opening a transcript", () => {
+  it("keeps the transcript opened last when one opened before it loads later", async () => {
+    const FIRST = {
+      ...SECOND_SESSION,
+      id: "first",
+      audioPath: "/Volumes/USB/first.wav",
+      audioFilename: "first.wav",
+    };
+    sessions = [
+      { ...FIRST, audioAvailable: true, audioExists: true },
+      { ...SECOND_SESSION, audioAvailable: true, audioExists: true },
+    ];
+    let finishFirst = () => {};
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session" && (args as { id: string }).id === "first") {
+        return new Promise((resolve) => {
+          finishFirst = () => resolve({ session: FIRST, audioAvailable: true, audioExists: true });
+        });
+      }
+      return commands(command, args);
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-first"));
+    fireEvent.click(screen.getByTestId("open-second"));
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav"),
+    );
+    await act(async () => finishFirst());
+
+    expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav");
+  });
+});
+
 describe("Playing the recording", () => {
   it("says a recording is missing, finds it again, and plays the file found", async () => {
     sessions = [{ ...SECOND_SESSION, audioAvailable: false, audioExists: false }];

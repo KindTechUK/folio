@@ -13,9 +13,10 @@
   manage-bde does).
 
   It records no transcript text, recording names, user name or computer name:
-  Folio's library is reported as file counts and sizes, and the user profile
-  path is written as %USERPROFILE%. Device names (microphones, GPU) are kept as
-  Windows reports them.
+  Folio's library is reported as file counts and sizes, the user profile path
+  is written as %USERPROFILE%, and a folder outside it (a redirected one, whose
+  path names the server and the user) only by its drive or as a network share.
+  Device names (microphones, GPU) are kept as Windows reports them.
 
   Output goes to folio-diagnostics-<time>\ beside this script: report.json, and
   with -Watch, watch.csv and watch-summary.json.
@@ -73,6 +74,21 @@ function Get-FolderSize {
     [ordered]@{ files = $files.Count; gb = ConvertTo-GB (($files | Measure-Object Length -Sum).Sum) }
 }
 
+# Where a folder is, without naming anyone: in the user profile, written from
+# %USERPROFILE%; elsewhere (a redirected folder, whose path names the server
+# and the user), only by its drive or as a network share.
+function Get-Place {
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    $home_ = $env:USERPROFILE.TrimEnd('\')
+    if ($Path -eq $home_ -or $Path.StartsWith("$home_\", [StringComparison]::OrdinalIgnoreCase)) {
+        return '%USERPROFILE%' + $Path.Substring($home_.Length)
+    }
+    if ($Path.StartsWith('\\')) { return 'a network share' }
+    if ($Path -match '^[A-Za-z]:') { return "$($Path.Substring(0, 2).ToUpper()), outside the user profile" }
+    'outside the user profile'
+}
+
 # Folio's main process (installed as Folio.exe, or kindtech-transcribe-app.exe
 # from a dev build) and every process under it (WebView2).
 function Get-FolioProcessIds {
@@ -102,7 +118,9 @@ $loopback = @('127.0.0.1', '::1', '0.0.0.0', '::')
 function Get-RemoteConnections {
     param([int[]]$Ids)
     if (-not $Ids) { return }
-    Get-NetTCPConnection -ErrorAction SilentlyContinue |
+    # Fails rather than finding nothing, so a reading that couldn't be made
+    # never passes for one with no connections.
+    Get-NetTCPConnection -ErrorAction Stop |
         Where-Object { $Ids -contains [int]$_.OwningProcess -and $_.State -ne 'Listen' -and $loopback -notcontains $_.RemoteAddress } |
         ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) ($($_.State))" }
 }
@@ -162,8 +180,9 @@ $powerMode = if ($modeGuid -and $modeNames.ContainsKey($modeGuid)) { $modeNames[
 $powerPlan = Get-Safe 'powercfg' { ((powercfg /getactivescheme) -join ' ').Trim() }
 
 # --- Disk -------------------------------------------------------------------
-# Folio keeps model packs, recordings and transcripts under %APPDATA%.
-$dataDrive = if ($env:APPDATA -match '^[A-Za-z]:') { $env:APPDATA.Substring(0, 2).ToUpper() } else { $null }
+# Folio keeps model packs, recordings and transcripts under %LOCALAPPDATA%
+# (earlier versions used %APPDATA%; Folio moves them at its next launch).
+$dataDrive = if ($env:LOCALAPPDATA -match '^[A-Za-z]:') { $env:LOCALAPPDATA.Substring(0, 2).ToUpper() } else { $null }
 $diskFor = if ($dataDrive) { $dataDrive } else { $env:SystemDrive }
 $logical = Get-Safe 'Win32_LogicalDisk' { Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$diskFor'" }
 $physical = Get-Safe 'PhysicalDisk' {
@@ -246,7 +265,8 @@ $microphone = [ordered]@{
 $blNames = @{ 1 = 'on'; 2 = 'off'; 3 = 'encrypting'; 4 = 'decrypting'; 5 = 'suspended'; 6 = 'on (locked)'; 7 = 'not encryptable'; 8 = 'waiting for activation' }
 $blRaw = Get-Safe 'BitLocker (Shell)' { (New-Object -ComObject Shell.Application).NameSpace($diskFor).Self.ExtendedProperty('System.Volume.BitLockerProtection') }
 $blState = if ($null -ne $blRaw -and $blNames.ContainsKey([int]$blRaw)) { $blNames[[int]$blRaw] } else { 'not reported' }
-# What Folio itself runs, as this user.
+# manage-bde, as this user, for comparison: Folio doesn't run it, and reads
+# the Shell property above, which needs no admin rights.
 $manageBde = Get-Safe 'manage-bde' {
     $ErrorActionPreference = 'Continue'
     $out = (& manage-bde -status $diskFor 2>&1 | Out-String)
@@ -265,10 +285,10 @@ $storage = [ordered]@{
     bitlocker           = $blState
     bitlocker_raw       = $blRaw
     manage_bde          = $manageBde
-    appdata             = $env:APPDATA
+    appdata             = Get-Place $env:APPDATA
     appdata_on_network  = $env:APPDATA.StartsWith('\\')
     roaming_profile     = if ($userProfile) { [bool]$userProfile.RoamingConfigured } else { $null }
-    documents           = $docs
+    documents           = Get-Place $docs
     documents_on_onedrive = [bool]($docs -match 'OneDrive')
 }
 
@@ -305,13 +325,17 @@ if ($perHour.Count) {
 
 $folioIds = @(Get-Safe 'Folio processes' { Get-FolioProcessIds $installDir })
 $folioProcs = @(if ($folioIds.Count) { Get-Process -Id $folioIds -ErrorAction SilentlyContinue })
+# $null when they couldn't be read.
+$folioConnections = $null
+try { $folioConnections = @(Get-RemoteConnections $folioIds) }
+catch { $script:Notes.Add("Folio connections: $($_.Exception.Message)") }
 $folio = [ordered]@{
     installed      = [bool]$entry
     version        = if ($entry) { $entry.DisplayVersion } else { $null }
     install_dir    = $installDir
     exe            = if ($exe) { $exe.Name } else { $null }
     exe_signature  = if ($exe) { Get-Safe 'signature' { "$((Get-AuthenticodeSignature -LiteralPath $exe.FullName).Status)" } } else { $null }
-    data_dir       = if (Test-Path -LiteralPath $dataDir) { $dataDir } else { $null }
+    data_dir       = if (Test-Path -LiteralPath $dataDir) { Get-Place $dataDir } else { $null }
     data_in_both   = ((Test-Path -LiteralPath $roamingData) -and (Test-Path -LiteralPath $localData))
     packs          = @(Get-ChildItem -LiteralPath (Join-Path $dataDir 'packs') -Directory -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ name = $_.Name; gb = (Get-FolderSize $_.FullName).gb } })
     unpacked_models = Get-FolderSize (Join-Path $dataDir 'verified-models')
@@ -326,7 +350,7 @@ $folio = [ordered]@{
     processes      = @($folioProcs | ForEach-Object {
             [ordered]@{ name = $_.ProcessName; working_set_mb = [math]::Round($_.WorkingSet64 / 1MB); peak_working_set_mb = [math]::Round($_.PeakWorkingSet64 / 1MB); private_mb = [math]::Round($_.PrivateMemorySize64 / 1MB) }
         })
-    remote_connections = @(Get-Safe 'Folio connections' { Get-RemoteConnections $folioIds })
+    remote_connections = $folioConnections
 }
 
 # --- Findings -----------------------------------------------------------------
@@ -356,12 +380,13 @@ foreach ($scope in 'access_device', 'access_user', 'access_desktop_apps') {
 if ($microphone.policy -eq 2) { Add-Finding FAIL 'A policy blocks microphone access: recording in Folio will fail.' }
 if ($inputs.Count -eq 0) { Add-Finding WARN 'No microphone found.' }
 else { Add-Finding OK "Microphones: $(($inputs | ForEach-Object { $_.name }) -join '; ')." }
+# As Folio reads the same value: on (or locked) is encrypted; any other state is not.
 switch -Regex ($blState) {
     '^on' { Add-Finding OK "BitLocker is on for ${diskFor}: Folio should NOT show its encryption warning." }
-    '^(off|suspended|decrypting)' { Add-Finding WARN "BitLocker is $blState for ${diskFor}: Folio SHOULD show its encryption warning." }
-    default { Add-Finding INFO "BitLocker state for $diskFor was not reported." }
+    '^not reported' { Add-Finding INFO "BitLocker state for $diskFor was not reported." }
+    default { Add-Finding WARN "BitLocker is $blState for ${diskFor}: Folio SHOULD show its encryption warning." }
 }
-if ($manageBde -and $manageBde.denied) { Add-Finding WARN 'manage-bde needs admin rights here, and Folio runs it without them: expect its banner to say it could not check encryption.' }
+if ($manageBde -and $manageBde.denied) { Add-Finding INFO "manage-bde needs admin rights here. Folio doesn't use it: the BitLocker line above is what Folio sees." }
 if (($storage.appdata_on_network -or $storage.roaming_profile) -and $dataDir -eq $roamingData) { Add-Finding FAIL 'Roaming profile or redirected AppData: Folio keeps recordings and transcripts in AppData\Roaming, which leaves this device.' }
 if ($folio.data_in_both) { Add-Finding WARN 'Folio data exists in both AppData\Roaming and AppData\Local.' }
 if ($storage.documents_on_onedrive) { Add-Finding INFO 'Documents is synced to OneDrive: exports saved there leave this device.' }
@@ -371,7 +396,8 @@ if (-not $folio.installed) { Add-Finding INFO 'Folio is not installed.' }
 else { Add-Finding INFO "Folio $($folio.version) installed; exe signature: $($folio.exe_signature)." }
 if ($median) { Add-Finding INFO "Folio has timed $($perHour.Count) import(s) here: median $median minutes per hour of audio." }
 if ($folio.remote_connections.Count) { Add-Finding FAIL "Folio has network connections open: $($folio.remote_connections -join ', ')." }
-elseif ($folio.running) { Add-Finding OK 'Folio is running with no network connections.' }
+elseif ($folio.running -and $null -ne $folio.remote_connections) { Add-Finding OK 'Folio is running with no network connections.' }
+elseif ($folio.running) { Add-Finding INFO "Folio is running, but its network connections couldn't be read (see notes)." }
 if ($elevated) { Add-Finding INFO 'Ran as administrator. Folio runs as a normal user: run this again from a normal PowerShell to see what Folio sees.' }
 
 # --- Write the report ---------------------------------------------------------
@@ -436,7 +462,7 @@ if ($Watch -gt 0) {
     $csv = Join-Path $OutDir 'watch.csv'
     $threads = [Environment]::ProcessorCount
     $seen = @{}
-    $peak = [ordered]@{ working_set_mb = 0; private_mb = 0; main_peak_working_set_mb = 0; cpu_percent = 0; min_free_gb = $null; samples = 0 }
+    $peak = [ordered]@{ working_set_mb = 0; private_mb = 0; main_peak_working_set_mb = 0; cpu_percent = 0; min_free_gb = $null; samples = 0; connection_readings = 0 }
     $ids = @()
     $prevCpu = $null
     $prevTime = $null
@@ -464,7 +490,17 @@ if ($Watch -gt 0) {
             }
             $prevCpu = $cpuS; $prevTime = $now
             $freeGB = Get-Safe 'free memory' { [math]::Round((Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory).FreePhysicalMemory / 1MB, 2) }
-            $remote = @(Get-RemoteConnections $ids)
+            # Only a reading taken while Folio runs says anything about its connections.
+            $remote = @()
+            if ($procs.Count) {
+                try {
+                    $remote = @(Get-RemoteConnections $ids)
+                    $peak.connection_readings++
+                }
+                catch {
+                    # Not counted as a reading.
+                }
+            }
             foreach ($r in $remote) { $seen[$r] = $true }
 
             [pscustomobject][ordered]@{
@@ -495,7 +531,8 @@ if ($Watch -gt 0) {
         Write-Host "  Peak Folio CPU      $($peak.cpu_percent)% of all $threads threads"
         Write-Host "  Least free memory   $($peak.min_free_gb) GB"
         if ($seen.Count) { Write-Host "  [FAIL] Network connections: $(@($seen.Keys) -join ', ')" }
-        else { Write-Host '  [OK  ] No network connections from Folio.' }
+        elseif ($peak.connection_readings) { Write-Host "  [OK  ] No network connections from Folio in $($peak.connection_readings) reading(s)." }
+        else { Write-Host "  [INFO] Folio's connections were never read: it wasn't running, or Windows didn't list connections." }
         Write-Host "Saved: $(Hide-User $csv)"
     }
 }

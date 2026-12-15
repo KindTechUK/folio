@@ -78,7 +78,7 @@ pub fn run() {
 /// library's own unit-test program.
 #[doc(hidden)]
 pub mod testing {
-    pub use crate::library::{list_sessions_in, load_session_in, save_session_in};
+    pub use crate::library::{list_sessions_in, load_session_in, open_session_in, save_session_in};
     pub use crate::recorder::allow_playback_in;
     pub use crate::system::approve_recording_in;
 }

@@ -192,6 +192,10 @@ export default function App() {
   const notesRef = useRef("");
   notesRef.current = notes;
   const savedNotesRef = useRef("");
+  // Counts transcripts asked to open, and page changes: a transcript that
+  // loads after another was asked for, or after the person moved on, is
+  // dropped rather than shown over what they chose since.
+  const openingRef = useRef(0);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
@@ -403,6 +407,7 @@ export default function App() {
   // played (moved or deleted, or saved by an older version without approval),
   // the player says so and offers "Find the file…".
   async function openSession(id: string) {
+    const opening = ++openingRef.current;
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
       setView("transcribe");
@@ -410,6 +415,7 @@ export default function App() {
     }
     try {
       const res = await invoke<LoadedSession>("load_session", { id });
+      if (openingRef.current !== opening) return;
       savedStateRef.current = res.session.editorState;
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
@@ -430,6 +436,7 @@ export default function App() {
       setAudioProblem(audioProblemOf(res));
       setView("transcribe");
     } catch (e) {
+      if (openingRef.current !== opening) return;
       setStatus(
         `error: Couldn't open this transcript. Refresh the list in Transcripts, then try again. Details: ${String(e)}`,
       );
@@ -549,6 +556,7 @@ export default function App() {
       if (next !== "record") setLeaveBlocked(true);
       return;
     }
+    openingRef.current += 1;
     if (next === "transcribe") void startImport();
     else if (next === "record") void startRecordView();
     else setView(next);

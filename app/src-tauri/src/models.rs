@@ -322,7 +322,11 @@ pub fn list_model_packs_in(
     let mut out: Vec<PackStatus> = pack_dirs(packs_dir)
         .iter()
         .map(|p| {
-            let status = verify_pack_dir(p, pubkey, engine_versions);
+            let status = match verify_pack_dir(p, pubkey, engine_versions) {
+                status if status.verified => status,
+                status => repair_included_in(p, included, packs_dir, pubkey, engine_versions)
+                    .unwrap_or(status),
+            };
             let included = status.verified
                 && declared(p, "sha256").is_some_and(|sha| came_with_folio.contains(&sha));
             PackStatus { included, ..status }
@@ -330,6 +334,26 @@ pub fn list_model_packs_in(
         .collect();
     out.sort_by(|a, b| a.dir.cmp(&b.dir));
     out
+}
+
+/// Put back the pack Folio came with in place of `pack`, a copy that looked
+/// like it (see [`same_copy`]) when it was installed but isn't genuine: a
+/// damaged copy the same size. The repaired pack's status, or `None` when
+/// `pack` isn't such a copy or the one Folio came with can't be put back.
+fn repair_included_in(
+    pack: &Path,
+    included: Option<&Path>,
+    packs_dir: &Path,
+    pubkey: &PublicKey<'_>,
+    engine_versions: &BTreeMap<String, String>,
+) -> Option<PackStatus> {
+    let src = included?.join(pack.file_name()?);
+    if !src.is_dir() || !same_copy(pack, &src) {
+        return None;
+    }
+    import_pack_folder_in(&src, packs_dir, pubkey, engine_versions)
+        .ok()
+        .filter(|status| status.verified)
 }
 
 /// The folder to import: `src` itself, or, when `src` has no `manifest.json`
@@ -1735,6 +1759,29 @@ pub(crate) mod tests {
         let packs = tmp.join("packs");
         let damaged = signed_pack_at(&packs, "asr-test", "asr", b"model weights", "0.3.0");
         fs::write(damaged.join("weights.bin"), b"model wei").unwrap();
+
+        install_included_packs_in(&included, &packs, &pubkey, &versions);
+        let listed = list_model_packs_in(&packs, Some(&included), &pubkey, &versions);
+
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].verified, "got reason {:?}", listed[0].reason);
+        assert!(listed[0].included);
+        assert_eq!(fs::read(packs.join("asr-test/weights.bin")).unwrap(), b"model weights");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Damaged weights the same size as the included ones look like the copy
+    /// Folio came with until they are checked: listing them puts that copy back.
+    #[test]
+    fn a_damaged_pack_the_same_size_as_the_included_one_is_replaced() {
+        let (pem, versions) = fixtures_context();
+        let pubkey = PublicKey::SpkiPem(&pem);
+        let tmp = unique_tmp("included-damaged-same-size");
+        let included = tmp.join("included-models");
+        signed_pack_at(&included, "asr-test", "asr", b"model weights", "0.3.0");
+        let packs = tmp.join("packs");
+        let damaged = signed_pack_at(&packs, "asr-test", "asr", b"model weights", "0.3.0");
+        fs::write(damaged.join("weights.bin"), b"model weightz").unwrap();
 
         install_included_packs_in(&included, &packs, &pubkey, &versions);
         let listed = list_model_packs_in(&packs, Some(&included), &pubkey, &versions);

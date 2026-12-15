@@ -1513,7 +1513,9 @@ pub fn allow_playback_in(scope: &tauri::scope::fs::Scope, library: &Path) -> Res
         .allow_directory(&dir, false)
         .map_err(|e| format!("cannot allow playback of recordings: {e}"))?;
     for recording in system::approved_recordings_in(library)? {
-        if recording.is_file() {
+        // Only the very file chosen, still there: not a symlink put in its
+        // place since, whose target the scope would serve.
+        if system::canonical_recording(&recording).is_ok_and(|now| now == recording) {
             allow_playback_of(scope, &recording)?;
         }
     }

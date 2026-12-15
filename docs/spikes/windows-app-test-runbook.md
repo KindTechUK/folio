@@ -74,8 +74,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows-diagnose.ps1
 
 It writes `folio-diagnostics-<time>\report.json` in Downloads and prints a summary: the spec, and
 lines marked `[OK]`, `[WARN]`, `[FAIL]` or `[INFO]`. Then run it once more from an **administrator**
-PowerShell. Both runs should show the same BitLocker state. If they differ, the `manage-bde` lines
-show what Folio's current check can and can't see.
+PowerShell. Both runs should show the same BitLocker state, read the way Folio reads it, without
+admin rights. The `manage-bde` lines are only for comparison: Folio doesn't use it.
 
 Write down from the summary:
 

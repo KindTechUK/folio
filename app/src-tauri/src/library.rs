@@ -122,10 +122,11 @@ pub(crate) fn playable_recording(
         .then_some(canonical)
 }
 
-/// Whether a session's `audioPath` is there, and whether the player may load it.
+/// Whether a session's `audioPath` is there, and the recording the player may
+/// load, if it may (see [`playable_recording`]).
 struct AudioStatus {
     exists: bool,
-    playable: bool,
+    playable: Option<PathBuf>,
 }
 
 fn audio_status(
@@ -137,7 +138,7 @@ fn audio_status(
     let exists = !audio_path.is_empty() && std::fs::symlink_metadata(audio_path).is_ok();
     AudioStatus {
         exists,
-        playable: exists && playable_recording(library, approved, served, audio_path).is_some(),
+        playable: exists.then(|| playable_recording(library, approved, served, audio_path)).flatten(),
     }
 }
 
@@ -190,7 +191,7 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
             audio_filename: str_field(&value, "audioFilename"),
             diarized: value.get("diarized").and_then(Value::as_bool).unwrap_or(false),
             segments: value.get("segments").and_then(Value::as_u64).unwrap_or(0),
-            audio_available: audio.playable,
+            audio_available: audio.playable.is_some(),
             audio_exists: audio.exists,
         });
     }
@@ -236,14 +237,42 @@ pub fn read_session_in(dir: &Path, id: &str) -> Result<Value, String> {
 /// Load session `id` for the editor: its body (see [`read_session_in`]) and
 /// whether its recording can be played and still exists.
 pub fn load_session_in(dir: &Path, id: &str, served: Served) -> Result<LoadedSession, String> {
+    load_with_recording(dir, id, served).map(|(loaded, _)| loaded)
+}
+
+/// [`load_session_in`], and the recording the player may load.
+fn load_with_recording(
+    dir: &Path,
+    id: &str,
+    served: Served,
+) -> Result<(LoadedSession, Option<PathBuf>), String> {
     let value = read_session_in(dir, id)?;
     let audio_path = str_field(&value, "audioPath");
     let audio = audio_status(dir, &approved_or_empty(dir), served, &audio_path);
-    Ok(LoadedSession {
-        audio_available: audio.playable,
+    let loaded = LoadedSession {
+        audio_available: audio.playable.is_some(),
         audio_exists: audio.exists,
         session: value,
-    })
+    };
+    Ok((loaded, audio.playable))
+}
+
+/// [`load_session_in`] for the player, asking `scope` (the asset protocol's)
+/// what it serves. A playable recording is let through now: one on a drive
+/// plugged in after Folio started wasn't by [`crate::recorder::allow_playback`].
+pub fn open_session_in(
+    scope: &tauri::scope::fs::Scope,
+    dir: &Path,
+    id: &str,
+) -> Result<LoadedSession, String> {
+    let (loaded, recording) = load_with_recording(dir, id, &|path| scope.is_allowed(path))?;
+    if let Some(recording) = recording {
+        // The transcript still opens; the player says it can't play.
+        if let Err(e) = crate::recorder::allow_playback_of(scope, &recording) {
+            eprintln!("{e}");
+        }
+    }
+    Ok(loaded)
 }
 
 /// Point session `id` at `selected`, a recording the person chose in Folio's
@@ -301,16 +330,15 @@ pub async fn list_sessions(app: tauri::AppHandle) -> Result<Vec<SessionMeta>, St
         .map_err(|error| format!("list-sessions task failed: {error}"))?
 }
 
-/// Load one saved session by id, with whether its recording can be played.
+/// Load one saved session by id, with whether its recording can be played
+/// (see [`open_session_in`]).
 #[tauri::command]
 pub async fn load_session(app: tauri::AppHandle, id: String) -> Result<LoadedSession, String> {
     let dir = library_dir(&app)?;
     let scope = app.asset_protocol_scope();
-    tauri::async_runtime::spawn_blocking(move || {
-        load_session_in(&dir, &id, &|path| scope.is_allowed(path))
-    })
-    .await
-    .map_err(|error| format!("load-session task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || open_session_in(&scope, &dir, &id))
+        .await
+        .map_err(|error| format!("load-session task failed: {error}"))?
 }
 
 /// Delete one saved session by id (idempotent).
@@ -374,11 +402,7 @@ pub async fn show_recording_in_folder(app: tauri::AppHandle, id: String) -> Resu
 #[cfg(windows)]
 fn reveal_in_folder(recording: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let path = recording.to_string_lossy();
-    let path = match path.strip_prefix(r"\\?\UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_string(),
-    };
+    let (_, path) = plain_path(&recording.to_string_lossy());
     std::process::Command::new("explorer.exe")
         .raw_arg(format!("/select,\"{path}\""))
         .spawn()
@@ -411,47 +435,96 @@ fn reveal_in_folder(recording: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot open the file manager: {error}"))
 }
 
+/// What [`move_data_in`] locks, in the new folder, while it moves.
+const MOVE_LOCK: &str = ".moving-from-roaming";
+
 /// Move everything in `old` into `new`, one item at a time, then point saved
 /// recording paths at the new library. `new` may already hold other things
-/// (WebView2 keeps its data there on Windows); an item already in `new` is
-/// never overwritten. Returns what couldn't be done; whatever didn't move stays
-/// in `old`, and a second call finishes the job. Once `old` is gone there is
-/// nothing to do, so later launches cost nothing.
+/// (WebView2 keeps its data there on Windows, and a launch whose move failed
+/// has started a library there): a folder in both gets `old`'s items moved
+/// into it the same way, and a file in both is never overwritten. Returns what
+/// couldn't be done; whatever didn't move stays in `old`, which is kept until
+/// nothing is left to do, so the next call finishes the job. Once `old` is
+/// gone there is nothing to do, so later launches cost nothing.
 pub(crate) fn move_data_in(old: &Path, new: &Path) -> Vec<String> {
     let mut problems = Vec::new();
-    if old == new {
+    if old == new || !old.is_dir() {
         return problems;
     }
-    let Ok(entries) = std::fs::read_dir(old) else {
-        return problems;
-    };
     if let Err(e) = std::fs::create_dir_all(new) {
         problems.push(format!("cannot create {}: {e}", new.display()));
         return problems;
     }
-    for entry in entries.filter_map(Result::ok) {
-        let (from, to) = (entry.path(), new.join(entry.file_name()));
-        if std::fs::symlink_metadata(&to).is_ok() {
-            problems.push(format!("{} is in both folders; kept both", to.display()));
-        } else if let Err(e) = move_item(&from, &to) {
-            problems.push(e);
+    // Folio opened twice at once: one moves while the other waits, and then
+    // finds nothing left to move.
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(new.join(MOVE_LOCK))
+        .and_then(|file| file.lock().map(|()| file));
+    let _lock = match lock {
+        Ok(file) => file,
+        Err(e) => {
+            problems.push(format!("cannot lock {}: {e}", new.join(MOVE_LOCK).display()));
+            return problems;
         }
+    };
+    if !old.is_dir() {
+        return problems;
     }
+    move_contents(old, new, &mut problems);
     problems.extend(repoint_recordings_in(&old.join("library"), &new.join("library")));
-    // Last, so a move interrupted before the paths were repointed leaves `old`
-    // behind and the next launch repoints them. Only succeeds once it's empty.
-    let _ = std::fs::remove_dir(old);
+    // Last, and only once everything is done: `old` left behind is how the
+    // next launch knows to try again.
+    if problems.is_empty() {
+        let _ = std::fs::remove_dir(old);
+    }
     problems
 }
 
-/// Rename `from` to `to`; across drives (redirected AppData), copy and then
-/// remove the original. A failed copy is removed again, leaving `from` as it was.
+/// Move each item in `from` into `to`. An item `to` already has stays as it
+/// is: a folder in both gets `from`'s items moved into it the same way, and a
+/// file in both is left in each.
+fn move_contents(from: &Path, to: &Path, problems: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) => {
+            problems.push(format!("cannot read {}: {e}", from.display()));
+            return;
+        }
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let (src, dest) = (entry.path(), to.join(entry.file_name()));
+        let Ok(there) = std::fs::symlink_metadata(&dest) else {
+            if let Err(e) = move_item(&src, &dest) {
+                problems.push(e);
+            }
+            continue;
+        };
+        if there.is_dir() && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            move_contents(&src, &dest, problems);
+            let _ = std::fs::remove_dir(&src);
+        } else {
+            problems.push(format!("{} is in both folders; kept both", dest.display()));
+        }
+    }
+}
+
+/// Rename `from` to `to`; across drives (redirected AppData), copy it to a
+/// staging name beside `to`, so `to` only ever holds a whole copy, then
+/// remove the original. A failed copy is removed again, leaving `from` as it
+/// was; so is one left by a move that stopped part way.
 fn move_item(from: &Path, to: &Path) -> Result<(), String> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    if let Err(e) = copy_all(from, to) {
-        let _ = remove_all(to);
+    let mut staging = to.as_os_str().to_owned();
+    staging.push(".moving");
+    let staging = PathBuf::from(staging);
+    let _ = remove_all(&staging);
+    if let Err(e) = copy_all(from, &staging).and_then(|()| std::fs::rename(&staging, to)) {
+        let _ = remove_all(&staging);
         return Err(format!("cannot move {}: {e}", from.display()));
     }
     remove_all(from).map_err(|e| format!("copied {} but cannot remove it: {e}", from.display()))
@@ -481,19 +554,36 @@ fn remove_all(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A Windows path without the `\\?\` prefix of a canonical one, as people and
+/// Explorer write it (`\\?\C:\x` is `C:\x`, `\\?\UNC\server\share` is
+/// `\\server\share`), and whether it had one. Other paths come back as they are.
+fn plain_path(path: &str) -> (bool, String) {
+    match (path.strip_prefix(r"\\?\UNC\"), path.strip_prefix(r"\\?\")) {
+        (Some(share), _) => (true, format!(r"\\{share}")),
+        (None, Some(rest)) => (true, rest.to_string()),
+        (None, None) => (false, path.to_string()),
+    }
+}
+
 /// Point paths that lead into `old_library` at `new_library`: each saved
 /// transcript's `audioPath`, and the approved-recordings registry (which holds
-/// canonical paths, `\\?\C:\...` on Windows). Other paths are left alone.
+/// canonical paths: on Windows `\\?\C:\...`, or `\\?\UNC\server\share\...` for
+/// `\\server\share\...`). Other paths are left alone.
 fn repoint_recordings_in(old_library: &Path, new_library: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     let (old_prefix, new_prefix) = (old_library.to_string_lossy(), new_library.to_string_lossy());
     let repoint = |path: &str| -> Option<String> {
-        let (verbatim, rest) = match path.strip_prefix(r"\\?\") {
-            Some(rest) => (r"\\?\", rest),
-            None => ("", path),
-        };
-        let tail = rest.strip_prefix(&*old_prefix)?;
-        (tail.is_empty() || tail.starts_with(['\\', '/'])).then(|| format!("{verbatim}{new_prefix}{tail}"))
+        let (verbatim, plain) = plain_path(path);
+        let tail = plain.strip_prefix(&*old_prefix)?;
+        if !(tail.is_empty() || tail.starts_with(['\\', '/'])) {
+            return None;
+        }
+        let moved = format!("{new_prefix}{tail}");
+        Some(match (verbatim, moved.strip_prefix(r"\\")) {
+            (false, _) => moved,
+            (true, Some(share)) => format!(r"\\?\UNC\{share}"),
+            (true, None) => format!(r"\\?\{moved}"),
+        })
     };
 
     let Ok(entries) = std::fs::read_dir(new_library) else {
@@ -647,6 +737,100 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(fs::read_to_string(new.join("vocabulary.txt")).unwrap(), "newer words\n");
         assert_eq!(fs::read_to_string(old.join("vocabulary.txt")).unwrap(), "older words\n");
+    }
+
+    /// A launch whose move failed has started an empty library in Local
+    /// (`allow_playback` makes its recordings folder): the next launch still
+    /// moves the library left in Roaming into it.
+    #[test]
+    fn a_library_started_in_local_still_receives_the_one_left_in_roaming() {
+        let root = unique_tmp("move-merge");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&old, &imported);
+        fs::create_dir_all(new.join("library").join("recordings")).unwrap();
+
+        let problems = move_data_in(&old, &new);
+
+        assert!(problems.is_empty(), "{problems:?}");
+        let library = new.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        assert!(recording.is_file());
+        assert_eq!(audio_path(&library, "recorded"), recording.to_string_lossy());
+        assert_eq!(audio_path(&library, "imported"), imported.to_string_lossy());
+        assert!(!old.exists());
+    }
+
+    /// Folio opened twice at once: both start the move, and neither may undo
+    /// what the other moved.
+    #[test]
+    fn two_launches_at_once_lose_nothing() {
+        let root = unique_tmp("move-twice");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&old, &imported);
+
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    start.wait();
+                    move_data_in(&old, &new)
+                });
+            }
+        });
+
+        let library = new.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        assert!(recording.is_file());
+        assert_eq!(audio_path(&library, "recorded"), recording.to_string_lossy());
+        assert_eq!(fs::read_to_string(new.join("vocabulary.txt")).unwrap(), "Kindtech\n");
+        assert!(!old.exists());
+    }
+
+    /// A transcript that couldn't be pointed at its moved recording (its
+    /// write failed) is tried again at the next launch.
+    #[test]
+    fn a_transcript_that_could_not_be_repointed_is_tried_again() {
+        let root = unique_tmp("move-retry");
+        let (old, new) = (root.join("Roaming"), root.join("Local"));
+        let imported = root.join("interview.mp3");
+        data_left_in_roaming(&old, &imported);
+        // A folder where the update's temp file goes: its write fails, as on a full disk.
+        fs::create_dir_all(old.join("library").join("recorded.json.tmp")).unwrap();
+
+        let first = move_data_in(&old, &new);
+        fs::remove_dir(new.join("library").join("recorded.json.tmp")).unwrap();
+        let second = move_data_in(&old, &new);
+
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(second.is_empty(), "{second:?}");
+        let library = new.join("library");
+        let recording = library.join("recordings").join("Recording 1.wav");
+        assert_eq!(audio_path(&library, "recorded"), recording.to_string_lossy());
+        assert!(!old.exists());
+    }
+
+    /// Roaming redirected to a share: Windows writes a recording's canonical
+    /// path there as `\\?\UNC\server\share\...`, for `\\server\share\...`.
+    #[test]
+    fn recordings_on_a_redirected_share_are_repointed() {
+        let new_library = unique_tmp("move-unc").join("library");
+        let old_library = r"\\fileserver\users\sam\AppData\Roaming\uk.kindtech.folio\library";
+        let recovered = r"\\?\UNC\fileserver\users\sam\AppData\Roaming\uk.kindtech.folio\library\recordings\Recording 1.wav";
+        save_session_in(&new_library, &json!({ "id": "recovered", "audioPath": recovered })).unwrap();
+        crate::system::write_approved_recordings_in(&new_library, &[PathBuf::from(recovered)].into())
+            .unwrap();
+
+        let problems = repoint_recordings_in(Path::new(old_library), &new_library);
+
+        let moved = format!(r"\\?\{}\recordings\Recording 1.wav", new_library.display());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(audio_path(&new_library, "recovered"), moved);
+        assert_eq!(
+            crate::system::approved_recordings_in(&new_library).unwrap(),
+            [PathBuf::from(&moved)].into()
+        );
     }
 
     /// macOS and Linux: the old and new folders are the same.
