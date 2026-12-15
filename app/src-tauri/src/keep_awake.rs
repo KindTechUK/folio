@@ -24,6 +24,7 @@ impl KeepAwake {
 }
 
 /// What macOS, Windows or `powercfg /requests` shows as the reason.
+#[cfg(any(target_os = "macos", windows))]
 const REASON: &str = "Folio is recording a conversation";
 
 #[cfg(target_os = "macos")]
@@ -108,7 +109,6 @@ mod imp {
     pub struct Token;
 
     pub fn begin() -> Option<Token> {
-        let _ = super::REASON;
         None
     }
 }

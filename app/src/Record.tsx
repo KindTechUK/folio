@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -47,7 +48,7 @@ interface Slept {
 interface StartedRecording {
   audioPath: string;
   /** The system was asked to stay awake while recording (macOS and Windows). */
-  keepsAwake?: boolean;
+  keepsAwake: boolean;
 }
 
 /** What `stop_recording` and `transcribe` return. */
@@ -77,6 +78,14 @@ const OPENING_HINT =
   "can use the microphone, choose Allow.";
 /** Add the hint once opening the microphone has taken this long (ms). */
 const OPENING_HINT_DELAY = 2500;
+/** What the live text panel says until the first words arrive. */
+const LIVE_EMPTY = {
+  loading:
+    "Live text starts in a moment, once the speech model has loaded. Everything said from now " +
+    "on is already being recorded.",
+  ready: "Text appears here a few seconds after someone speaks.",
+  failed: "Live text isn't available for this recording.",
+};
 /** Save notes this long after the last keystroke (ms). */
 const NOTES_SAVE_DELAY = 800;
 /** Show the catching-up note once live text is this far behind (seconds). */
@@ -145,14 +154,13 @@ export default function Record({
   const [openingSlow, setOpeningSlow] = useState(false);
   const openingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The speech model loads while recording starts; live text follows once it has.
-  const [live, setLive] = useState<"loading" | "ready" | "failed">("loading");
+  const [live, setLive] = useState<keyof typeof LIVE_EMPTY>("loading");
   const [keepsAwake, setKeepsAwake] = useState(false);
   const [slept, setSlept] = useState<Slept | null>(null);
-  const [announcement, setAnnouncement] = useState("");
   const startButtonRef = useRef<HTMLButtonElement | null>(null);
   const statusRef = useRef<HTMLElement | null>(null);
   // Where focus goes once the next screen is up: the card that held it has gone.
-  const focusNext = useRef<"start" | "status" | null>(null);
+  const focusNext = useRef<RefObject<HTMLElement | null> | null>(null);
 
   const active = phase !== "idle";
 
@@ -163,12 +171,7 @@ export default function Record({
   useEffect(() => () => stopListening(), []);
 
   useEffect(() => {
-    const target =
-      focusNext.current === "status"
-        ? statusRef.current
-        : focusNext.current === "start"
-          ? startButtonRef.current
-          : null;
+    const target = focusNext.current?.current;
     if (target) {
       focusNext.current = null;
       target.focus();
@@ -212,7 +215,6 @@ export default function Record({
     setLive("loading");
     setKeepsAwake(false);
     setSlept(null);
-    setAnnouncement("");
     setPhase("idle");
   }
 
@@ -268,10 +270,8 @@ export default function Record({
       });
       audioPathRef.current = started.audioPath;
       if (openingTimer.current) clearTimeout(openingTimer.current);
-      setOpeningSlow(false);
-      setKeepsAwake(started.keepsAwake === true);
-      setAnnouncement("Recording started");
-      focusNext.current = "status";
+      setKeepsAwake(started.keepsAwake);
+      focusNext.current = statusRef;
       setPhase("recording");
     } catch (e) {
       reset();
@@ -314,7 +314,7 @@ export default function Record({
     } catch (e) {
       // The recording is kept for later: back up what was typed while it finished.
       flushNotes();
-      focusNext.current = "start";
+      focusNext.current = startButtonRef;
       reset();
       setError(String(e));
     }
@@ -325,7 +325,7 @@ export default function Record({
     setPhase("discarding");
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = null;
-    focusNext.current = "start";
+    focusNext.current = startButtonRef;
     try {
       await invoke("discard_recording");
       reset();
@@ -338,7 +338,7 @@ export default function Record({
   // Announced once recording has really started; kept in place across both cards.
   const announcer = (
     <p className="sr-only" role="status">
-      {announcement}
+      {active && phase !== "starting" ? "Recording started" : ""}
     </p>
   );
 
@@ -404,7 +404,7 @@ export default function Record({
                   : "Checking transcription model…"}
             </Button>
             <p className="start-status" role="status">
-              {starting ? (openingSlow ? `${OPENING_MESSAGE} ${OPENING_HINT}` : OPENING_MESSAGE) : ""}
+              {starting && (openingSlow ? `${OPENING_MESSAGE} ${OPENING_HINT}` : OPENING_MESSAGE)}
             </p>
           </>
         )}
@@ -532,19 +532,12 @@ export default function Record({
         aria-labelledby="tab-transcript"
         hidden={tab !== "transcript"}
       >
-        {utterances.length === 0 &&
-          phase !== "stopping" &&
-          (live === "ready" ? (
-            <p className="live-empty">Text appears here a few seconds after someone speaks.</p>
-          ) : live === "failed" ? (
-            <p className="live-empty">Live text isn't available for this recording.</p>
-          ) : (
-            <p className="live-empty">
-              <span className="spinner" aria-hidden="true" />
-              Live text starts in a moment, once the speech model has loaded. Everything said from
-              now on is already being recorded.
-            </p>
-          ))}
+        {utterances.length === 0 && phase !== "stopping" && (
+          <p className="live-empty">
+            {live === "loading" && <span className="spinner" aria-hidden="true" />}
+            {LIVE_EMPTY[live]}
+          </p>
+        )}
         {utterances.map((u, i) => (
           <p key={`${u.start}-${i}`} className="live-utterance">
             <span className="tabular live-time">{mmss(u.start)}</span>
