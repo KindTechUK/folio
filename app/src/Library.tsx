@@ -22,7 +22,7 @@ export default function Library({ onOpen, onImport, changes }: LibraryProps) {
       setSessions(await invoke<SessionMeta[]>("list_sessions"));
       setStatus(null);
     } catch (e) {
-      setStatus(`error listing transcripts: ${String(e)}`);
+      setStatus(`Couldn't load your transcripts. Select Refresh list to try again. Details: ${String(e)}`);
     }
   }
 
@@ -49,7 +49,7 @@ export default function Library({ onOpen, onImport, changes }: LibraryProps) {
       await invoke("delete_session", { id });
       await refresh();
     } catch (e) {
-      setStatus(`error deleting transcript: ${String(e)}`);
+      setStatus(`Couldn't remove this transcript. Try again. Details: ${String(e)}`);
     }
   }
 
@@ -100,7 +100,7 @@ export default function Library({ onOpen, onImport, changes }: LibraryProps) {
               maxWidth: 480,
             }}
           >
-            Folio transcribes audio and video entirely on this Windows device.
+            Folio transcribes audio and video entirely on this computer.
             The recording is never uploaded.
           </p>
           <Button variant="primary" onClick={onImport}>

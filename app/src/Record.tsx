@@ -278,7 +278,7 @@ export default function Record({
           person finishes speaking, and the recording is saved to Transcripts when you stop.
         </p>
         {modelsChecked && !asrModel ? (
-          <Banner variant="warning" role="alert" style={{ marginBottom: "var(--space-4)" }}>
+          <Banner variant="warning" role="status" style={{ marginBottom: "var(--space-4)" }}>
             A verified transcription model must be installed before recording.{" "}
             <Button size="sm" onClick={onOpenModels} style={{ marginLeft: "var(--space-2)" }}>
               Open Models &amp; settings

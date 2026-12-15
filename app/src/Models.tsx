@@ -182,7 +182,9 @@ export default function Models({
       setListError("");
       onPacksChanged?.(nextPacks);
     } catch (e) {
-      setListError(`error listing packs: ${String(e)}`);
+      setListError(
+        `Couldn't list the model packs. Open Models & settings again to retry. Details: ${String(e)}`,
+      );
     } finally {
       setListed(true);
     }
@@ -386,7 +388,7 @@ export default function Models({
                 </td>
                 <td>
                   {p.id || p.dir}
-                  {p.version && <span style={{ color: "var(--slate-400)" }}> v{p.version}</span>}
+                  {p.version && <span style={{ color: "var(--slate-500)" }}> v{p.version}</span>}
                   {!p.verified && p.reason && (
                     <div style={{ color: "var(--danger)", fontSize: "var(--text-xs)" }}>
                       {p.reason}

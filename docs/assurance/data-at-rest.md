@@ -33,8 +33,9 @@ Only *on* counts as encrypted. *Off*, *encrypting*, *decrypting*, *suspended*,
 banner advising that recordings and transcripts be stored on an encrypted volume
 (`app/src-tauri/src/system.rs`, `app/src/App.tsx`). The check **fails soft**: if
 Windows reports no state, or the data folder is on a network path, it reports
-`unknown` (and still warns), never erroring the app. On macOS/Linux it always
-reports `unknown`.
+`unknown` (and still warns), never erroring the app. On macOS/Linux, where
+BitLocker doesn't exist, it reports `unsupported` and the app shows no banner;
+rely on FileVault or LUKS through device management there.
 
 **Known limitations:** the check covers the drive holding Folio's data folder
 only. Audio imported from elsewhere (a USB stick, a network share) and exports
@@ -70,8 +71,9 @@ primary control; the in-app banner is a backstop, not a substitute.
 
 The webview's file access is **narrow** (`app/src-tauri/capabilities/default.json`):
 `core:default`, the native open/save dialogs (`dialog:allow-open`,
-`dialog:allow-save`), and `fs:allow-write-file` (used to write the DOCX to the
-path the user picked). The webview has no fs read permission; audio playback
+`dialog:allow-save`), `fs:allow-write-file` (used to write the DOCX to the
+path the user picked), and `core:webview:allow-set-webview-zoom` (lets
+Cmd/Ctrl + and − zoom the window on macOS and Linux; it touches no files). The webview has no fs read permission; audio playback
 uses the asset protocol scoped to `$AUDIO/*` and `$DOCUMENT/*`
 (`tauri.conf.json`), plus the recordings folder above, which the backend adds
 at startup for playback of Folio's own recordings. Library, pack, and

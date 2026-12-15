@@ -92,8 +92,9 @@ in `app/src-tauri/tauri.conf.json`:
   - No remote origins are permitted for scripts/styles/images/media — only
     app-local and the `asset:`/`data:`/`blob:` protocols.
 - **Capabilities** (`app/src-tauri/capabilities/default.json`) grant only
-  `core:default`, `dialog:allow-open`, `dialog:allow-save`, and
-  `fs:allow-write-file` (no fs read). The asset protocol used for audio
+  `core:default`, `core:webview:allow-set-webview-zoom` (window zoom),
+  `dialog:allow-open`, `dialog:allow-save`, and `fs:allow-write-file` (no fs
+  read). The asset protocol used for audio
   playback is scoped to `$AUDIO/*` and `$DOCUMENT/*`. There is **no network
   capability** — Tauri v2 exposes none without the `http` plugin, which this app
   omits.

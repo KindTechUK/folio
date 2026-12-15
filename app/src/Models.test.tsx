@@ -178,4 +178,23 @@ describe("Models view", () => {
     expect(await screen.findByText("Speech model added")).toBeInTheDocument();
     expect(screen.queryByText("✓ Added")).not.toBeInTheDocument();
   });
+
+  it("disables adding another pack while one is being verified", async () => {
+    let finish: (pack: PackStatus) => void = () => {};
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "import_model_pack") return new Promise<PackStatus>((resolve) => (finish = resolve));
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    openMock.mockResolvedValue("/some/picked/dir");
+
+    render(<Models />);
+    await screen.findByText(/No model packs installed/);
+    fireEvent.click(screen.getByRole("button", { name: "Choose the file…" }));
+
+    expect(await screen.findByRole("button", { name: "Add speaker labels…" })).toBeDisabled();
+
+    finish(verified);
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+  });
 });

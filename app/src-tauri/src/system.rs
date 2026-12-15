@@ -18,9 +18,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// Whether the volume holding Folio's library is encrypted.
 ///
-/// The `Encrypted`/`Unencrypted` variants come only from the Windows BitLocker
-/// reading (and the unit tests); on non-Windows the command wrapper always
-/// returns `Unknown`, so allow dead-code there to keep dev builds clean.
+/// Produced only by the Windows BitLocker reading (and the unit tests); on
+/// non-Windows the command wrapper reports `"unsupported"` without reading, so
+/// allow dead-code there to keep dev builds clean.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionState {
@@ -31,6 +31,7 @@ pub enum EncryptionState {
 
 impl EncryptionState {
     /// Stable string the frontend keys its banner on.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn as_str(self) -> &'static str {
         match self {
             EncryptionState::Encrypted => "encrypted",
@@ -41,7 +42,8 @@ impl EncryptionState {
 }
 
 /// Encryption status surfaced to the UI: a `state` string
-/// (`"encrypted" | "unencrypted" | "unknown"`) plus a human-readable `detail`.
+/// (`"encrypted" | "unencrypted" | "unknown" | "unsupported"`) plus a
+/// human-readable `detail`.
 #[derive(Debug, Clone, Serialize)]
 pub struct EncryptionStatus {
     pub state: String,
@@ -331,8 +333,8 @@ impl EncryptionStatus {
 /// rights and doesn't depend on the display language. Fails SOFT: anything
 /// unreadable is `unknown` with a reason, never an app error.
 ///
-/// On non-Windows (dev/macOS): always `unknown`, with a note that the check is
-/// Windows-only.
+/// On non-Windows (macOS, Linux): always `state = "unsupported"` with a soft
+/// note that the check is Windows-only; the UI shows no notice for it.
 #[tauri::command]
 pub async fn volume_encryption_status(app: tauri::AppHandle) -> EncryptionStatus {
     #[cfg(windows)]
@@ -352,10 +354,17 @@ pub async fn volume_encryption_status(app: tauri::AppHandle) -> EncryptionStatus
     #[cfg(not(windows))]
     {
         let _ = app;
-        EncryptionStatus::new(
-            EncryptionState::Unknown,
-            "encryption status check is only available on Windows",
-        )
+        encryption_status_off_windows()
+    }
+}
+
+/// What the check reports off Windows: BitLocker is Windows-only, so it can't
+/// run here at all.
+#[cfg(not(windows))]
+fn encryption_status_off_windows() -> EncryptionStatus {
+    EncryptionStatus {
+        state: "unsupported".to_string(),
+        detail: "encryption status check is only available on Windows".to_string(),
     }
 }
 
@@ -592,6 +601,17 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    // --- volume_encryption_status -------------------------------------------
+
+    /// BitLocker can't be checked off Windows, so the command says the check is
+    /// unsupported (the UI then shows no notice) rather than "unknown".
+    #[cfg(not(windows))]
+    #[test]
+    fn encryption_check_is_unsupported_off_windows() {
+        let status = encryption_status_off_windows();
+        assert_eq!(status.state, "unsupported");
     }
 
     // --- volume_encryption_status_in ------------------------------------------
