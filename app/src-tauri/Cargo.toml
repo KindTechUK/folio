@@ -20,6 +20,8 @@ ed25519-dalek = { version = "2", features = ["pem"] }
 # Tests sign packs with the committed test key (ed25519-dalek above). Already in
 # the tree through `modelpack`, with the same features.
 base64 = "0.22"
+# `tauri::test::mock_app`, to check what the asset protocol will serve.
+tauri = { version = "2", features = ["protocol-asset", "test"] }
 
 [dependencies]
 # In-process engine via a PATH dependency — NOT a registry fetch. Pulls

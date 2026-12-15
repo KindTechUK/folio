@@ -10,6 +10,7 @@ const invokeMock = vi.fn();
 const openMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invokeMock(...a) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => openMock(...a) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
 
 import Models, { selectAsrModel } from "./Models";
 
@@ -33,6 +34,15 @@ const rejected: PackStatus = {
   verified: false,
   reason: "weights hash mismatch (tampered or corrupt)",
 };
+
+/** A backend with no packs installed whose import adds `verified`. */
+function importsVerified() {
+  invokeMock.mockImplementation((cmd: string) => {
+    if (cmd === "list_model_packs") return Promise.resolve([]);
+    if (cmd === "import_model_pack") return Promise.resolve(verified);
+    throw new Error(`unexpected command ${cmd}`);
+  });
+}
 
 beforeEach(() => {
   invokeMock.mockReset();
@@ -70,6 +80,18 @@ describe("Models view", () => {
     expect(await screen.findByText(/No model packs installed/)).toBeInTheDocument();
   });
 
+  it("says the speech model came with Folio when the full installer included it", async () => {
+    const parakeet = { ...verified, dir: "asr-parakeet-tdt-0.6b-v2", id: "asr-parakeet-tdt-0.6b-v2" };
+    invokeMock.mockResolvedValue([{ ...parakeet, included: true }]);
+
+    render(<Models />);
+
+    expect(await screen.findByText("Parakeet, English")).toBeInTheDocument();
+    expect(
+      screen.getByText("Came with Folio. Folio checked its signature, so it’s the genuine model."),
+    ).toBeInTheDocument();
+  });
+
   it("surfaces the rejection reason and does not list an unsigned import as verified", async () => {
     // initial list empty; the import is rejected (fail closed).
     invokeMock.mockImplementation((cmd: string) => {
@@ -88,31 +110,91 @@ describe("Models view", () => {
     render(<Models />);
     await screen.findByText(/No model packs installed/);
 
-    fireEvent.click(screen.getByRole("button", { name: /Import model pack/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose the file…" }));
 
     await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toMatch(
-        /Folio refused this pack: signature invalid/,
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /signature invalid \(unsigned or untrusted pack\)/,
       ),
     );
+    expect(screen.queryByText(/✓ verified/)).not.toBeInTheDocument();
     // import_model_pack was called with the camelCase srcDir arg.
     expect(invokeMock).toHaveBeenCalledWith("import_model_pack", {
       srcDir: "/some/picked/dir",
     });
   });
 
-  it("disables Import while a pack is being verified", async () => {
+  it("Choose the file… opens a picker filtered to .zip and imports the chosen file", async () => {
+    importsVerified();
+    openMock.mockResolvedValue("/Users/sam/Desktop/asr-parakeet-tdt-0.6b-v2.zip");
+
+    render(<Models />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose the file…" }));
+
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+    expect(openMock).toHaveBeenCalledWith({
+      filters: [{ name: "Folio model pack", extensions: ["zip"] }],
+    });
+    expect(invokeMock).toHaveBeenCalledWith("import_model_pack", {
+      srcDir: "/Users/sam/Desktop/asr-parakeet-tdt-0.6b-v2.zip",
+    });
+  });
+
+  it("an import still running on coming back to Models & settings keeps its bar, then shows the result", async () => {
+    let installed: PackStatus[] = [];
+    let finish: (pack: PackStatus) => void = () => {};
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve(installed);
+      if (cmd === "import_model_pack") return new Promise<PackStatus>((resolve) => (finish = resolve));
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    openMock.mockResolvedValue("/Users/sam/Downloads/asr-parakeet-tdt-0.6b-v2.zip");
+
+    const left = render(<Models />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose the file…" }));
+    await screen.findByRole("progressbar", { name: "Adding asr-parakeet-tdt-0.6b-v2.zip" });
+    left.unmount();
+    render(<Models />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "Adding asr-parakeet-tdt-0.6b-v2.zip" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose the file…" })).not.toBeInTheDocument();
+
+    installed = [verified];
+    finish(verified);
+
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+    expect(await screen.findByText(/✓ verified/)).toBeInTheDocument();
+  });
+
+  it("a speech pack chosen from Add speaker labels… shows as the speech model, not as speaker labels", async () => {
+    importsVerified();
+    openMock.mockResolvedValue("/Users/sam/Downloads/asr-parakeet-tdt-0.6b-v2.zip");
+
+    render(<Models />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add speaker labels…" }));
+
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+    expect(screen.queryByText("✓ Added")).not.toBeInTheDocument();
+  });
+
+  it("disables adding another pack while one is being verified", async () => {
+    let finish: (pack: PackStatus) => void = () => {};
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "list_model_packs") return Promise.resolve([]);
-      if (cmd === "import_model_pack") return new Promise(() => {});
+      if (cmd === "import_model_pack") return new Promise<PackStatus>((resolve) => (finish = resolve));
       throw new Error(`unexpected command ${cmd}`);
     });
     openMock.mockResolvedValue("/some/picked/dir");
 
     render(<Models />);
     await screen.findByText(/No model packs installed/);
-    fireEvent.click(screen.getByRole("button", { name: "Import model pack…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose the file…" }));
 
-    expect(await screen.findByRole("button", { name: "Verifying…" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Add speaker labels…" })).toBeDisabled();
+
+    finish(verified);
+    expect(await screen.findByText("Speech model added")).toBeInTheDocument();
   });
 });

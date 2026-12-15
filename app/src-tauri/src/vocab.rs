@@ -1,13 +1,13 @@
-//! The person's vocabulary file (`vocabulary.txt` in the app data folder),
+//! The person's vocabulary file (`vocabulary.txt` in Folio's data folder),
 //! applied to every finished transcript. See `engine::vocab` for the format.
 //! There's no editor for it yet; IT can push the file with the installer.
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// Load the vocabulary. Fail-soft: a missing file is an empty vocabulary, and
 /// an unreadable one is logged and treated as empty, never failing a transcript.
 pub(crate) fn load(app: &AppHandle) -> engine::Vocabulary {
-    let Ok(dir) = app.path().app_data_dir() else {
+    let Ok(dir) = crate::library::data_dir(app) else {
         return engine::Vocabulary::default();
     };
     let path = dir.join("vocabulary.txt");

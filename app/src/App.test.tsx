@@ -34,6 +34,16 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openMock(...args),
 }));
+// The title bar (Windows only) controls the window; jsdom has none.
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: () => Promise.resolve(),
+    toggleMaximize: () => Promise.resolve(),
+    close: () => Promise.resolve(),
+    isMaximized: () => Promise.resolve(false),
+    onResized: () => Promise.resolve(() => {}),
+  }),
+}));
 
 import App from "./App";
 
@@ -97,7 +107,7 @@ beforeEach(() => {
   startRecording = () =>
     Promise.resolve({ audioPath: "/library/recordings/Recording 2026-11-10 14-03-22.wav" });
   deleteTranscriptReport = { deleted: ["/recordings/interview.wav"], failed: [] };
-  pickRecording = () => Promise.resolve("/recordings/interview.wav");
+  pickRecording = () => Promise.resolve(["/recordings/interview.wav"]);
   saveSession = () => Promise.resolve();
   transcribe = () => Promise.resolve({ transcript, speakersLabelled: false, note: null });
   sessions = [];
@@ -131,7 +141,7 @@ beforeEach(() => {
         return Promise.resolve(sessions);
       case "load_session":
         return Promise.resolve({ session: SECOND_SESSION, audioAvailable: true });
-      case "pick_recording":
+      case "pick_recordings":
         return pickRecording();
       case "transcribe":
         return transcribe();
@@ -172,7 +182,7 @@ beforeEach(() => {
 async function importAndCreate(): Promise<void> {
   await screen.findByText("Import your first recording");
   fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-  fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
   fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
   await screen.findByTestId("paragraph");
 }
@@ -229,14 +239,14 @@ describe("App import flow", () => {
     await screen.findByText("Import your first recording");
 
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    const choose = await screen.findByRole("button", { name: "Choose recording" });
+    const choose = await screen.findByRole("button", { name: "Choose recordings…" });
     fireEvent.click(choose);
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
     expect(await screen.findByTestId("paragraph")).toHaveTextContent(
       "The local transcript is ready.",
     );
-    expect(invokeMock).toHaveBeenCalledWith("pick_recording");
+    expect(invokeMock).toHaveBeenCalledWith("pick_recordings");
     expect(openMock).not.toHaveBeenCalled();
     expect(invokeMock).toHaveBeenCalledWith("transcribe", {
       path: "/recordings/interview.wav",
@@ -292,7 +302,7 @@ describe("App import flow", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
 
     expect(await screen.findByText(/registry unavailable/i)).toBeInTheDocument();
   });
@@ -301,7 +311,7 @@ describe("App import flow", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
 
     expect(await screen.findByText("interview.wav")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("transcribe", expect.anything());
@@ -375,7 +385,8 @@ describe("App import flow", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(invokeMock).toHaveBeenCalledWith("volume_encryption_status", { path: "." });
+    // The backend finds the library's drive itself, so the check takes no path.
+    expect(invokeMock).toHaveBeenCalledWith("volume_encryption_status");
     expect(screen.queryByTestId("encryption-warning")).not.toBeInTheDocument();
   });
 
@@ -440,14 +451,14 @@ describe("App import flow", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
     await screen.findByTestId("transcribe-progress");
 
     fireEvent.click(screen.getByRole("button", { name: /Import recording/ }));
 
     expect(screen.getByTestId("transcribe-progress")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Choose recording" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose recordings…" })).not.toBeInTheDocument();
   });
 
   it("rewrites the on-screen text when an undo lands during a slow save", async () => {
@@ -534,7 +545,7 @@ describe("App import flow", () => {
     saveSession = () => Promise.resolve();
     finishSave[0]!();
 
-    await screen.findByRole("button", { name: "Choose recording" });
+    await screen.findByRole("button", { name: "Choose recordings…" });
     expect(savedTexts().at(-1)).toBe("The local transcript is ready.");
   });
 
@@ -588,8 +599,152 @@ describe("App import flow", () => {
     saveSession = () => Promise.resolve();
     finishSave[0]!();
 
-    await screen.findByRole("button", { name: "Choose recording" });
+    await screen.findByRole("button", { name: "Choose recordings…" });
     expect(savedTexts().at(-1)).toBe("First correction.");
+  });
+});
+
+describe("Importing several recordings", () => {
+  const CHOSEN = [
+    "/recordings/test-speech.m4a",
+    "/recordings/test-speech.mp3",
+    "/recordings/test-teams-style.mp4",
+  ];
+
+  function transcribedPaths(): string[] {
+    return invokeMock.mock.calls
+      .filter(([command]) => command === "transcribe")
+      .map(([, args]) => (args as { path: string }).path);
+  }
+
+  function savedAudioPaths(): string[] {
+    return invokeMock.mock.calls
+      .filter(([command]) => command === "save_session")
+      .map(([, args]) => (args as { session: { audioPath: string } }).session.audioPath);
+  }
+
+  async function chooseThreeAndTranscribe(): Promise<void> {
+    pickRecording = () => Promise.resolve(CHOSEN);
+    render(<App />);
+    await screen.findByText("Import your first recording");
+    fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe 3 recordings" }));
+  }
+
+  it("transcribes them one after another and saves each, opening none in the editor", async () => {
+    const finish: (() => void)[] = [];
+    let running = 0;
+    let mostAtOnce = 0;
+    transcribe = () => {
+      running += 1;
+      mostAtOnce = Math.max(mostAtOnce, running);
+      return new Promise((resolve) =>
+        finish.push(() => {
+          running -= 1;
+          resolve({ transcript, speakersLabelled: false, note: null });
+        }),
+      );
+    };
+    await chooseThreeAndTranscribe();
+
+    await waitFor(() => expect(transcribedPaths()).toEqual([CHOSEN[0]]));
+    await act(async () => finish[0]!());
+    await waitFor(() => expect(transcribedPaths()).toEqual([CHOSEN[0], CHOSEN[1]]));
+    await act(async () => finish[1]!());
+    await waitFor(() => expect(transcribedPaths()).toEqual(CHOSEN));
+    await act(async () => finish[2]!());
+
+    await waitFor(() => expect(savedAudioPaths()).toEqual(CHOSEN));
+    expect(mostAtOnce).toBe(1);
+    expect(screen.queryByTestId("paragraph")).not.toBeInTheDocument();
+  });
+
+  it("says why one couldn't be transcribed, offers Try again, and runs the next", async () => {
+    let calls = 0;
+    transcribe = () => {
+      calls += 1;
+      return calls === 2
+        ? Promise.reject("the file stops partway through. It may be damaged or still downloading.")
+        : Promise.resolve({ transcript, speakersLabelled: false, note: null });
+    };
+    await chooseThreeAndTranscribe();
+
+    const failed = (await screen.findAllByTestId("queue-row"))[1]!;
+    expect(
+      await within(failed).findByText(
+        "Couldn't transcribe: the file stops partway through. It may be damaged or still downloading.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(failed).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    await waitFor(() => expect(savedAudioPaths()).toEqual([CHOSEN[0], CHOSEN[2]]));
+  });
+
+  it("says why their transcripts have no speakers, and again on opening one", async () => {
+    const NO_PACK =
+      "The speaker-detection pack isn't installed, so this transcript has no speakers. Add it on the Models page.";
+    transcribe = () =>
+      Promise.resolve({ transcript, speakersLabelled: false, note: NO_PACK, speakerPackMissing: true });
+    pickRecording = () => Promise.resolve(CHOSEN);
+    render(<App />);
+    await screen.findByText("Import your first recording");
+    fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
+    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe 3 recordings" }));
+
+    expect(
+      await screen.findByText(
+        "The speaker-detection pack isn't installed, so these 3 transcripts have no speakers. Add it on the Models page.",
+      ),
+    ).toBeInTheDocument();
+    const rows = screen.getAllByTestId("queue-row");
+    for (const row of rows) expect(within(row).getByText("No speakers")).toBeInTheDocument();
+
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "Open" }));
+
+    expect(await screen.findByText(NO_PACK)).toBeInTheDocument();
+  });
+
+  it("stops after the current recording, leaving the rest not started", async () => {
+    const finish: (() => void)[] = [];
+    transcribe = () =>
+      new Promise((resolve) =>
+        finish.push(() => resolve({ transcript, speakersLabelled: false, note: null })),
+      );
+    await chooseThreeAndTranscribe();
+    await waitFor(() => expect(finish).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop after this one" }));
+    await act(async () => finish[0]!());
+
+    const rows = screen.getAllByTestId("queue-row");
+    await waitFor(() => expect(within(rows[1]!).getByText("Not started")).toBeInTheDocument());
+    expect(within(rows[2]!).getByText("Not started")).toBeInTheDocument();
+    expect(savedAudioPaths()).toEqual([CHOSEN[0]]);
+    expect(transcribedPaths()).toEqual([CHOSEN[0]]);
+  });
+
+  it("still stops after the current recording when a failed one is tried again", async () => {
+    const finish: (() => void)[] = [];
+    let calls = 0;
+    transcribe = () => {
+      calls += 1;
+      if (calls === 1) return Promise.reject("the file stops partway through.");
+      return new Promise((resolve) =>
+        finish.push(() => resolve({ transcript, speakersLabelled: false, note: null })),
+      );
+    };
+    await chooseThreeAndTranscribe();
+    await waitFor(() => expect(finish).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop after this one" }));
+    const rows = screen.getAllByTestId("queue-row");
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "Try again" }));
+    await act(async () => finish[0]!());
+
+    await waitFor(() => expect(within(rows[2]!).getByText("Not started")).toBeInTheDocument());
+    expect(transcribedPaths()).toEqual([CHOSEN[0], CHOSEN[1]]);
   });
 });
 
@@ -600,7 +755,7 @@ describe("speaker count", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     fireEvent.click(await screen.findByTestId("detect-speakers"));
     fireEvent.change(screen.getByTestId("speaker-count"), { target: { value: "2" } });
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
@@ -624,7 +779,7 @@ describe("speaker count", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     fireEvent.click(await screen.findByTestId("detect-speakers"));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
@@ -833,7 +988,7 @@ describe("Record", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
     await screen.findByTestId("transcribe-progress");
 
@@ -1060,6 +1215,130 @@ describe("Your notes", () => {
   });
 });
 
+describe("Opening a transcript", () => {
+  it("keeps the transcript opened last when one opened before it loads later", async () => {
+    const FIRST = {
+      ...SECOND_SESSION,
+      id: "first",
+      audioPath: "/Volumes/USB/first.wav",
+      audioFilename: "first.wav",
+    };
+    sessions = [
+      { ...FIRST, audioAvailable: true, audioExists: true },
+      { ...SECOND_SESSION, audioAvailable: true, audioExists: true },
+    ];
+    let finishFirst = () => {};
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session" && (args as { id: string }).id === "first") {
+        return new Promise((resolve) => {
+          finishFirst = () => resolve({ session: FIRST, audioAvailable: true, audioExists: true });
+        });
+      }
+      return commands(command, args);
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-first"));
+    fireEvent.click(screen.getByTestId("open-second"));
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav"),
+    );
+    await act(async () => finishFirst());
+
+    expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav");
+  });
+});
+
+describe("Playing the recording", () => {
+  it("says a recording is missing, finds it again, and plays the file found", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: false, audioExists: false }];
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({ session: SECOND_SESSION, audioAvailable: false, audioExists: false });
+      }
+      if (command === "relink_recording") return Promise.resolve("/Users/sam/Moved/second.wav");
+      return commands(command, args);
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-second"));
+    const player = await screen.findByRole("status", { name: "Transcript playback" });
+    expect(player).toHaveTextContent("Can't play this recording");
+    expect(player).toHaveTextContent("/recordings/second.wav");
+
+    fireEvent.click(within(player).getByRole("button", { name: "Find the file…" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///Users/sam/Moved/second.wav"),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("relink_recording", { id: "second" });
+    expect(screen.queryByText("Can't play this recording")).not.toBeInTheDocument();
+  });
+
+  it("saves the latest correction before asking for the recording", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: false, audioExists: false }];
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({ session: SECOND_SESSION, audioAvailable: false, audioExists: false });
+      }
+      if (command === "relink_recording") return Promise.resolve(null);
+      return commands(command, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-second"));
+    await screen.findByTestId("paragraph");
+
+    correctTo("Corrected before the picker.");
+    fireEvent.click(screen.getByRole("button", { name: "Find the file…" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("relink_recording", { id: "second" }),
+    );
+    const order = invokeMock.mock.calls.map(([command]) => command);
+    expect(order).toContain("save_session");
+    expect(order.indexOf("save_session")).toBeLessThan(order.indexOf("relink_recording"));
+    expect(savedTexts()[0]).toBe("Corrected before the picker.");
+  });
+
+  it("offers to find a recording that disappears while its transcript is open", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
+    let onDisk = true;
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "load_session") {
+        return Promise.resolve({
+          session: SECOND_SESSION,
+          audioAvailable: onDisk,
+          audioExists: onDisk,
+        });
+      }
+      if (command === "relink_recording") return Promise.resolve("/recordings/second.wav");
+      return commands(command, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-second"));
+    const audio = await screen.findByTestId("audio");
+
+    onDisk = false;
+    fireEvent.error(audio);
+
+    const find = await screen.findByRole("button", { name: "Find the file…" });
+    expect(screen.getByRole("status", { name: "Transcript playback" })).toHaveTextContent(
+      "It isn't at /recordings/second.wav any more.",
+    );
+
+    // The drive is back: the same file is found where it was, and plays.
+    fireEvent.click(find);
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav"),
+    );
+    expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+  });
+});
+
 describe("Recordings without a transcript", () => {
   const LEFT = {
     audioPath: "/library/recordings/Recording 2026-11-12 14-03-22.wav",
@@ -1099,7 +1378,7 @@ describe("Recordings without a transcript", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     fireEvent.click(await screen.findByTestId("detect-speakers"));
 
     fireEvent.click(screen.getByRole("button", { name: "Recover transcript" }));
@@ -1143,7 +1422,7 @@ describe("Recordings without a transcript", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
     await screen.findByRole("button", { name: "Create transcript" });
 
     fireEvent.click(screen.getByRole("button", { name: "Recover transcript" }));
@@ -1288,7 +1567,7 @@ describe("This computer", () => {
     render(<App />);
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose recording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
   }
 
   it("estimates on Import how long the chosen recording takes on this computer", async () => {

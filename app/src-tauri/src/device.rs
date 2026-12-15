@@ -200,8 +200,7 @@ fn read_runs(dir: &Path) -> Vec<Run> {
 /// Remember one import's timing (best-effort: a failed write only means the
 /// estimate learns nothing from this run).
 pub(crate) fn record_run(app: &tauri::AppHandle, run: Run) {
-    use tauri::Manager;
-    let Ok(dir) = app.path().app_data_dir() else {
+    let Ok(dir) = crate::library::data_dir(app) else {
         return;
     };
     let mut runs = read_runs(&dir);
@@ -266,10 +265,7 @@ fn npu_name() -> Option<String> {
 
 #[tauri::command]
 pub async fn device_profile(app: tauri::AppHandle) -> DeviceProfile {
-    use tauri::Manager;
-    let runs = app
-        .path()
-        .app_data_dir()
+    let runs = crate::library::data_dir(&app)
         .map(|dir| read_runs(&dir))
         .unwrap_or_default();
     let facts = tauri::async_runtime::spawn_blocking(|| facts().clone())

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 // Small pill/badge; `tone` selects the colour pairing (theme.css `.chip--<tone>`).
 
-type Tone = "privacy" | "neutral" | "accent" | "danger";
+type Tone = "privacy" | "neutral" | "accent" | "warning" | "danger";
 
 export interface ChipProps {
   tone?: Tone;

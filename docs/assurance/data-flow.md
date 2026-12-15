@@ -103,6 +103,10 @@ At **no** stage is any byte sent off the device.
 
 ## Where the data lives
 
+`app_data` is Folio's per-user data folder. On Windows it is
+`%LOCALAPPDATA%\uk.kindtech.folio`, which roaming profiles don't copy to a
+server; see `data-at-rest.md` for every platform.
+
 - **Input audio**: wherever the user already keeps it (read in place).
 - **Recordings made in Folio** (Record page): one WAV per recording in
   `app_data/library/recordings/`, on the BitLocker volume, written as the

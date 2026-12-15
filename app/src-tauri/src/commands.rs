@@ -19,6 +19,9 @@ pub struct NewTranscript {
     pub(crate) speakers_labelled: bool,
     /// Something the user should know about the result.
     pub(crate) note: Option<String>,
+    /// Speakers were asked for, but no speaker-detection pack is installed:
+    /// the note says so, in words only for this transcript.
+    pub(crate) speaker_pack_missing: bool,
 }
 
 const NO_SPEAKER_PACK: &str = "The speaker-detection pack isn't installed, so this transcript has no speakers. Add it on the Models page.";
@@ -38,18 +41,18 @@ pub(crate) fn finish_transcript(
         let _ = app.emit("transcribe-progress", engine::Progress::new("diarizing", 0, 1, at));
         label()
     });
-    let (mut transcript, speakers_labelled) = match labelled {
-        Some(Ok(transcript)) => (transcript, true),
+    let (mut transcript, speakers_labelled, speaker_pack_missing) = match labelled {
+        Some(Ok(transcript)) => (transcript, true, false),
         Some(Err(e)) => {
             notes.push(unlabelled_note(&e));
-            (merge::from_asr(segments), false)
+            (merge::from_asr(segments), false, e.is::<NoSpeakerPack>())
         }
-        None => (merge::from_asr(segments), false),
+        None => (merge::from_asr(segments), false, false),
     };
     crate::vocab::apply(app, &mut transcript);
     let _ = app.emit("transcribe-progress", engine::Progress::new("done", 1, 1, 1.0));
     let note = (!notes.is_empty()).then(|| notes.join(" "));
-    NewTranscript { transcript, speakers_labelled, note }
+    NewTranscript { transcript, speakers_labelled, note, speaker_pack_missing }
 }
 
 /// Speakers were asked for, but no speaker-detection pack is installed.

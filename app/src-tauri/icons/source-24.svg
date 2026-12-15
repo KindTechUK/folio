@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" shape-rendering="crispEdges">
+  <!-- The 24 px variant of source.svg, drawn on the pixel grid: five wave bars instead of six, so the voice line stays sharp. -->
+  <rect x="0.75" y="0.75" width="22.5" height="22.5" rx="5.25" fill="#2f4868" shape-rendering="geometricPrecision"/>
+  <path d="M6 4h9l3 3v13H6z" fill="#ffffff"/>
+  <path d="M15 4v3h3z" fill="#c3cad8"/>
+  <path d="M8 11h1v2H8zM10 9h1v6h-1zM12 8h1v8h-1zM14 10h1v4h-1zM16 11h1v2h-1z" fill="#2f6b4f"/>
+  <path d="M8 17h7v1H8z" fill="#97a0b5"/>
+</svg>

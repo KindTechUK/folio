@@ -362,6 +362,21 @@ describe("Editor (jsdom)", () => {
     expect(position).toBe(0);
   });
 
+  it("says when the audio fails to load, and turns playback off", () => {
+    render(<Harness onState={capture} diarized={false} audioSrc="clip.wav" />);
+
+    fireEvent.error(screen.getByTestId("audio"));
+
+    expect(screen.getByRole("status", { name: "Transcript playback" })).toHaveTextContent(
+      "Folio couldn't play this file",
+    );
+    expect(screen.getByRole("button", { name: "Play (unavailable)" })).toBeDisabled();
+    fireEvent.click(screen.getAllByTestId("word")[1]!);
+    expect(
+      screen.getByText(/Playback isn't available for this transcript/),
+    ).toBeInTheDocument();
+  });
+
   it("find & replace: the match count is a status that says 1 match or N matches", () => {
     const t: Transcript = {
       segments: [
@@ -400,6 +415,8 @@ describe("Editor (jsdom)", () => {
       set: () => {},
     });
 
+    // What a browser fires once it knows the length, in this order.
+    fireEvent.durationChange(audio);
     fireEvent.loadedMetadata(audio);
 
     await waitFor(() =>

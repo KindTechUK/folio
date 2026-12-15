@@ -48,7 +48,7 @@ export default function InterruptedRecordings({
           key={r.audioPath}
           variant="warning"
           data-testid="interrupted-recording"
-          style={{ maxWidth: 1040, marginBottom: "var(--space-4)" }}
+          style={{ marginBottom: "var(--space-4)" }}
         >
           <span className="interrupted-recording">
             <span>

@@ -35,7 +35,7 @@ exe=src-tauri/target/x86_64-pc-windows-msvc/release/kindtech-transcribe-app.exe
 # The build must have embedded this key, and nothing but Windows' own DLLs may be needed at runtime.
 # grep -q would exit early and SIGPIPE strings, failing the pipeline under pipefail.
 strings -n 8 "$exe" | grep -F "$(sed -n 2p "$key")" >/dev/null || { echo "key not embedded in $exe" >&2; exit 1; }
-if llvm-objdump -p "$exe" | grep "DLL Name" | grep -viE "api-ms-win-|advapi32|bcryptprimitives|combase|comctl32|dbghelp|dwmapi|dxgi|gdi32|kernel32|mmdevapi|ntdll|ole32|oleaut32|setupapi|shell32|shlwapi|user32|uxtheme|version|winmm|ws2_32|crypt32|bcrypt|userenv|propsys"; then
+if llvm-objdump -p "$exe" | grep "DLL Name" | grep -viE "api-ms-win-|advapi32|bcryptprimitives|combase|comctl32|dbghelp|dwmapi|dxgi|gdi32|kernel32|mmdevapi|ntdll|ole32|oleaut32|setupapi|shell32|shlwapi|user32|uxtheme|version|winmm|ws2_32|crypt32|bcrypt|userenv|propsys|pdh|powrprof"; then
   echo "the exe needs a DLL Windows doesn't ship (listed above)" >&2; exit 1
 fi
 ls -l src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe

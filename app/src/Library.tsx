@@ -8,9 +8,11 @@ import { Button, Chip } from "./ui";
 interface LibraryProps {
   onOpen: (id: string) => void;
   onImport: () => void;
+  /** Changes when a transcript is saved elsewhere, to list it. */
+  changes?: number;
 }
 
-export default function Library({ onOpen, onImport }: LibraryProps) {
+export default function Library({ onOpen, onImport, changes }: LibraryProps) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -26,7 +28,7 @@ export default function Library({ onOpen, onImport }: LibraryProps) {
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [changes]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visibleSessions = normalizedQuery
@@ -146,7 +148,7 @@ export default function Library({ onOpen, onImport }: LibraryProps) {
                   </td>
                   <td>
                     <Chip tone={s.audioAvailable ? "privacy" : "danger"}>
-                      {s.audioAvailable ? "Available" : "Missing"}
+                      {s.audioAvailable ? "Available" : s.audioExists ? "Can’t play" : "Missing"}
                     </Chip>
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>
