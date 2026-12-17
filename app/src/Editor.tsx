@@ -948,7 +948,7 @@ export default function Editor({
           <span className="correction-hint-mouse">
             {diarized
               ? "With a mouse: click a word to replay it, double-click a sentence to edit it, click a name to change the speaker."
-              : "With a mouse, nothing changes: click a word to replay it, double-click a paragraph to edit it."}
+              : "With a mouse: click a word to replay it, double-click a paragraph to edit it."}
           </span>
         </div>
       </div>
