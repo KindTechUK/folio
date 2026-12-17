@@ -22,7 +22,17 @@ The app never uses the network, during install or after.
 
 The **app-only installer** leaves the packs out. The app keeps the packs it already has
 when it's updated, so use it for updates, unless the release notes say a release changes
-the speech model. On a new machine, it needs a pack imported (step 2).
+the speech model or the speaker-labels pack. On a new machine, it needs a pack imported
+(step 2).
+
+!!! note "Updating from v0.2.1 or earlier"
+
+    Those versions came with a speaker-labels pack that often puts speech under the wrong
+    speaker. The full installer replaces it. If you update with the app-only installer,
+    replace it yourself: download `diarization-pyannote-campplus.zip` from the new release,
+    open **Models & settings**, click **Choose a different file…** under **Speech model**
+    and pick the `.zip`. Folio recognises it as the speaker-labels pack, and your speech
+    model stays as it is.
 
 There is no build for Intel Macs yet.
 
