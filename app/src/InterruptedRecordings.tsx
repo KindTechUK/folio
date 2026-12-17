@@ -1,4 +1,6 @@
 import { useState } from "react";
+import type { Segment } from "@core/types";
+import { mmss, recordingLabel } from "./format";
 import { Banner, Button } from "./ui";
 
 // Mirrors the Rust `InterruptedRecording` returned by `list_interrupted_recordings`.
@@ -7,6 +9,20 @@ export interface InterruptedRecording {
   name: string;
   durationSec: number;
   hasNotes: boolean;
+  /**
+   * How far the transcript made while recording was saved. Null when only the
+   * audio was: the recording has to be transcribed again.
+   */
+  savedThroughSec?: number | null;
+  /** The end of that transcript. */
+  lastSegments?: Segment[];
+  /** The saved transcript it was being added to when Folio closed. */
+  sessionId?: string | null;
+}
+
+/** Whether its transcript was saved as it was made, so it can be opened or carried on. */
+export function hasSavedTranscript(recording: InterruptedRecording): boolean {
+  return recording.savedThroughSec != null;
 }
 
 /** Why recovering or deleting one recording failed. */
@@ -27,16 +43,22 @@ interface Props {
   /** Recovery or deletion can't start now (e.g. a transcription is running). */
   busy: boolean;
   error: RecoveryError | null;
+  onOpen: (recording: InterruptedRecording) => void;
+  onContinue: (recording: InterruptedRecording) => void;
   onRecover: (recording: InterruptedRecording) => void;
   onDelete: (recording: InterruptedRecording) => void;
 }
 
 // One notice per recording left without a transcript (the app closed or
-// crashed while it was recording), offering to transcribe it or delete it.
+// crashed while it was recording). Its transcript was usually saved as it was
+// made, so it can be opened or carried on at once; if not, Folio offers to
+// transcribe it.
 export default function InterruptedRecordings({
   recordings,
   busy,
   error,
+  onOpen,
+  onContinue,
   onRecover,
   onDelete,
 }: Props) {
@@ -52,9 +74,19 @@ export default function InterruptedRecordings({
         >
           <span className="interrupted-recording">
             <span>
-              <strong>{r.name}</strong> ({durationLabel(r.durationSec)}
-              {r.hasNotes ? ", with notes" : ""}) has no transcript. Folio may have
-              closed while it was recording.
+              {hasSavedTranscript(r) ? (
+                <>
+                  <strong>{recordingLabel(r.name)}</strong> stopped at {mmss(r.durationSec)} when
+                  Folio closed. Its transcript {r.hasNotes ? "and your notes are" : "is"} saved up to
+                  there.
+                </>
+              ) : (
+                <>
+                  <strong>{r.name}</strong> ({durationLabel(r.durationSec)}
+                  {r.hasNotes ? ", with notes" : ""}) has no transcript. Folio may have
+                  closed while it was recording.
+                </>
+              )}
               {error?.audioPath === r.audioPath && (
                 <span className="interrupted-error" role="alert">
                   {error.message}
@@ -81,12 +113,27 @@ export default function InterruptedRecordings({
               </span>
             ) : (
               <span className="interrupted-actions">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => onRecover(r)}>
-                  Recover transcript
-                </Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(r.audioPath)}>
-                  Delete
-                </Button>
+                {hasSavedTranscript(r) ? (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => onOpen(r)}>
+                    Open transcript
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => onRecover(r)}>
+                    Recover transcript
+                  </Button>
+                )}
+                {/* One added to a saved transcript is opened with it, which has
+                    Record more and Delete itself. */}
+                {hasSavedTranscript(r) && !r.sessionId && (
+                  <Button size="sm" disabled={busy} onClick={() => onContinue(r)}>
+                    Continue recording
+                  </Button>
+                )}
+                {!r.sessionId && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(r.audioPath)}>
+                    Delete
+                  </Button>
+                )}
               </span>
             )}
           </span>

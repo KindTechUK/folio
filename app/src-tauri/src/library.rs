@@ -86,6 +86,11 @@ pub struct LoadedSession {
     pub session: Value,
     pub audio_available: bool,
     pub audio_exists: bool,
+    /// Folio made the recording itself, so more can be recorded into it.
+    pub own_recording: bool,
+    /// Folio closed while adding to this transcript's recording, and what was
+    /// added isn't in the transcript yet.
+    pub unsaved_addition: bool,
 }
 
 /// Read a top-level string field, defaulting to `""` when missing/non-string.
@@ -201,11 +206,11 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
     Ok(out)
 }
 
-/// The `audioPath` of every saved session in `dir` (non-empty ones only).
-pub(crate) fn session_audio_paths_in(dir: &Path) -> Vec<String> {
+/// The id and `audioPath` of every saved session in `dir` that has one.
+pub(crate) fn session_audio_paths_in(dir: &Path) -> Vec<(String, String)> {
     stored_sessions(dir)
-        .map(|value| str_field(&value, "audioPath"))
-        .filter(|path| !path.is_empty())
+        .map(|value| (str_field(&value, "id"), str_field(&value, "audioPath")))
+        .filter(|(_, path)| !path.is_empty())
         .collect()
 }
 
@@ -251,9 +256,13 @@ fn load_with_recording(
     let value = read_session_in(dir, id)?;
     let audio_path = str_field(&value, "audioPath");
     let audio = Playback::of(dir, served).status(&audio_path);
+    let own = crate::recorder::own_recording(dir, Path::new(&audio_path)).ok();
     let loaded = LoadedSession {
         audio_available: audio.playable.is_some(),
         audio_exists: audio.exists,
+        own_recording: own.is_some(),
+        unsaved_addition: own
+            .is_some_and(|recording| crate::recorder::unsaved_addition(&recording).is_some()),
         session: value,
     };
     Ok((loaded, audio.playable))

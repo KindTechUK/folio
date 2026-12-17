@@ -67,7 +67,7 @@
 | Persisted transcript exposed after a matter ends | Transcripts auto-save to a local on-device library (BitLocker volume, never leaves device); one-click "Delete transcript and audio" purges the saved entry + source audio, and a saved transcript (not the audio) can be removed from the Transcripts view. | ✅ |
 | Over-reliance on an inaccurate transcript | Machine-draft disclaimer in UI + every export; human review is a first-class step; speaker labels off by default. | ✅ |
 | Speaker mislabelling (diarization over-segmentation) | Diarization opt-in + optional speaker-count hint + human relabel backstop. | ✅ |
-| Residual data left in temp files | In-memory decode writes no scratch file today. The recorder writes only the recording WAV (app data, BitLocker volume), which "Delete transcript and audio" or Discard removes. | ✅ (today) — 🚧 explicit app-owned scratch + wipe routine |
+| Residual data left in temp files | In-memory decode writes no scratch file today. The recorder writes the recording WAV and, until its transcript is saved, the transcript so far and any notes next to it (app data, BitLocker volume). Saving the transcript removes those two; "Delete transcript and audio" or Discard removes all three. | ✅ (today) — 🚧 explicit app-owned scratch + wipe routine |
 | People recorded without knowing | The Record page reminds the user to tell everyone present, shows a recording indicator and elapsed time, and supports pause. Consent and notice remain the firm's responsibility. | ✅ |
 | Tampered/unauthentic installer | OV Authenticode code signing of installer + DLLs. | 🚧 roadmap |
 

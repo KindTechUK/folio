@@ -30,6 +30,12 @@ describe("groupParagraphs", () => {
     expect(paras[0]!.map((x) => x.id)).toEqual(["a", "b"]);
   });
 
+  it("breaks where recording was picked up again, even with no pause", () => {
+    const resumed = { ...sent("b", 1.1, 2.0), resumedAt: "2026-12-17T10:30:00Z" };
+    const paras = groupParagraphs([sent("a", 0, 1.0), resumed, sent("c", 2.1, 3.0)]);
+    expect(paras.map((p) => p.map((x) => x.id))).toEqual([["a"], ["b", "c"]]);
+  });
+
   it("forces a break after maxSentences even with no pauses", () => {
     // 7 contiguous sentences (no gaps), maxSentences=3 -> 3 + 3 + 1.
     const s = Array.from({ length: 7 }, (_, i) =>

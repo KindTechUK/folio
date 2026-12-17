@@ -16,6 +16,8 @@ let discardRecording: () => Promise<unknown>;
 let stopRecording: () => Promise<unknown>;
 let interrupted: unknown[];
 let recoverRecording: () => Promise<unknown>;
+let openInterrupted: () => Promise<unknown>;
+let loadSession: () => Promise<unknown>;
 let deleteInterrupted: () => Promise<unknown>;
 let modelPacks: unknown[];
 let deviceProfile: () => Promise<unknown>;
@@ -113,6 +115,9 @@ beforeEach(() => {
   sessions = [];
   interrupted = [];
   recoverRecording = () => Promise.resolve({ notes: "Client agreed to mediation." });
+  openInterrupted = () =>
+    Promise.resolve({ transcript, speakersLabelled: false, note: null, joins: [], recordedSec: 1443 });
+  loadSession = () => Promise.resolve({ session: SECOND_SESSION, audioAvailable: true });
   deleteInterrupted = () => Promise.resolve();
   deviceProfile = () => Promise.resolve(STANDARD);
   recordingDuration = () => Promise.resolve(2892);
@@ -140,7 +145,7 @@ beforeEach(() => {
       case "list_sessions":
         return Promise.resolve(sessions);
       case "load_session":
-        return Promise.resolve({ session: SECOND_SESSION, audioAvailable: true });
+        return loadSession();
       case "pick_recordings":
         return pickRecording();
       case "transcribe":
@@ -167,8 +172,13 @@ beforeEach(() => {
         return Promise.resolve(interrupted);
       case "recover_recording":
         return recoverRecording();
+      case "open_interrupted_recording":
+        return openInterrupted();
       case "delete_interrupted_recording":
         return deleteInterrupted();
+      case "quit_app":
+      case "quit_now":
+        return Promise.resolve();
       case "device_profile":
         return deviceProfile();
       case "recording_duration":
@@ -1478,6 +1488,258 @@ describe("Recordings without a transcript", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("interrupted-recording")).not.toBeInTheDocument(),
     );
+  });
+});
+
+/** One segment of back-to-back words from `start`, 0.5 s each. */
+function segment(start: number, text: string) {
+  const words = text.split(" ").map((word, i) => ({
+    word,
+    start: start + i / 2,
+    end: start + (i + 1) / 2,
+  }));
+  return { start, end: words.at(-1)!.end, text, words };
+}
+
+function emit(name: string, payload: unknown = null): void {
+  act(() => handlers[name]!({ payload }));
+}
+
+function called(command: string): unknown[][] {
+  return invokeMock.mock.calls.filter(([name]) => name === command);
+}
+
+describe("Quitting while recording", () => {
+  async function quitWhileRecording(): Promise<void> {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Record/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording" }));
+    await screen.findByText("Recording");
+    emit("record-level", { level: 0.2, speaking: true, elapsedS: 1443, backlogS: 0 });
+    emit("quit-requested");
+  }
+
+  it("asks first, with the focus on Keep recording", async () => {
+    await quitWhileRecording();
+
+    const dialog = screen.getByRole("alertdialog", { name: "Stop recording and quit?" });
+    expect(dialog).toHaveTextContent(
+      "Folio is recording (24:03). If you stop now, Folio finishes the transcript and saves it to Transcripts before it closes.",
+    );
+    expect(within(dialog).getByRole("button", { name: "Keep recording" })).toHaveFocus();
+  });
+
+  it("carries on recording when asked to keep recording", async () => {
+    await quitWhileRecording();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep recording" }));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByText("Recording")).toBeInTheDocument();
+    expect(called("stop_recording")).toHaveLength(0);
+  });
+
+  it("stops, saves the transcript, then closes", async () => {
+    await quitWhileRecording();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop, save and quit" }));
+
+    await waitFor(() => expect(called("quit_app")).toHaveLength(1));
+    const order = invokeMock.mock.calls
+      .map(([command]) => command)
+      .filter((c) => ["stop_recording", "save_session", "quit_app", "quit_now"].includes(c));
+    expect(order).toEqual(["stop_recording", "save_session", "quit_app"]);
+  });
+
+  it("can close at once instead, while the transcript is being saved", async () => {
+    stopRecording = () => new Promise(() => {});
+    await quitWhileRecording();
+    fireEvent.click(screen.getByRole("button", { name: "Stop, save and quit" }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Saving the transcript…" });
+    expect(dialog).toHaveTextContent(
+      "Adding the last few seconds of speech. Folio closes when it's saved.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Quit now, finish next time" }));
+
+    expect(called("quit_now")).toHaveLength(1);
+    expect(called("quit_app")).toHaveLength(0);
+  });
+});
+
+/** A recording Folio closed during, with its transcript saved as it was made. */
+const CLOSED_DURING = {
+  audioPath: "/library/recordings/Recording 2026-12-17 14-02-33.wav",
+  name: "Recording 2026-12-17 14-02-33",
+  durationSec: 1443,
+  hasNotes: true,
+  savedThroughSec: 1443,
+  lastSegments: [
+    segment(1390, "I sent an email on the twentieth. I can forward it to you."),
+    segment(1432, "That would help. I'll add it to the file today."),
+  ],
+  sessionId: null,
+};
+
+describe("A recording Folio closed during", () => {
+  it("opens its transcript without transcribing it again", async () => {
+    interrupted = [CLOSED_DURING];
+    render(<App />);
+
+    const notice = await screen.findByTestId("interrupted-recording");
+    expect(notice).toHaveTextContent(
+      "Recording 17 Dec 14:02 stopped at 24:03 when Folio closed. Its transcript and your notes are saved up to there.",
+    );
+    fireEvent.click(within(notice).getByRole("button", { name: "Open transcript" }));
+
+    expect(
+      await screen.findByText(
+        "Folio closed during this recording, at 24:03. Everything said before then is here.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("paragraph")).toHaveTextContent("The local transcript is ready.");
+    expect(invokeMock).toHaveBeenCalledWith(
+      "open_interrupted_recording",
+      expect.objectContaining({ audioPath: CLOSED_DURING.audioPath }),
+    );
+    expect(called("transcribe")).toHaveLength(0);
+  });
+
+  it("offers to recover the transcript when none was saved", async () => {
+    interrupted = [{ ...CLOSED_DURING, savedThroughSec: null, lastSegments: [] }];
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "Recover transcript" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open transcript" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue recording" })).not.toBeInTheDocument();
+  });
+
+  it("carries on recording into one transcript, with a line where Folio closed", async () => {
+    interrupted = [CLOSED_DURING];
+    startRecording = () =>
+      Promise.resolve({ audioPath: CLOSED_DURING.audioPath, keepsAwake: true, resumedAtSec: 1443 });
+    stopRecording = () =>
+      Promise.resolve({
+        transcript: {
+          segments: [
+            segment(1432, "I'll add it to the file today."),
+            segment(1449, "Sorry about that, the laptop restarted."),
+          ],
+        },
+        speakersLabelled: false,
+        note: null,
+        joins: [{ atSec: 1443, resumedAt: "2026-12-17T15:10:00" }],
+        recordedSec: 1481,
+      });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Continue recording" }));
+    expect(
+      await screen.findByRole("heading", { name: "Continue Recording 17 Dec 14:02" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Where it stopped").parentElement).toHaveTextContent(
+      /23:52That would help\.23:53I'll add it to the file today\./,
+    );
+    expect(called("start_recording")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue recording" }));
+    await screen.findByText("Recording");
+    expect(called("start_recording")).toEqual([
+      ["start_recording", { model: "small.en", continueFrom: CLOSED_DURING.audioPath }],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop and create transcript" }));
+
+    const line = await screen.findByText(
+      "Folio closed at 24:03 · recording continued 17 Dec, 15:10",
+    );
+    const [before, after] = screen.getAllByTestId("paragraph");
+    expect(before).toHaveTextContent("I'll add it to the file today.");
+    expect(after).toHaveTextContent("Sorry about that, the laptop restarted.");
+    expect(line.compareDocumentPosition(before!)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(line.compareDocumentPosition(after!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await waitFor(() =>
+      expect(savedTexts()).toEqual([
+        "I'll add it to the file today. Sorry about that, the laptop restarted.",
+      ]),
+    );
+    expect(savedNotes()).toEqual(["Client agreed to mediation."]);
+  });
+});
+
+describe("Record more", () => {
+  const OWN = {
+    ...SECOND_SESSION,
+    audioPath: "/library/recordings/Recording 2026-12-17 09-57-00.wav",
+    audioFilename: "Recording 2026-12-17 09-57-00.wav",
+  };
+
+  async function openSaved(session: unknown, ownRecording: boolean): Promise<void> {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
+    loadSession = () =>
+      Promise.resolve({ session, audioAvailable: true, audioExists: true, ownRecording });
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-second"));
+    await screen.findByTestId("paragraph");
+  }
+
+  async function startAdding(): Promise<void> {
+    recordingDuration = () => Promise.resolve(1930);
+    startRecording = () =>
+      Promise.resolve({ audioPath: OWN.audioPath, keepsAwake: true, resumedAtSec: 1930 });
+    await openSaved(OWN, true);
+    fireEvent.click(screen.getByRole("button", { name: "Record more" }));
+    await screen.findByText(
+      "What you record now goes at the end of this transcript and its recording, from 32:10.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
+    await screen.findByText("Recording");
+  }
+
+  it("is offered on a recording Folio made, not on an imported one", async () => {
+    await openSaved(OWN, true);
+    expect(screen.getByRole("button", { name: "Record more" })).toBeInTheDocument();
+  });
+
+  it("isn't offered on an imported recording", async () => {
+    await openSaved(SECOND_SESSION, false);
+    expect(screen.queryByRole("button", { name: "Record more" })).not.toBeInTheDocument();
+  });
+
+  it("adds what was recorded to the end of the same transcript", async () => {
+    stopRecording = () =>
+      Promise.resolve({
+        transcript: { segments: [segment(1934, "Actually, one more thing.")] },
+        speakersLabelled: false,
+        note: null,
+        joins: [{ atSec: 1930, resumedAt: "2026-12-17T10:30:00" }],
+        recordedSec: 52,
+      });
+    await startAdding();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop and add to transcript" }));
+
+    expect(
+      await screen.findByText("Added 0:52 to the end of this transcript."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Recording continued · 17 Dec, 10:30")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(savedTexts()).toEqual(["Second recording. Actually, one more thing."]),
+    );
+    expect((called("save_session")[0]![1] as { session: { id: string } }).session.id).toBe("second");
+  });
+
+  it("leaves the transcript as it was when the new part is discarded", async () => {
+    await startAdding();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(
+      screen.getByText("Delete what you've just recorded? The transcript stays as it was."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete new recording" }));
+
+    expect(await screen.findByTestId("paragraph")).toHaveTextContent(/^Second recording\./);
+    expect(called("discard_recording")).toHaveLength(1);
+    expect(called("save_session")).toHaveLength(0);
   });
 });
 

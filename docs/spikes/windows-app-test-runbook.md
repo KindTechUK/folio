@@ -119,7 +119,7 @@ a known bug applies to builds without the fixes (main at c13a89c and earlier), i
 | 7 | **Record** with the built-in microphone for 2 minutes, reading the script. | Text appears a few seconds behind. **Stop and create transcript** opens it. |
 | 8 | Record with a USB or Bluetooth headset. Unplug it (or switch it off) mid-recording. | Recording carries on with the built-in microphone, or records silence for the gap. No crash, and the file plays to the end. |
 | 9 | Turn off **Settings › Privacy & security › Microphone › Let desktop apps access your microphone**, then try to record. Turn it back on afterwards. | A clear error naming that setting. |
-| 10 | Start a recording, then end Folio in **Task Manager**. Reopen Folio. | A notice offers **Recover transcript** or **Delete**. Recover gives a transcript with all but the last few seconds. |
+| 10 | Record for a minute or more, then end Folio in **Task Manager**. Reopen Folio. | A notice says the recording stopped at that time, and offers **Open transcript**, **Continue recording** and **Delete**. Open transcript takes seconds, and has everything that was said. Try it again with Continue recording: after Stop there is one transcript, with a line where Folio closed. |
 | 11 | Start a recording, close the lid for a minute, then open it. | Write down what happens. There is no expected result yet. |
 | 12 | Compare the yellow encryption warning with the expected result from §2. | Without the fix: the warning always shows, with "(could not derive a drive letter from path: .)". With it: it matches BitLocker. |
 | 13 | In the editor, edit a word, then press Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z. | Undo and redo both work. |

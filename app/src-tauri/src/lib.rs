@@ -10,6 +10,8 @@ mod keep_awake;
 mod microphone;
 mod library;
 mod models;
+mod quit;
+mod record_log;
 mod recorder;
 mod system;
 mod vocab;
@@ -35,11 +37,15 @@ pub fn run() {
             if let Err(e) = recorder::allow_playback(app.handle()) {
                 eprintln!("{e}");
             }
+            #[cfg(target_os = "macos")]
+            quit::ask_before_terminating(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                recorder::finish_on_exit(window.app_handle());
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if quit::ask_first(window.app_handle()) {
+                    api.prevent_close();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -67,10 +73,21 @@ pub fn run() {
             recorder::discard_recording,
             recorder::list_interrupted_recordings,
             recorder::recover_recording,
-            recorder::delete_interrupted_recording
+            recorder::open_interrupted_recording,
+            recorder::delete_interrupted_recording,
+            quit::quit_app,
+            quit::quit_now
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { code: None, api, .. } if quit::ask_first(app) => {
+                api.prevent_exit();
+            }
+            // However Folio ends, a recording still running is kept whole.
+            tauri::RunEvent::Exit => recorder::finish_on_exit(app),
+            _ => {}
+        });
 }
 
 /// What `tests/playback.rs` needs. Its tests build a Tauri app (`mock_app`),

@@ -20,6 +20,7 @@ export { assignSpeakers } from "./diarization.js";
 
 export {
   loadTranscript,
+  appendRecording,
   editSentence,
   editParagraph,
   joinSentences,

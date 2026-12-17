@@ -3,7 +3,7 @@
  * the core reducer (core/src/editor.ts).
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import {
   editSentence,
@@ -25,6 +25,7 @@ import {
   exportTextWithDisclaimer,
 } from "./draft";
 import { saveDocx } from "./docx";
+import { joinLabel } from "./continued";
 import { displayName, mmss } from "./format";
 import { Banner, Button } from "./ui";
 import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
@@ -102,7 +103,16 @@ function speakerColor(id: string): string {
   return `hsl(${h} 45% 38%)`;
 }
 
-/** A turn = a run of consecutive sentences sharing one speaker (positional id). */
+/** The line where recording was picked up again, above what was said next. */
+function JoinLine({ before }: { before: EditorSentence | undefined }) {
+  const label = before && joinLabel(before);
+  return label ? <div className="join-line">{label}</div> : null;
+}
+
+/**
+ * A turn = a run of consecutive sentences sharing one speaker (positional id),
+ * ended where recording was picked up again.
+ */
 interface TurnGroup {
   speaker: string;
   sentences: EditorSentence[];
@@ -113,7 +123,7 @@ function groupTurns(state: EditorState): TurnGroup[] {
   for (const s of state.sentences) {
     const spk = s.words[0]?.speaker ?? UNKNOWN_SPEAKER;
     const prev = turns[turns.length - 1];
-    if (prev && prev.speaker === spk) {
+    if (prev && prev.speaker === spk && s.resumedAt === undefined) {
       prev.sentences.push(s);
     } else {
       turns.push({ speaker: spk, sentences: [s] });
@@ -669,23 +679,27 @@ export default function Editor({
               const isEditing = editingId === paraId;
               if (isEditing) {
                 return (
-                  <ParagraphEditor
-                    key={paraId}
-                    para={para}
-                    onCommit={(text) =>
-                      commitParagraphEdit(
-                        para.map((s) => s.id),
-                        text,
-                      )
-                    }
-                    onCancel={() => setEditingId(null)}
-                  />
+                  <Fragment key={paraId}>
+                    <JoinLine before={para[0]} />
+                    <ParagraphEditor
+                      para={para}
+                      onCommit={(text) =>
+                        commitParagraphEdit(
+                          para.map((s) => s.id),
+                          text,
+                        )
+                      }
+                      onCancel={() => setEditingId(null)}
+                    />
+                  </Fragment>
                 );
               }
-              const next = paragraphs[pi + 1];
+              // A paragraph stays apart from one recorded after the line.
+              const next = paragraphs[pi + 1]?.[0]?.resumedAt ? undefined : paragraphs[pi + 1];
               return (
+                <Fragment key={paraId}>
+                <JoinLine before={para[0]} />
                 <p
-                  key={paraId}
                   className="paragraph"
                   data-testid="paragraph"
                   data-paragraph-id={paraId}
@@ -716,6 +730,7 @@ export default function Editor({
                     </Button>
                   )}
                 </p>
+                </Fragment>
               );
             })
           : turns.map((turn, ti) => {
@@ -730,8 +745,9 @@ export default function Editor({
             renamingSpeaker === turn.speaker &&
             turns.findIndex((t) => t.speaker === turn.speaker) === ti;
           return (
+            <Fragment key={ti}>
+            <JoinLine before={turn.sentences[0]} />
             <div
-              key={ti}
               className="turn"
               style={{
                 margin: "0 0 18px",
@@ -821,6 +837,7 @@ export default function Editor({
                 {turn.sentences.map((sent) => renderSentence(sent))}
               </div>
             </div>
+            </Fragment>
           );
             })}
       </div>

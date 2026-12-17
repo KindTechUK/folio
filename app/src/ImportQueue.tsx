@@ -43,11 +43,19 @@ export interface TranscribeOptions {
  * Transcribe one recording, reporting progress as the backend sends it.
  * Rejects with the reason it couldn't be transcribed.
  */
-export async function transcribeWithProgress(
+export function transcribeWithProgress(
   path: string,
   options: TranscribeOptions,
   onProgress: (progress: ProgressView) => void,
 ): Promise<NewTranscript> {
+  return withProgress(() => invoke<NewTranscript>("transcribe", { path, ...options }), onProgress);
+}
+
+/** Run a command that makes a transcript, reporting its progress. */
+export async function withProgress<T>(
+  run: () => Promise<T>,
+  onProgress: (progress: ProgressView) => void,
+): Promise<T> {
   // Unlisten in `finally` so the progress listener never leaks.
   let unlisten = () => {};
   const startedAt = Date.now();
@@ -55,7 +63,7 @@ export async function transcribeWithProgress(
     unlisten = await listen<Progress>("transcribe-progress", (event) => {
       onProgress(progressView(event.payload, (Date.now() - startedAt) / 1000));
     });
-    return await invoke<NewTranscript>("transcribe", { path, ...options });
+    return await run();
   } finally {
     unlisten();
   }
