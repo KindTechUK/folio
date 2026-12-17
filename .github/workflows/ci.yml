@@ -13,12 +13,10 @@
 #   s5-llama      — spike S5: llama.cpp + sherpa-onnx linked into one binary on
 #                   Linux/macOS/Windows; the Linux build runs with no network.
 #
-# On a pull request, `changes` lists the files it changes and jobs that can't be
-# affected are skipped: a docs-only change runs only the gate; the S5 spike runs
-# when the spike, the engine or this workflow changes; the Windows job tests the
-# asr-bench and signer tools only when they (or the crates and fixtures they
-# use) change. Everything else (a push to main, a release's workflow_call, the
-# weekly run, a manual run) runs every job.
+# On a pull request, jobs its files can't affect are skipped (a docs-only change
+# runs only the gate); the filters in `changes` say which. Everything else (a
+# push to main, a release's workflow_call, the weekly run, a manual run) runs
+# every job.
 #
 # The same gate is provable locally any time via scripts/check-no-network.sh.
 name: ci
@@ -40,6 +38,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Only a pull request sets these outputs, and a job skips only on 'false', so
+  # any other trigger runs everything.
   changes:
     name: what changed
     runs-on: ubuntu-latest
@@ -49,16 +49,14 @@ jobs:
       tools: ${{ steps.diff.outputs.tools }}
     steps:
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
-          fetch-depth: 2 # a pull request's merge commit, and its base as HEAD^1
+          fetch-depth: 2 # the pull request's merge commit, and its base as HEAD^1
       - id: diff
+        if: github.event_name == 'pull_request'
         name: List the files this change touches
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            printf 'code=true\ns5=true\ntools=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           # --no-renames: list a moved file's old path too, not only its new one.
           files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
           printf '%s\n' "$files"
@@ -86,7 +84,7 @@ jobs:
   core:
     name: core (tsc + vitest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -102,7 +100,7 @@ jobs:
   frontend:
     name: frontend build (React + Vite) + app tests
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -119,7 +117,7 @@ jobs:
   engine:
     name: engine unit tests (sherpa-onnx linked)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -134,7 +132,7 @@ jobs:
   app-backend:
     name: app backend tests (Linux)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -159,7 +157,7 @@ jobs:
   modelpack:
     name: modelpack verify (cross-language conformance)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -170,7 +168,7 @@ jobs:
   modelpack-sign:
     name: modelpack-sign (producer signer conformance)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -183,7 +181,7 @@ jobs:
   asr-bench:
     name: asr-bench (scorer parity, segmenter, bootstrap)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -198,7 +196,7 @@ jobs:
   windows:
     name: windows MSVC static-link + tests (engine + app)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -216,10 +214,10 @@ jobs:
       - name: Test engine (MSVC static link)
         run: cargo test --manifest-path engine/Cargo.toml
       - name: Test modelpack signer key handling on Windows
-        if: needs.changes.outputs.tools == 'true'
+        if: needs.changes.outputs.tools != 'false'
         run: cargo test --manifest-path tools/modelpack-sign/Cargo.toml
       - name: Test asr-bench on Windows (peak-memory and path handling compile here)
-        if: needs.changes.outputs.tools == 'true'
+        if: needs.changes.outputs.tools != 'false'
         run: cargo test --manifest-path tools/asr-bench/Cargo.toml
       # tauri-build embeds frontendDist (../dist) at compile time, and
       # beforeBuildCommand only runs under `tauri build`.
@@ -236,7 +234,7 @@ jobs:
   s5-llama:
     name: spike S5 llama.cpp + sherpa-onnx link (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.s5 == 'true'
+    if: needs.changes.outputs.code != 'false' && needs.changes.outputs.s5 != 'false'
     strategy:
       fail-fast: false
       matrix:
