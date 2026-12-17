@@ -87,8 +87,9 @@ fn speaker_of_each_turn(spans: &[SpeakerSpan], turns: &[(f64, f64)]) -> Vec<usiz
             let longest = spans
                 .iter()
                 .map(|s| s.speaker.as_str())
+                .filter(|speaker| heard(speaker) > 0.0)
                 .max_by(|a, b| heard(a).total_cmp(&heard(b)))
-                .expect("no speech found");
+                .unwrap_or_else(|| panic!("no speaker found between {start:.1} s and {end:.1} s"));
             seen.iter().position(|s| *s == longest).unwrap_or_else(|| {
                 seen.push(longest);
                 seen.len() - 1

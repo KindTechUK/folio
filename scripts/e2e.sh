@@ -9,8 +9,8 @@
 #      temp WAV.
 #   2. Build (release) + run the engine example `transcribe_file`, which loads the WAV,
 #      runs ASR (+ diarization with --diarize/--speakers), and writes the `{segments:[...]}` sidecar to
-#      out/<name>.engine.json. SHERPA_ONNX_LIB_DIR is pointed at the vendored
-#      prebuilt libs so the sherpa-onnx-sys build script does NOT re-download.
+#      out/<name>.engine.json. The first build downloads the sherpa-onnx libs
+#      unless SHERPA_ONNX_LIB_DIR is set (see engine/README.md).
 #   3. Run the core harness (scripts/e2e_core.mjs) over that sidecar: buildTurns +
 #      a full editor round-trip with invariant assertions, and write a human-readable
 #      readable transcript to out/e2e_transcript.txt.
@@ -96,21 +96,6 @@ else
 fi
 
 # ---- step 2: engine release example ----
-# Point the sherpa-onnx-sys build script at the vendored prebuilt libs so it
-# does NOT re-download (see engine/README.md). Auto-detect the lib dir.
-PREBUILT_ROOT="$ENGINE_DIR/target/sherpa-onnx-prebuilt"
-if [[ -z "${SHERPA_ONNX_LIB_DIR:-}" ]]; then
-  LIB_DIR="$(find "$PREBUILT_ROOT" -type d -name lib 2>/dev/null | head -n1 || true)"
-  if [[ -n "$LIB_DIR" ]]; then
-    export SHERPA_ONNX_LIB_DIR="$LIB_DIR"
-  fi
-fi
-if [[ -n "${SHERPA_ONNX_LIB_DIR:-}" ]]; then
-  echo "[e2e] SHERPA_ONNX_LIB_DIR=$SHERPA_ONNX_LIB_DIR" >&2
-else
-  echo "[e2e] WARNING: SHERPA_ONNX_LIB_DIR not set and no vendored libs found; build may download" >&2
-fi
-
 ENGINE_ARGS=("$WAV" "$SIDECAR" "--model" "$MODEL")
 if [[ -n "$DIARIZE" ]]; then
   ENGINE_ARGS+=("--diarize")
