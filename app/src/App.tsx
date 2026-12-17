@@ -24,7 +24,13 @@ import Record from "./Record";
 import { ImportEstimate, UNCHECKED } from "./Device";
 import type { DeviceProfile } from "./Device";
 import type { FinishedRecording, NewTranscript, RecordRequest } from "./Record";
-import { continuedState, earlierTranscript, lastLines } from "./continued";
+import {
+  continuedState,
+  earlierTranscript,
+  lastLines,
+  openInterrupted,
+  recoverNotes,
+} from "./continued";
 import type { Continuing, RecordedTranscript } from "./continued";
 import { clockTime, mmss, recordingLabel } from "./format";
 import QuitDialog from "./QuitDialog";
@@ -43,7 +49,6 @@ import {
   ImportQueue,
   transcribeWithProgress,
   useImportQueue,
-  withProgress,
 } from "./ImportQueue";
 import type { TranscribeOptions } from "./ImportQueue";
 
@@ -94,6 +99,8 @@ interface OpenSessionMeta {
   diarized: boolean;
   /** The last addition it holds: see `SessionJson`. */
   lastAddition?: string;
+  /** Folio made the recording, so more can be recorded into it. */
+  ownRecording: boolean;
 }
 
 const SAVE_LABELS: Record<SaveStatus, string> = {
@@ -181,9 +188,13 @@ function addedNews(sec: number): TranscriptNews {
   return { variant: "privacy", text: `Added ${mmss(sec)} to the end of this transcript.` };
 }
 
-/** The recording's address for the player, fresh so it isn't one kept from when it was shorter. */
-function extendedAudioSrc(path: string): string {
-  return `${convertFileSrc(path)}?extended=${Date.now()}`;
+/**
+ * The recording's address for the player. It changes when more is recorded into
+ * it, or the player could use the shorter file it already loaded.
+ */
+function audioSrcOf({ audioPath, lastAddition }: { audioPath: string; lastAddition?: string }): string {
+  const src = convertFileSrc(audioPath);
+  return lastAddition ? `${src}?extended=${encodeURIComponent(lastAddition)}` : src;
 }
 
 export default function App() {
@@ -268,9 +279,9 @@ export default function App() {
   // loads after another was asked for, or after the person moved on, is
   // dropped rather than shown over what they chose since.
   const openingRef = useRef(0);
-  // Counts additions being finished (`finishAddition`), so only the latest one
-  // touches the screen.
-  const additionRef = useRef(0);
+  // The addition being finished (`finishAddition`). Only the latest one touches
+  // the screen.
+  const additionRef = useRef<{ id: string } | null>(null);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
@@ -278,8 +289,6 @@ export default function App() {
   // Something to know about the transcript just created (e.g. speakers couldn't be labelled).
   const [transcriptNote, setTranscriptNote] = useState<string | null>(null);
   const [transcriptNews, setTranscriptNews] = useState<TranscriptNews | null>(null);
-  // Folio made the open transcript's recording, so more can be recorded into it.
-  const [ownRecording, setOwnRecording] = useState(false);
   // Recordings left without a transcript (the app closed or crashed while recording).
   const [interrupted, setInterrupted] = useState<InterruptedRecording[]>([]);
   // A recovery is being prepared or transcribed (the ref blocks a second click
@@ -516,6 +525,11 @@ export default function App() {
   async function openSession(id: string, note: string | null = null) {
     const opening = ++openingRef.current;
     setContinuing(null);
+    if (additionRef.current?.id === id && metaRef.current?.id === id) {
+      // What was added to it is still being transcribed: back to that.
+      setView("transcribe");
+      return;
+    }
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
       setView("transcribe");
@@ -531,7 +545,6 @@ export default function App() {
       setReviewTab("transcript");
       setTranscriptNote(note);
       setTranscriptNews(null);
-      setOwnRecording(res.ownRecording ?? false);
       setHistory(initHistory(res.session.editorState));
       setDiarized(res.session.diarized);
       setCurrentSessionMeta({
@@ -541,9 +554,10 @@ export default function App() {
         audioFilename: res.session.audioFilename,
         diarized: res.session.diarized,
         lastAddition: res.session.lastAddition,
+        ownRecording: res.ownRecording ?? false,
       });
       setStatus("idle");
-      setAudioSrc(res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined);
+      setAudioSrc(res.audioAvailable ? audioSrcOf(res.session) : undefined);
       setAudioProblem(audioProblemOf(res));
       setView("transcribe");
       if (res.unsavedAddition) await finishAddition(res.session);
@@ -555,26 +569,42 @@ export default function App() {
     }
   }
 
-  // Put what was recorded into the open transcript's recording on its end, and
-  // save it. Not an edit, so Undo can't take it away.
-  function addToTranscript(recorded: RecordedTranscript, newNotes: string): Promise<boolean> {
-    const open = metaRef.current;
-    const before = stateRef.current;
-    if (!open || !before) return Promise.resolve(false);
-    const meta = { ...open, lastAddition: recorded.joins?.at(-1)?.resumedAt };
+  // Put a transcript just made, or just added to, on screen and save it at once.
+  // Returns whether it was saved.
+  function showAndSave(
+    meta: OpenSessionMeta,
+    editorState: EditorState,
+    shown: { notes: string; note: string | null; news: TranscriptNews | null },
+  ): Promise<boolean> {
     setCurrentSessionMeta(meta);
-    const extended = continuedState(recorded, before);
-    setHistory(initHistory(extended));
-    notesRef.current = newNotes;
-    setNotes(newNotes);
-    setReviewTab("transcript");
-    setTranscriptNote(recorded.note);
-    setTranscriptNews(addedNews(recorded.recordedSec ?? 0));
-    notesFileRef.current = meta.audioPath;
-    setAudioSrc(extendedAudioSrc(meta.audioPath));
+    setHistory(initHistory(editorState));
+    notesRef.current = shown.notes;
+    setNotes(shown.notes);
+    // News is about the transcript: show it there.
+    setReviewTab(shown.notes && !shown.news ? "notes" : "transcript");
+    setTranscriptNote(shown.note);
+    setTranscriptNews(shown.news);
+    notesFileRef.current = meta.ownRecording ? meta.audioPath : null;
+    setAudioSrc(audioSrcOf(meta));
     setAudioProblem(null);
     setStatus("idle");
-    return persist(meta, extended, newNotes);
+    return persist(meta, editorState, shown.notes);
+  }
+
+  // Put what was recorded into the open transcript's recording on the end of
+  // `before`, its text. Not an edit, so Undo can't take it away.
+  function addToTranscript(
+    recorded: RecordedTranscript,
+    before: EditorState | null,
+    newNotes: string,
+  ): Promise<boolean> {
+    const open = metaRef.current;
+    if (!open || !before) return Promise.resolve(false);
+    return showAndSave(
+      { ...open, lastAddition: recorded.joins?.at(-1)?.resumedAt },
+      continuedState(recorded, before),
+      { notes: newNotes, note: recorded.note, news: addedNews(recorded.recordedSec ?? 0) },
+    );
   }
 
   // Folio closed while recording more into the transcript just opened: put that
@@ -583,7 +613,7 @@ export default function App() {
   // before it has been transcribed.
   async function finishAddition(session: SessionJson) {
     const { id, audioPath, diarized } = session;
-    const addition = ++additionRef.current;
+    const addition = { id };
     const latest = () => additionRef.current === addition;
     const stillOpen = () => latest() && metaRef.current?.id === id;
     const missing = (why: string) =>
@@ -592,35 +622,22 @@ export default function App() {
       missing("install a verified transcription model, on the Models page, then open it again.");
       return;
     }
+    additionRef.current = addition;
     setProgress({ fraction: 0, label: "Preparing the recording…" });
     setHistory(null);
     try {
-      const { notes: typed } = await invoke<{ notes: string | null }>("recover_recording", {
+      const typed = await recoverNotes(audioPath);
+      const recorded = await openInterrupted(
         audioPath,
-      });
-      const recorded = await withProgress(
-        () =>
-          invoke<RecordedTranscript>("open_interrupted_recording", {
-            audioPath,
-            model: asrModel,
-            diarize: diarized,
-            earlier: diarized ? earlierTranscript(session.editorState) : undefined,
-          }),
+        {
+          model: asrModel,
+          diarize: diarized,
+          earlier: diarized ? earlierTranscript(session.editorState) : undefined,
+        },
         setProgress,
       );
-      // It may have been removed from Transcripts meanwhile: saving it now
-      // would bring it back.
-      const removed = await invoke("load_session", { id }).then(
-        () => false,
-        () => true,
-      );
       if (!stillOpen()) return;
-      if (removed) {
-        setCurrentSessionMeta(null);
-        return;
-      }
-      stateRef.current = session.editorState;
-      await addToTranscript(recorded, typed ?? session.notes ?? "");
+      await addToTranscript(recorded, session.editorState, typed ?? session.notes ?? "");
       // By transcript: the notice has the path in another form on Windows.
       setInterrupted((list) => list.filter((r) => r.sessionId !== id));
     } catch (e) {
@@ -628,8 +645,23 @@ export default function App() {
       setHistory(initHistory(session.editorState));
       missing(String(e));
     } finally {
-      if (latest()) setProgress(null);
+      if (latest()) {
+        additionRef.current = null;
+        setProgress(null);
+      }
     }
+  }
+
+  // Remove a saved transcript, from Transcripts. It joins the write queue, and
+  // closes the transcript if it is open, so no save brings it back.
+  function removeTranscript(id: string): Promise<void> {
+    return enqueueWrite(async () => {
+      await invoke("delete_session", { id });
+      if (metaRef.current?.id !== id) return;
+      setHistory(null);
+      setAudioSrc(undefined);
+      setCurrentSessionMeta(null);
+    });
   }
 
   // "Find the file…": the backend asks for the recording in its own dialog,
@@ -647,10 +679,15 @@ export default function App() {
         const path = await invoke<string | null>("relink_recording", { id });
         const meta = metaRef.current;
         if (!path || meta?.id !== id) return;
-        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
-        setOwnRecording(false);
+        const moved = {
+          ...meta,
+          audioPath: path,
+          audioFilename: basename(path),
+          ownRecording: false,
+        };
+        setCurrentSessionMeta(moved);
         setAudioProblem(null);
-        setAudioSrc(convertFileSrc(path));
+        setAudioSrc(audioSrcOf(moved));
         setStatus("idle");
       });
     } catch (e) {
@@ -787,37 +824,45 @@ export default function App() {
     setView("record");
   }
 
-  // "Continue recording", on a recording Folio closed during.
-  async function continueInterrupted(recording: InterruptedRecording) {
-    const { audioPath } = recording;
-    if (recoveringRef.current || recordingActive) return;
+  // Run `work` on a recording left without a transcript. Nothing else starts on
+  // one meanwhile.
+  async function whileRecovering(work: () => Promise<void>) {
     recoveringRef.current = true;
     setRecovering(true);
     setRecoveryError(null);
     try {
-      if (!(await flushPendingSave())) {
-        setView("transcribe");
-        return;
-      }
-      const { notes: typed } = await invoke<{ notes: string | null }>("recover_recording", {
-        audioPath,
-      });
-      openingRef.current += 1;
-      setContinuing({
-        kind: "interrupted",
-        audioPath,
-        title: recordingLabel(recording.name),
-        endsAtSec: recording.durationSec,
-        lastLines: lastLines(loadTranscript({ segments: recording.lastSegments ?? [] })),
-        notes: typed ?? "",
-      });
-      setView("record");
-    } catch (e) {
-      setRecoveryError({ audioPath, message: `Couldn't continue it: ${String(e)}` });
+      await work();
     } finally {
       recoveringRef.current = false;
       setRecovering(false);
     }
+  }
+
+  // "Continue recording", on a recording Folio closed during.
+  async function continueInterrupted(recording: InterruptedRecording) {
+    const { audioPath } = recording;
+    if (recoveringRef.current || recordingActive) return;
+    await whileRecovering(async () => {
+      try {
+        if (!(await flushPendingSave())) {
+          setView("transcribe");
+          return;
+        }
+        const typed = await recoverNotes(audioPath);
+        openingRef.current += 1;
+        setContinuing({
+          kind: "interrupted",
+          audioPath,
+          title: recordingLabel(recording.name),
+          endsAtSec: recording.durationSec,
+          lastLines: lastLines(loadTranscript({ segments: recording.lastSegments ?? [] })),
+          notes: typed ?? "",
+        });
+        setView("record");
+      } catch (e) {
+        setRecoveryError({ audioPath, message: `Couldn't continue it: ${String(e)}` });
+      }
+    });
   }
 
   // Cancelled, or the new part discarded: back to where it was chosen.
@@ -848,18 +893,18 @@ export default function App() {
     setView("transcribe");
     const saved =
       continuing?.kind === "transcript"
-        ? await addToTranscript(recorded, recorded.notes)
+        ? await addToTranscript(recorded, stateRef.current, recorded.notes)
         : await openNewTranscript(recorded, audioPath, {
             notes: recorded.notes,
-            fromRecording: true,
             news:
               joined &&
-              closedNews(
-                joined.atSec,
-                joined.resumedAt,
-                // With nothing said since, there is no line to point to.
-                recorded.transcript.segments.some((s) => s.end > joined.atSec + 0.001),
-              ),
+              ((state) =>
+                closedNews(
+                  joined.atSec,
+                  joined.resumedAt,
+                  // With nothing said since, there is no line to point to.
+                  state.sentences.some((s) => s.resumedAt === joined.resumedAt),
+                )),
           });
     if (quittingRef.current !== "saving") return;
     // If it couldn't be saved, stay open: the header says so.
@@ -867,45 +912,30 @@ export default function App() {
     else setQuitting(null);
   }
 
-  // Open a just-created transcript in the editor and save it at once. Returns
-  // whether it was saved.
-  async function openNewTranscript(
+  // Open a just-created transcript in the editor and save it at once. `made`
+  // comes with a recording Folio made. Returns whether it was saved.
+  function openNewTranscript(
     result: RecordedTranscript,
     path: string,
-    {
-      notes: newNotes = "",
-      fromRecording = false,
-      news = null,
-    }: { notes?: string; fromRecording?: boolean; news?: TranscriptNews | null } = {},
+    made?: { notes: string; news?: (state: EditorState) => TranscriptNews },
   ): Promise<boolean> {
     const { speakersLabelled, note } = result;
-    // Build the editor state once and reuse it for both the live history and
-    // the saved copy, so the persisted session matches what is on screen.
     const editorState = continuedState(result);
-    setHistory(initHistory(editorState));
     setDiarized(speakersLabelled);
-    notesRef.current = newNotes;
-    setNotes(newNotes);
-    // News is about the transcript: show it there.
-    setReviewTab(newNotes && !news ? "notes" : "transcript");
-    setTranscriptNote(note);
-    setTranscriptNews(news);
-    setOwnRecording(fromRecording);
-    notesFileRef.current = fromRecording ? path : null;
-    setAudioSrc(convertFileSrc(path));
-    setAudioProblem(null);
     setSelection([]);
-    const meta = {
-      id: newId(),
-      createdAt: new Date().toISOString(),
-      audioPath: path,
-      audioFilename: basename(path),
-      diarized: speakersLabelled,
-    };
-    setCurrentSessionMeta(meta);
-    setStatus("idle");
     setView("transcribe");
-    return persist(meta, editorState, newNotes);
+    return showAndSave(
+      {
+        id: newId(),
+        createdAt: new Date().toISOString(),
+        audioPath: path,
+        audioFilename: basename(path),
+        diarized: speakersLabelled,
+        ownRecording: made !== undefined,
+      },
+      editorState,
+      { notes: made?.notes ?? "", note, news: made?.news?.(editorState) ?? null },
+    );
   }
 
   async function chooseRecordings() {
@@ -970,10 +1000,7 @@ export default function App() {
       await openSession(recording.sessionId);
       return;
     }
-    recoveringRef.current = true;
-    setRecovering(true);
-    setRecoveryError(null);
-    try {
+    await whileRecovering(async () => {
       if (!(await flushPendingSave())) {
         setView("transcribe");
         return;
@@ -985,69 +1012,41 @@ export default function App() {
       setView("transcribe");
       // Shown as progress, so Import and Record wait for this recovery too.
       setProgress({ fraction: 0, label: "Preparing the recording…" });
-      let notes = "";
+      let notes: string;
       try {
-        const recovered = await invoke<{ notes: string | null }>("recover_recording", {
-          audioPath: path,
-        });
-        notes = recovered.notes ?? "";
+        notes = (await recoverNotes(path)) ?? "";
       } catch (e) {
         setProgress(null);
         setRecoveryError({ audioPath: path, message: `${failed}: ${String(e)}` });
         return;
       }
-      const options = transcribeOptions(asrModel);
-      const done = saved
-        ? await transcribeAndOpen(
-            () =>
-              withProgress(
-                () =>
-                  invoke<RecordedTranscript>("open_interrupted_recording", {
-                    audioPath: path,
-                    ...options,
-                  }),
-                setProgress,
-              ),
-            (r) =>
-              openNewTranscript(r, path, {
-                notes,
-                fromRecording: true,
-                news: closedNews(recording.durationSec),
-              }),
-          )
-        : await transcribeAndOpen(
-            () => transcribeWithProgress(path, options, setProgress),
-            (r) =>
-              openNewTranscript(
+      const transcribe = saved ? openInterrupted : transcribeWithProgress;
+      const done = await transcribeAndOpen<RecordedTranscript>(
+        () => transcribe(path, transcribeOptions(asrModel), setProgress),
+        (r) =>
+          saved
+            ? openNewTranscript(r, path, { notes, news: () => closedNews(recording.durationSec) })
+            : openNewTranscript(
                 { ...r, note: r.note ? `${RECOVERED_NOTE} ${r.note}` : RECOVERED_NOTE },
                 path,
-                { notes, fromRecording: true },
+                { notes },
               ),
-          );
+      );
       if (done) setInterrupted((list) => list.filter((r) => r.audioPath !== path));
-    } finally {
-      recoveringRef.current = false;
-      setRecovering(false);
-    }
+    });
   }
 
   async function deleteInterrupted(recording: InterruptedRecording) {
     if (recoveringRef.current) return;
-    recoveringRef.current = true;
-    setRecovering(true);
-    setRecoveryError(null);
-    try {
-      await invoke("delete_interrupted_recording", { audioPath: recording.audioPath });
-      setInterrupted((list) => list.filter((r) => r.audioPath !== recording.audioPath));
-    } catch (e) {
-      setRecoveryError({
-        audioPath: recording.audioPath,
-        message: `Couldn't delete it: ${String(e)}`,
-      });
-    } finally {
-      recoveringRef.current = false;
-      setRecovering(false);
-    }
+    const { audioPath } = recording;
+    await whileRecovering(async () => {
+      try {
+        await invoke("delete_interrupted_recording", { audioPath });
+        setInterrupted((list) => list.filter((r) => r.audioPath !== audioPath));
+      } catch (e) {
+        setRecoveryError({ audioPath, message: `Couldn't delete it: ${String(e)}` });
+      }
+    });
   }
 
   // Make a transcript with progress shown, then hand it to `open`. Returns
@@ -1113,7 +1112,7 @@ export default function App() {
               </div>
             </div>
             <div className="draft-header-actions">
-              {ownRecording && !audioProblem && (
+              {currentSessionMeta?.ownRecording && !audioProblem && (
                 <Button onClick={() => void recordMore()}>
                   <MicrophoneIcon /> Record more
                 </Button>
@@ -1159,7 +1158,6 @@ export default function App() {
           error={recoveryError}
           onOpen={(r) => void recoverRecording(r)}
           onContinue={(r) => void continueInterrupted(r)}
-          onRecover={(r) => void recoverRecording(r)}
           onDelete={(r) => void deleteInterrupted(r)}
         />
 
@@ -1445,6 +1443,7 @@ export default function App() {
             <Library
               onOpen={(id) => void openSession(id)}
               onImport={() => void startImport()}
+              onRemove={removeTranscript}
               changes={librarySaves}
             />
           )}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -7,8 +7,8 @@ import type { Transcript } from "@core/types";
 import { liveJoinLabel } from "./continued";
 import type { Continuing, Join, Line, RecordedTranscript } from "./continued";
 import { mmss } from "./format";
-import { progressView } from "./progress";
-import type { Progress, ProgressView } from "./progress";
+import { withProgress } from "./progress";
+import type { ProgressView } from "./progress";
 import SpeakerBar from "./SpeakerBar";
 import { requestedSpeakers } from "./SpeakerOptions";
 import { Banner, Button } from "./ui";
@@ -118,6 +118,41 @@ function LiveLine({ line, earlier = false }: { line: Line; earlier?: boolean }) 
   );
 }
 
+/**
+ * Everything said so far, under what came before if the recording was picked up
+ * again. The microphone's level changes ten times a second; this only renders
+ * when something is said.
+ */
+const LiveLines = memo(function LiveLines({
+  utterances,
+  continuing,
+  join,
+}: {
+  utterances: Utterance[];
+  continuing: Continuing | null;
+  join: Join | null;
+}) {
+  // Anything said before the recording was picked up again goes above the line
+  // that marks it, with the last lines from then.
+  const before = join ? utterances.filter((u) => u.start < join.atSec) : [];
+  const since = join ? utterances.filter((u) => u.start >= join.atSec) : utterances;
+  return (
+    <>
+      {continuing && join && (
+        <>
+          {[...continuing.lastLines, ...before].map((line, i) => (
+            <LiveLine key={`${line.start}-${i}`} line={line} earlier />
+          ))}
+          <div className="join-line">{liveJoinLabel(continuing.kind, join)}</div>
+        </>
+      )}
+      {since.map((u, i) => (
+        <LiveLine key={`${u.start}-${i}`} line={u} />
+      ))}
+    </>
+  );
+});
+
 export default function Record({
   asrModel,
   modelsChecked,
@@ -134,9 +169,9 @@ export default function Record({
   device,
   hintDismissed,
   onDismissHint,
-  continuing = null,
+  continuing,
   onCancelContinuing,
-  request = null,
+  request,
   onRequestHandled,
   onStopFailed,
   onElapsed,
@@ -162,17 +197,17 @@ export default function Record({
   hintDismissed: boolean;
   onDismissHint: () => void;
   /** Record on at the end of this recording, rather than start a new one. */
-  continuing?: Continuing | null;
+  continuing: Continuing | null;
   /** Leave that recording as it was: cancelled, or the new part discarded. */
-  onCancelContinuing?: () => void;
+  onCancelContinuing: () => void;
   /** Acted on once per id, as soon as it can be. */
-  request?: RecordRequest | null;
-  onRequestHandled?: () => void;
+  request: RecordRequest | null;
+  onRequestHandled: () => void;
   /** Stop made no transcript. The page says why, and the recording is kept. */
-  onStopFailed?: () => void;
-  onElapsed?: (seconds: number) => void;
+  onStopFailed: () => void;
+  onElapsed: (seconds: number) => void;
   /** How far Stop has got. */
-  onProgress?: (progress: ProgressView | null) => void;
+  onProgress: (progress: ProgressView | null) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [utterances, setUtterances] = useState<Utterance[]>([]);
@@ -220,11 +255,11 @@ export default function Record({
   }, [active, finishing]); // onActiveChange is a fresh closure each render; only changes matter
 
   useEffect(() => {
-    onElapsed?.(level.elapsedS);
+    onElapsed(level.elapsedS);
   }, [level.elapsedS]);
 
   useEffect(() => {
-    onProgress?.(progress);
+    onProgress(progress);
   }, [progress]);
 
   // The button that opened this has gone with its page: start from the title.
@@ -238,7 +273,7 @@ export default function Record({
     // a microphone that has finished opening.
     if (phase === "starting" || !modelsChecked) return;
     handledRequest.current = request.id;
-    onRequestHandled?.();
+    onRequestHandled();
     if (request.kind === "start") {
       if (!importRunning) void start();
     } else if (request.kind === "stop") {
@@ -350,7 +385,7 @@ export default function Record({
       const started = await invoke<StartedRecording>("start_recording", {
         model: asrModel,
         continueFrom: continuing?.audioPath,
-        addTo: continuing?.sessionId,
+        addTo: continuing?.kind === "transcript" ? continuing.sessionId : undefined,
       });
       audioPathRef.current = started.audioPath;
       if (continuing) {
@@ -388,27 +423,19 @@ export default function Record({
     setConfirmDiscard(false);
     // Back up what was typed just before Stop; typing can carry on while it finishes.
     flushNotes();
-    const startedAt = Date.now();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
+    // What goes on the end of a transcript has speakers if the rest does.
+    const options =
+      continuing?.kind === "transcript"
+        ? { diarize: continuing.earlier !== undefined, earlier: continuing.earlier }
+        : {
+            diarize: detectSpeakers,
+            numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
+          };
     try {
-      unlistenRef.current.push(
-        await listen<Progress>("transcribe-progress", (e) =>
-          setProgress(progressView(e.payload, (Date.now() - startedAt) / 1000)),
-        ),
-      );
-      const stopped = await invoke<RecordedTranscript>(
-        "stop_recording",
-        // What goes on the end of a transcript has speakers if the rest does.
-        continuing?.kind === "transcript"
-          ? {
-              diarize: continuing.earlier !== undefined,
-              sinceSec: join?.atSec,
-              earlier: continuing.earlier,
-            }
-          : {
-              diarize: detectSpeakers,
-              numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
-            },
+      const stopped = await withProgress(
+        () => invoke<RecordedTranscript>("stop_recording", options),
+        setProgress,
       );
       const finished: FinishedRecording = { ...stopped, audioPath, notes: notesRef.current };
       reset();
@@ -419,7 +446,7 @@ export default function Record({
       focusNext.current = startButtonRef;
       reset();
       setError(String(e));
-      onStopFailed?.();
+      onStopFailed();
     }
   }
 
@@ -429,18 +456,12 @@ export default function Record({
     if (notesTimer.current) clearTimeout(notesTimer.current);
     notesTimer.current = null;
     focusNext.current = startButtonRef;
-    const { current: audioPath } = audioPathRef;
-    const notesSaved = notesSave.current;
     try {
       // A save still on its way would bring the discarded notes back.
-      if (notesSaved) await notesSaved;
+      if (notesSave.current) await notesSave.current;
       await invoke("discard_recording");
-      if (continuing?.kind === "interrupted" && audioPath && notesSaved) {
-        // Its notes go back to what they were too.
-        await invoke("save_recording_notes", { audioPath, text: continuing.notes });
-      }
       reset();
-      if (continuing) onCancelContinuing?.();
+      if (continuing) onCancelContinuing();
     } catch (e) {
       reset();
       setError(String(e));
@@ -592,10 +613,7 @@ export default function Record({
         : phase === "discarding"
           ? "Discarding…"
           : "Recording";
-  // Anything said before the recording was picked up again goes above the line
-  // that marks it, with the last lines from then.
-  const before = join ? utterances.filter((u) => u.start < join.atSec) : [];
-  const since = join ? utterances.filter((u) => u.start >= join.atSec) : utterances;
+  const nothingSaid = !utterances.some((u) => !join || u.start >= join.atSec);
 
   return (
     <>
@@ -710,23 +728,13 @@ export default function Record({
         aria-labelledby="tab-transcript"
         hidden={tab !== "transcript"}
       >
-        {continuing && join && (
-          <>
-            {[...continuing.lastLines, ...before].map((line, i) => (
-              <LiveLine key={`${line.start}-${i}`} line={line} earlier />
-            ))}
-            <div className="join-line">{liveJoinLabel(continuing.kind, join)}</div>
-          </>
-        )}
-        {since.length === 0 && phase !== "stopping" && (
+        <LiveLines utterances={utterances} continuing={continuing} join={join} />
+        {nothingSaid && phase !== "stopping" && (
           <p className="live-empty">
             {live === "loading" && <span className="spinner" aria-hidden="true" />}
             {LIVE_EMPTY[live]}
           </p>
         )}
-        {since.map((u, i) => (
-          <LiveLine key={`${u.start}-${i}`} line={u} />
-        ))}
         {phase === "recording" && level.speaking && (
           <p className="live-listening">Listening…</p>
         )}

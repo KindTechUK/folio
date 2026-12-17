@@ -1,9 +1,8 @@
 import { useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
-import { progressView } from "./progress";
-import type { Progress, ProgressView } from "./progress";
+import { withProgress } from "./progress";
+import type { ProgressView } from "./progress";
 import { basename, buildSession, newId } from "./session";
 import type { NewTranscript } from "./Record";
 import { Banner, Button, Chip } from "./ui";
@@ -49,24 +48,6 @@ export function transcribeWithProgress(
   onProgress: (progress: ProgressView) => void,
 ): Promise<NewTranscript> {
   return withProgress(() => invoke<NewTranscript>("transcribe", { path, ...options }), onProgress);
-}
-
-/** Run a command that makes a transcript, reporting its progress. */
-export async function withProgress<T>(
-  run: () => Promise<T>,
-  onProgress: (progress: ProgressView) => void,
-): Promise<T> {
-  // Unlisten in `finally` so the progress listener never leaks.
-  let unlisten = () => {};
-  const startedAt = Date.now();
-  try {
-    unlisten = await listen<Progress>("transcribe-progress", (event) => {
-      onProgress(progressView(event.payload, (Date.now() - startedAt) / 1000));
-    });
-    return await run();
-  } finally {
-    unlisten();
-  }
 }
 
 /**

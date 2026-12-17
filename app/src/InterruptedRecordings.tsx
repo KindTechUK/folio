@@ -60,9 +60,9 @@ interface Props {
   /** Recovery or deletion can't start now (e.g. a transcription is running). */
   busy: boolean;
   error: RecoveryError | null;
+  /** Open its transcript, transcribing what wasn't saved: all of it, if need be. */
   onOpen: (recording: InterruptedRecording) => void;
   onContinue: (recording: InterruptedRecording) => void;
-  onRecover: (recording: InterruptedRecording) => void;
   onDelete: (recording: InterruptedRecording) => void;
 }
 
@@ -76,7 +76,6 @@ export default function InterruptedRecordings({
   error,
   onOpen,
   onContinue,
-  onRecover,
   onDelete,
 }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -129,15 +128,9 @@ export default function InterruptedRecordings({
               </span>
             ) : (
               <span className="interrupted-actions">
-                {hasSavedTranscript(r) ? (
-                  <Button size="sm" variant="primary" disabled={busy} onClick={() => onOpen(r)}>
-                    Open transcript
-                  </Button>
-                ) : (
-                  <Button size="sm" variant="primary" disabled={busy} onClick={() => onRecover(r)}>
-                    Recover transcript
-                  </Button>
-                )}
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => onOpen(r)}>
+                  {hasSavedTranscript(r) ? "Open transcript" : "Recover transcript"}
+                </Button>
                 {/* One added to a saved transcript is opened with it, which has
                     Record more and Delete itself. */}
                 {hasSavedTranscript(r) && !r.sessionId && (

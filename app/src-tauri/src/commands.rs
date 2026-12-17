@@ -95,7 +95,7 @@ fn diarizer_for(
 }
 
 /// Diarize `samples` with `diarizer` (from [`speaker_diarizer`]) and attach
-/// speakers to the transcribed `segments`. When those go on the end of the
+/// speakers to the transcribed `segments`. When those go on the end of an
 /// `earlier` transcript, its speakers keep their labels.
 pub(crate) fn label_speakers(
     diarizer: &Diarizer,
@@ -103,10 +103,13 @@ pub(crate) fn label_speakers(
     sample_rate: u32,
     segments: &[AsrSegment],
     num_speakers: Option<u32>,
-    earlier: &EarlierTranscript,
+    earlier: Option<&EarlierTranscript>,
 ) -> anyhow::Result<engine::Transcript> {
     let spans = diarizer.diarize(samples, sample_rate, num_speakers)?;
-    Ok(carry_speakers(earlier, &spans, segments))
+    Ok(match earlier {
+        Some(earlier) => carry_speakers(earlier, &spans, segments),
+        None => merge::merge(segments, &spans),
+    })
 }
 
 /// When a word of a saved transcript was said, and the speaker it has there.
@@ -117,9 +120,8 @@ pub struct SpokenWord {
     speaker: String,
 }
 
-/// The speakers of a saved transcript that is being added to. Empty when
-/// nothing is being added to one.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// The speakers of a saved transcript that is being added to.
+#[derive(Debug, Clone, Deserialize)]
 pub struct EarlierTranscript {
     words: Vec<SpokenWord>,
     /// Speakers the person has named, even if no word is theirs any more: a new
@@ -138,9 +140,6 @@ pub(crate) fn carry_speakers(
 ) -> engine::Transcript {
     let mut transcript = merge::merge(added, spans);
     let EarlierTranscript { words, named } = earlier;
-    if words.is_empty() && named.is_empty() {
-        return transcript;
-    }
     let number = |label: &str| label.strip_prefix("SPEAKER_").and_then(|n| n.parse::<usize>().ok());
     let taken = words.iter().map(|w| &w.speaker).chain(named);
     let mut next = taken.filter_map(|label| number(label)).max().map_or(0, |n| n + 1);
@@ -174,13 +173,9 @@ fn earlier_speaker(voice: &str, spans: &[SpeakerSpan], earlier: &[SpokenWord]) -
             }
         }
     }
-    let mut best: Option<(&str, f64)> = None;
-    for (speaker, overlap) in overlaps {
-        if best.is_none_or(|(_, most)| overlap > most) {
-            best = Some((speaker, overlap));
-        }
-    }
-    best.map(|(speaker, _)| speaker.to_string())
+    // Backwards, because `max_by` keeps the last of equals.
+    let most = overlaps.into_iter().rev().max_by(|a, b| a.1.total_cmp(&b.1));
+    most.map(|(speaker, _)| speaker.to_string())
 }
 
 /// Map a frontend model name to an [`engine::AsrModel`], falling back to the
@@ -327,7 +322,7 @@ pub async fn transcribe(
             sherpa.transcribe(&samples, sample_rate, &progress).map_err(|e| e.to_string())?;
         let label = diarize.then_some(|| {
             let diarizer = speaker_diarizer(&run_app, cfg.num_threads)?;
-            label_speakers(&diarizer, &samples, sample_rate, &segments, num_speakers, &EarlierTranscript::default())
+            label_speakers(&diarizer, &samples, sample_rate, &segments, num_speakers, None)
         });
         let result = finish_transcript(&run_app, &segments, label, Vec::new());
         crate::device::record_run(

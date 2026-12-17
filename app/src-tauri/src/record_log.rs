@@ -61,11 +61,14 @@ pub(crate) struct RecordLog {
     /// The sample the record is complete up to: the end of the last piece.
     pub(crate) decoded_through: usize,
     pub(crate) joins: Vec<Join>,
-    /// Where the part that was being added to a saved transcript starts, if that
-    /// is what this log holds.
-    pub(crate) added: Option<Join>,
     /// Bytes of the file that are whole lines (for [`cut_back`]).
     pub(crate) valid_bytes: u64,
+}
+
+/// Where what was recorded into a saved transcript starts, if these `joins` are
+/// of a log that holds that: it starts with one naming the transcript.
+pub(crate) fn addition(joins: &[Join]) -> Option<&Join> {
+    joins.first().filter(|join| join.adding_to.is_some())
 }
 
 /// Read a recording's log. `None` when it has none, or none of it is readable:
@@ -94,7 +97,6 @@ pub(crate) fn read_record_log(recording: &Path) -> Option<RecordLog> {
             }
             Ok(Line::Join(join)) => {
                 if log.valid_bytes == 0 {
-                    log.added = Some(join.clone());
                     log.decoded_through = join.joined_at;
                 }
                 log.joins.push(join);
@@ -217,37 +219,21 @@ impl RecordLogWriter {
 }
 
 /// Put a recording's log back to the first `bytes` of it, as it was before
-/// recording was picked up again; none at all if it had none.
+/// recording was picked up again.
 pub(crate) fn cut_back(recording: &Path, bytes: u64) -> Result<(), String> {
     let path = record_log_path(recording);
-    let cut = if bytes == 0 {
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    } else {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_len(bytes).and_then(|()| file.sync_all()))
-    };
-    cut.map_err(|e| format!("cannot undo {}: {e}", path.display()))
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_len(bytes).and_then(|()| file.sync_all()))
+        .map_err(|e| format!("cannot undo {}: {e}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::tests::unique_tmp;
     use engine::Word;
-
-    fn unique_tmp(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("folio-log-{tag}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn word(word: &str, start: f64, end: f64) -> Word {
         Word { word: word.into(), start, end, speaker: None, original: None }
@@ -256,6 +242,7 @@ mod tests {
     #[test]
     fn pieces_written_while_recording_read_back_with_their_words() {
         let dir = unique_tmp("round-trip");
+        std::fs::create_dir_all(&dir).unwrap();
         let recording = dir.join("Recording test.wav");
         let mut log = RecordLogWriter::new(&recording);
         log.piece(
@@ -290,6 +277,7 @@ mod tests {
     #[test]
     fn a_last_line_cut_off_by_a_crash_is_ignored() {
         let dir = unique_tmp("cut-off");
+        std::fs::create_dir_all(&dir).unwrap();
         let recording = dir.join("Recording test.wav");
         std::fs::write(
             dir.join("Recording test.record.jsonl"),

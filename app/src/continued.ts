@@ -1,10 +1,13 @@
 // Carrying on a recording: one Folio closed during, or one that already has a
 // transcript. Shared by App, Record and the editor.
 
+import { invoke } from "@tauri-apps/api/core";
 import { appendRecording, loadTranscript } from "@core/editor";
 import type { EditorSentence, EditorState } from "@core/editor";
 import type { Segment, SpeakerId } from "@core/types";
 import { clockTime, dayAndTime, mmss } from "./format";
+import { withProgress } from "./progress";
+import type { ProgressView } from "./progress";
 import type { NewTranscript } from "./Record";
 
 /** Something said, as the Record page lists it. */
@@ -28,22 +31,25 @@ export interface RecordedTranscript extends NewTranscript {
 }
 
 /** A recording about to be recorded on, at its end. */
-export interface Continuing {
-  /** Folio closed during it, or more is being added to its saved transcript. */
-  kind: "interrupted" | "transcript";
+export type Continuing = {
   audioPath: string;
   title: string;
   endsAtSec: number;
   lastLines: Line[];
   notes: string;
-  /** With `transcript`: the saved transcript that is being added to. */
-  sessionId?: string;
-  /**
-   * With `transcript`, when it has speakers: what it says, so the new part gets
-   * speakers too and the transcript's carry over.
-   */
-  earlier?: EarlierTranscript;
-}
+} & (
+  | { /** Folio closed during it. */ kind: "interrupted" }
+  | {
+      /** More is being added to the saved transcript `sessionId`. */
+      kind: "transcript";
+      sessionId: string;
+      /**
+       * What it says, when it has speakers: the new part then gets speakers too,
+       * and the transcript's carry over.
+       */
+      earlier?: EarlierTranscript;
+    }
+);
 
 /** A transcript's speakers, as the backend needs them to label what is added to it. */
 export interface EarlierTranscript {
@@ -60,6 +66,34 @@ export function earlierTranscript(state: EditorState): EarlierTranscript {
     ),
     named: Object.keys(state.renameMap),
   };
+}
+
+/**
+ * Make a recording Folio closed during whole, to open it or carry on. Returns
+ * the notes typed during it, or null when there were none.
+ */
+export async function recoverNotes(audioPath: string): Promise<string | null> {
+  return (await invoke<{ notes: string | null }>("recover_recording", { audioPath })).notes;
+}
+
+/**
+ * The transcript of a recording Folio closed during (`recoverNotes` comes
+ * first). Only what wasn't saved yet is transcribed now.
+ */
+export function openInterrupted(
+  audioPath: string,
+  options: {
+    model: string;
+    diarize: boolean;
+    numSpeakers?: number;
+    earlier?: EarlierTranscript;
+  },
+  onProgress: (progress: ProgressView) => void,
+): Promise<RecordedTranscript> {
+  return withProgress(
+    () => invoke<RecordedTranscript>("open_interrupted_recording", { audioPath, ...options }),
+    onProgress,
+  );
 }
 
 /** The last two things said. */
