@@ -688,8 +688,10 @@ td {
   flex-wrap: wrap;
 }
 
+/* Room for the date and time in a recording's name. With less, the actions wrap
+   below it: every recording from the same month would look the same. */
 .draft-header > :first-child {
-  flex: 1 1 240px;
+  flex: 1 1 360px;
 }
 
 .draft-meta {

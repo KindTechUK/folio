@@ -1621,7 +1621,7 @@ describe("A recording Folio closed during", () => {
     render(<App />);
 
     expect(await screen.findByTestId("interrupted-recording")).toHaveTextContent(
-      "Recording 17 Dec 14:02 stopped at 24:03 when Folio closed. Its transcript is saved up to 12:10, and Folio transcribes the rest from the recording. Your notes are saved too.",
+      "Recording 17 Dec 14:02 stopped at 24:03 when Folio closed. Its transcript is saved up to 12:10. When you open it, Folio transcribes the rest from the recording. Your notes are saved too.",
     );
   });
 

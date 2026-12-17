@@ -46,8 +46,8 @@ function savedLabel({ durationSec, savedThroughSec, hasNotes }: InterruptedRecor
     return `Its transcript ${hasNotes ? "and your notes are" : "is"} saved up to there.`;
   }
   return (
-    `Its transcript is saved up to ${mmss(savedThroughSec ?? 0)}, and Folio transcribes the ` +
-    `rest from the recording.${hasNotes ? " Your notes are saved too." : ""}`
+    `Its transcript is saved up to ${mmss(savedThroughSec ?? 0)}. When you open it, Folio ` +
+    `transcribes the rest from the recording.${hasNotes ? " Your notes are saved too." : ""}`
   );
 }
 
