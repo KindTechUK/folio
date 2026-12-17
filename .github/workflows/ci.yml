@@ -246,8 +246,8 @@ jobs:
         # .cargo/config.toml there keeps the build CPU-only (no Metal, no OpenSSL).
         working-directory: spikes/s5-llama
     env:
-      SHERPA_ARCHIVE: sherpa-onnx-v2.0.1-linux-x64-static-lib.tar.bz2
-      SHERPA_ARCHIVE_SHA256: 55cfadf65ba50d0afc1a802b7a337942819e51c94a5b5a384def1978f7c70871
+      SHERPA_ARCHIVE: sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
+      SHERPA_ARCHIVE_SHA256: 26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -264,7 +264,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sherpa"
           curl -sSfL -o "$RUNNER_TEMP/sherpa/$SHERPA_ARCHIVE" \
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$SHERPA_ARCHIVE"
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$SHERPA_ARCHIVE"
           echo "$SHERPA_ARCHIVE_SHA256  $RUNNER_TEMP/sherpa/$SHERPA_ARCHIVE" | sha256sum -c -
           cargo fetch --locked
       # ...then the build runs in a new network namespace with no interfaces

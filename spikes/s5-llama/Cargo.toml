@@ -11,7 +11,7 @@ license = "Apache-2.0"
 engine = { path = "../../engine" }
 # Same exact version the engine pins, so Cargo unifies it (no second copy). Used
 # to call into the native sherpa-onnx / onnxruntime code directly.
-sherpa-onnx = { version = "=2.0.1", default-features = false, features = ["static"] }
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["static"] }
 
 # llama.cpp bindings, pinned EXACTLY (0.1.161 was published 2026-11-03; it
 # vendors llama.cpp v0.6.0, commit d812350). default-features = false drops

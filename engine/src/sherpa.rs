@@ -618,6 +618,13 @@ impl TranscriptionEngine for SherpaEngine {
     }
 }
 
+/// How different two voices may be (cosine distance) and still count as one
+/// speaker when the speaker count isn't given. Tuned for [`EMB_MODEL`], so it
+/// needs retuning if that changes. On four AMI room-mic meetings, 0.6 found up
+/// to 21 speakers where there were 4, and 0.9 at most 7. 1.0 did better still
+/// there, but put both voices of a two-person recording under one label (#54).
+const SPEAKER_DISTANCE: f32 = 0.9;
+
 /// Speaker diarization (pyannote segmentation + 3D-Speaker embeddings +
 /// FastClustering), bound to a folder holding only the speaker models: the
 /// verified speaker-detection pack is unpacked on its own, apart from the
@@ -667,7 +674,7 @@ impl Diarizer {
             clustering: FastClusteringConfig {
                 // -1 (auto via threshold) when no count given; else fixed count.
                 num_clusters: num_speakers.map(|n| n as i32).unwrap_or(-1),
-                threshold: 0.5,
+                threshold: SPEAKER_DISTANCE,
                 ..Default::default()
             },
             min_duration_on: 0.3,
