@@ -28,8 +28,7 @@ fn vendor_pubkey_pem() -> &'static str {
     option_env!("VENDOR_PUBKEY_SPKI_PEM").unwrap_or(DEV_TEST_PUBKEY_SPKI_PEM)
 }
 
-/// Engine versions this build ships, gating `engine_min_version`. Mirrors
-/// `fixtures/modelpack/context.json` (`whisper.cpp`, `sherpa-onnx`). NOTE:
+/// Engine versions this build ships, gating `engine_min_version`. NOTE:
 /// derive these from the bundled engine crates later rather than hard-coding.
 ///
 /// No `llama.cpp` yet: this build doesn't link it, so a signed LLM pack is

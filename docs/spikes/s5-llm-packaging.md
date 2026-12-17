@@ -69,7 +69,7 @@ fails closed after a one-byte change; and both candidate weights are plain Apach
 - **Crates:** `llama-cpp-2 =0.1.161` and `llama-cpp-sys-2 =0.1.161` (published 2026-11-03, 21 days before the
   spike), default features off, no GPU feature. The sys crate vendors **llama.cpp v0.6.0** (commit
   `d812350`, 2026-10-05; ggml 0.26.0), which is the `llama.cpp` engine version recorded for packs.
-  `sherpa-onnx =2.0.1` (onnxruntime 1.28.2), the same version the engine pins.
+  `sherpa-onnx =2.0.1` (onnxruntime 1.28.2), the version the engine pinned then.
 - **Build settings** (`spikes/s5-llama/.cargo/config.toml`): `GGML_METAL=OFF` (CPU only; llama-cpp-2 turns on
   the sys crate's `metal` feature on Apple Silicon, so only the Metal framework link remains),
   `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE`, `LLAMA_STATIC_CRT=1`, `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`
@@ -265,5 +265,3 @@ but shouldn't brand anything as Qwen. The rows are in `docs/assurance/third-part
 - Load a model and generate on Windows (CI's self-check opens no inference session).
 - Repeat the generation timings on the reference Windows laptop, ideally with the app's live ASR running.
 - Build a release installer with llama.cpp linked to measure its size (only the binary was measured).
-- The signer's self-check still knows sherpa-onnx as 1.13.2 while the app ships 2.0.1, so it would refuse a
-  pack with `--engine-min-version 2.0.1`. This predates S5 and is left as it was.
