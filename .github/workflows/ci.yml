@@ -16,9 +16,9 @@
 # On a pull request, `changes` lists the files it changes and jobs that can't be
 # affected are skipped: a docs-only change runs only the gate; the S5 spike runs
 # when the spike, the engine or this workflow changes; the Windows job tests the
-# asr-bench and signer tools only when they (or the crates they use) change.
-# Everything else (a push to main, a release's workflow_call, the weekly run, a
-# manual run) runs every job.
+# asr-bench and signer tools only when they (or the crates and fixtures they
+# use) change. Everything else (a push to main, a release's workflow_call, the
+# weekly run, a manual run) runs every job.
 #
 # The same gate is provable locally any time via scripts/check-no-network.sh.
 name: ci
@@ -59,14 +59,17 @@ jobs:
             printf 'code=true\ns5=true\ntools=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files="$(git diff --name-only HEAD^1 HEAD)"
+          # --no-renames: list a moved file's old path too, not only its new one.
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
           printf '%s\n' "$files"
           # true if any changed file matches (or, with -v, doesn't match) the pattern.
-          touches() { printf '%s\n' "$files" | grep -qE "$@" && echo true || echo false; }
+          # Not a pipe: grep -q stops at the first match, and on a long list pipefail
+          # would turn the writer's SIGPIPE into "false".
+          touches() { grep -qE "$@" <<< "$files" && echo true || echo false; }
           {
             echo "code=$(touches -v '^(docs/|mkdocs\.yml$|requirements-docs\.txt$)|\.md$')"
             echo "s5=$(touches '^(spikes/s5-llama/|engine/|\.github/workflows/ci\.yml$)')"
-            echo "tools=$(touches '^(tools/asr-bench/|tools/modelpack-sign/|engine/|modelpack/|\.github/workflows/ci\.yml$)')"
+            echo "tools=$(touches '^(tools/asr-bench/|tools/modelpack-sign/|engine/|modelpack/|fixtures/modelpack/|\.github/workflows/ci\.yml$)')"
           } | tee -a "$GITHUB_OUTPUT"
 
   gate:
