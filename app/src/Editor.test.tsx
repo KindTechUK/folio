@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import Editor from "./Editor";
 import { loadTranscript } from "@core/editor";
@@ -33,6 +33,47 @@ const FIXTURE: Transcript = {
     },
   ],
 };
+
+// Three paragraphs, a second's pause between each. The middle one holds two sentences.
+const w = (word: string, start: number, end: number) => ({ word, start, end });
+const PARAS: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 1.6,
+      text: "The witness arrived late.",
+      words: [w("The", 0, 0.3), w("witness", 0.3, 0.8), w("arrived", 0.8, 1.2), w("late.", 1.2, 1.6)],
+    },
+    {
+      start: 2.6,
+      end: 6,
+      text: "She paid the deposit in March. So the next step is a letter.",
+      words: [
+        w("She", 2.6, 2.9), w("paid", 2.9, 3.2), w("the", 3.2, 3.4), w("deposit", 3.4, 3.9),
+        w("in", 3.9, 4), w("March.", 4, 4.5), w("So", 4.5, 4.7), w("the", 4.7, 4.8),
+        w("next", 4.8, 5), w("step", 5, 5.3), w("is", 5.3, 5.4), w("a", 5.4, 5.5),
+        w("letter.", 5.5, 6),
+      ],
+    },
+    {
+      start: 7,
+      end: 8.2,
+      text: "We will write today.",
+      words: [w("We", 7, 7.2), w("will", 7.2, 7.4), w("write", 7.4, 7.7), w("today.", 7.7, 8.2)],
+    },
+  ],
+};
+
+/** The words shown in each paragraph, as text. */
+function paragraphTexts(): string[] {
+  return screen.getAllByTestId("paragraph").map((p) =>
+    within(p)
+      .getAllByTestId("word")
+      .map((el) => el.textContent ?? "")
+      .join("")
+      .trim(),
+  );
+}
 
 /** Test harness owning EditorState, exposing it via a ref-like callback. */
 function Harness({
@@ -431,4 +472,175 @@ describe("Editor (jsdom)", () => {
   // pause, and the Follow auto-scroll are NOT jsdom-testable (no real <audio> /
   // layout / scroll). They are verified manually via `npm run tauri dev`. Undo/
   // redo stack correctness is covered by history.test.ts.
+});
+
+/** What the editor last told the screen reader. */
+function announced(): string {
+  return screen.getByTestId("editor-announcer").textContent ?? "";
+}
+
+/** Press a key on whatever has focus. */
+function press(key: string, init: { shiftKey?: boolean; ctrlKey?: boolean } = {}): void {
+  fireEvent.keyDown(document.activeElement!, { key, ...init });
+}
+
+describe("Editor paragraphs", () => {
+  const capture = () => {};
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("Shift-clicking a word in the middle of a paragraph starts a new paragraph there", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+
+    const deposit = within(screen.getAllByTestId("paragraph")[1]!).getByText("deposit");
+    fireEvent.click(deposit, { shiftKey: true });
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the",
+      "deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+  });
+
+  it("the transcript is one Tab stop; arrows, Home and End move between its cells", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    const grid = screen.getByRole("grid", { name: "Transcript, 3 paragraphs" });
+    const tabStops = () =>
+      Array.from(grid.querySelectorAll<HTMLElement>("*")).filter((el) => el.tabIndex >= 0);
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(screen.getAllByTestId("paragraph")[0]);
+
+    tabStops()[0]!.focus();
+    press("ArrowDown");
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+    expect(tabStops()).toEqual([document.activeElement]);
+
+    const rows = within(grid).getAllByRole("row");
+    press("ArrowRight");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "Join with the next paragraph" }),
+    );
+    press("Home");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }),
+    );
+    press("End", { ctrlKey: true });
+    expect(document.activeElement).toBe(
+      within(rows[2]!).getByRole("gridcell", { name: "0:07, play from here" }),
+    );
+  });
+
+  it("Enter on a paragraph's text edits it; Enter saves, returns focus and says so", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    expect(box.value).toBe("She paid the deposit in March. So the next step is a letter.");
+    fireEvent.change(box, {
+      target: { value: "She paid the deposit in April. So the next step is a letter." },
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in April. So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+    expect(announced()).toBe("Paragraph 2 updated");
+  });
+
+  it("Esc closes the editor without changing anything and returns focus to the text", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(PARAS)} setState={setState} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" });
+    fireEvent.change(box, { target: { value: "Something else entirely." } });
+    fireEvent.keyDown(box, { key: "Escape" });
+
+    expect(screen.queryByRole("textbox", { name: "Edit paragraph 2" })).toBeNull();
+    expect(setState).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+  });
+
+  it("Shift+Enter splits the paragraph before the word at the cursor", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    const beforeSo = box.value.indexOf("So the");
+    box.setSelectionRange(beforeSo, beforeSo);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in March.",
+      "So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+    expect(announced()).toBe("Split into paragraphs 2 and 3");
+  });
+
+  it("Shift+Enter with the cursor before the first word splits nothing and says why", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(PARAS)} setState={setState} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    box.setSelectionRange(0, 0);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+
+    expect(setState).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Edit paragraph 2" })).toBe(box);
+    expect(announced()).toBe("Put the cursor between two words to split");
+  });
+
+  it("Enter on Join joins a paragraph with the next and keeps focus on its text", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[0]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
+    press("Enter");
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late. She paid the deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(announced()).toBe("Joined paragraphs 1 and 2");
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[0]);
+  });
+
+  it("Enter on a paragraph's time plays from its first word", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} audioSrc="clip.wav" />);
+    const audio = screen.getByTestId("audio") as HTMLAudioElement;
+    let position = 0;
+    Object.defineProperty(audio, "currentTime", {
+      configurable: true,
+      get: () => position,
+      set: (v: number) => {
+        position = v;
+      },
+    });
+
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }).focus();
+    press("Enter");
+
+    expect(position).toBe(2.6);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
 });

@@ -3,13 +3,14 @@
  * the core reducer (core/src/editor.ts).
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { JSX } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { JSX, KeyboardEvent as ReactKeyboardEvent, RefCallback } from "react";
 import {
   editSentence,
   editParagraph,
   joinSentences,
   splitSentence,
+  splitParagraph,
   renameSpeaker,
   reassignSentenceSpeaker,
   groupParagraphs,
@@ -122,6 +123,17 @@ function groupTurns(state: EditorState): TurnGroup[] {
   return turns;
 }
 
+/** A text's words, split as the core reducers split them. */
+function wordsOf(text: string): string[] {
+  return text.split(/\s+/).filter(Boolean);
+}
+
+/** One cell of the transcript grid. */
+interface GridCell {
+  row: number;
+  col: number;
+}
+
 function download(content: string, name: string, type: string): void {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([content], { type }));
@@ -178,6 +190,18 @@ export default function Editor({
   const [speed, setSpeed] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Where the editor's cursor starts, as a character offset.
+  const [editCaret, setEditCaret] = useState(0);
+  // The grid's one Tab stop, and whether focus is in the grid.
+  const [tabStop, setTabStop] = useState<GridCell>({ row: 0, col: diarized ? 2 : 1 });
+  const [gridFocused, setGridFocused] = useState(false);
+  // What the screen reader is told after an edit (a polite live region).
+  const [announcement, setAnnouncement] = useState("");
+  // Each cell's focus target, by "row:col", and a cell to focus once the next
+  // render is on screen (after an edit changes the rows).
+  const cellEls = useRef(new Map<string, HTMLElement>());
+  const cellRefs = useRef(new Map<string, RefCallback<HTMLElement>>());
+  const focusWanted = useRef<GridCell | null>(null);
   // Positional id of the speaker chip being renamed, or null.
   const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -221,6 +245,53 @@ export default function Editor({
     [state],
   );
   const starts = useMemo(() => flatWords(state).map((w) => w.start), [state]);
+  // Each sentence's first word, as an index into `starts`.
+  const sentenceStarts = useMemo(() => {
+    const out = new Map<string, number>();
+    let n = 0;
+    for (const s of state.sentences) {
+      out.set(s.id, n);
+      n += s.words.length;
+    }
+    return out;
+  }, [state]);
+
+  // The grid's rows: paragraphs, or with speaker labels one sentence each.
+  // Columns: time, text, Join; or time, speaker, text.
+  const rows = useMemo(
+    () => (diarized ? state.sentences.map((s) => [s]) : paragraphs),
+    [diarized, state, paragraphs],
+  );
+  const rowStarts = rows.map((r) => sentenceStarts.get(r[0]!.id) ?? 0);
+  const lastRow = rows.length - 1;
+  const textCol = diarized ? 2 : 1;
+  // The last paragraph has no Join.
+  const maxCol = (row: number): number => (diarized || row < lastRow ? 2 : 1);
+
+  function rowOfWord(flatIndex: number): number {
+    let row = 0;
+    while (row < lastRow && rowStarts[row + 1]! <= flatIndex) row++;
+    return row;
+  }
+
+  // While focus is outside the grid and the recording plays, the Tab stop is
+  // the text being played, so Tab lands there.
+  const stop: GridCell =
+    playing && !gridFocused && activeIdx >= 0
+      ? { row: rowOfWord(activeIdx), col: textCol }
+      : {
+          row: Math.max(0, Math.min(tabStop.row, lastRow)),
+          col: Math.min(tabStop.col, maxCol(Math.min(tabStop.row, lastRow))),
+        };
+
+  // Focus a cell an edit asked for, once its row is on screen.
+  useEffect(() => {
+    const want = focusWanted.current;
+    if (want === null || lastRow < 0) return;
+    focusWanted.current = null;
+    const row = Math.min(want.row, lastRow);
+    cellEls.current.get(`${row}:${Math.min(want.col, maxCol(row))}`)?.focus();
+  });
 
   // Live match count without building the replaced state; the real replace runs on
   // "Replace all".
@@ -356,22 +427,156 @@ export default function Editor({
     if (a) a.playbackRate = s;
   }
 
-  function commitEdit(id: string, text: string): void {
-    setState(editSentence(state, id, text));
+  /** Play from `t`, whether or not the recording was playing. */
+  function playFrom(t: number): void {
+    if (unavailable) {
+      setWordNote(true);
+      return;
+    }
+    seek(t);
+    if (audioRef.current?.paused) togglePlay();
+  }
+
+  function announce(text: string): void {
+    // The same words twice running are still a change, so they are read again.
+    setAnnouncement((prev) => (prev === text ? `${text}\u00a0` : text));
+  }
+
+  /** "Paragraph 2", or "Sentence 2" with speaker labels. */
+  function rowName(row: number): string {
+    return `${diarized ? "Sentence" : "Paragraph"} ${row + 1}`;
+  }
+
+  /** A cell's focus target: in the grid's Tab order only if it holds the Tab stop. */
+  function cellProps(row: number, col: number) {
+    const key = `${row}:${col}`;
+    // One callback per cell, so React re-runs it only when a cell moves.
+    let ref = cellRefs.current.get(key);
+    if (!ref) {
+      ref = (el) => {
+        if (!el) return;
+        cellEls.current.set(key, el);
+        return () => {
+          if (cellEls.current.get(key) === el) cellEls.current.delete(key);
+        };
+      };
+      cellRefs.current.set(key, ref);
+    }
+    return {
+      ref,
+      tabIndex: row === stop.row && col === stop.col ? 0 : -1,
+      "data-cell": key,
+      onFocus: () =>
+        setTabStop((prev) => (prev.row === row && prev.col === col ? prev : { row, col })),
+    };
+  }
+
+  // Arrow keys, Home and End move between cells; Enter acts on the cell. Space
+  // is left to the global play/pause shortcut.
+  function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>): void {
+    const at = (e.target as HTMLElement).dataset.cell;
+    if (!at) return; // a key in an editor or a menu is theirs
+    const [row, col] = at.split(":").map(Number) as [number, number];
+    const mod = e.metaKey || e.ctrlKey;
+    let r = row;
+    let c = col;
+    switch (e.key) {
+      case "ArrowDown":
+        r = row + 1;
+        break;
+      case "ArrowUp":
+        r = row - 1;
+        break;
+      case "ArrowRight":
+        c = col + 1;
+        break;
+      case "ArrowLeft":
+        c = col - 1;
+        break;
+      case "Home":
+        if (mod) r = 0;
+        else c = 0;
+        break;
+      case "End":
+        if (mod) r = lastRow;
+        else c = maxCol(row);
+        break;
+      case "Enter":
+        e.preventDefault();
+        activate(row, col);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    r = Math.max(0, Math.min(r, lastRow));
+    c = Math.max(0, Math.min(c, maxCol(r)));
+    cellEls.current.get(`${r}:${c}`)?.focus();
+  }
+
+  function activate(row: number, col: number): void {
+    if (col === 0) {
+      const first = rows[row]?.[0]?.words[0];
+      if (first) playFrom(first.start);
+    } else if (col === textCol) {
+      startEdit(row);
+    } else if (!diarized && col === 2) {
+      joinWithNext(row);
+    }
+  }
+
+  /** Open a row's editor, the cursor before the word being played if it is in the row. */
+  function startEdit(row: number): void {
+    const run = rows[row];
+    if (!run) return;
+    const words = run.flatMap((s) => s.words.map((w) => w.text));
+    const k = activeIdx - rowStarts[row]!;
+    setEditCaret(k > 0 && k < words.length ? words.slice(0, k).join(" ").length + 1 : 0);
+    setEditingId(run[0]!.id);
+  }
+
+  /** Keep a row's edited text. `byKey`: Enter or Save, so focus goes back to the row. */
+  function saveEdit(row: number, text: string, byKey: boolean): void {
+    const run = rows[row]!;
     setEditingId(null);
+    if (byKey) focusWanted.current = { row, col: textCol };
+    const before = run.flatMap((s) => s.words.map((w) => w.text)).join(" ");
+    if (wordsOf(text).join(" ") === before) return;
+    setState(editParagraph(state, run.map((s) => s.id), text));
+    announce(`${rowName(row)} ${wordsOf(text).length > 0 ? "updated" : "removed"}`);
   }
 
-  function commitParagraphEdit(sentenceIds: string[], text: string): void {
-    setState(editParagraph(state, sentenceIds, text));
+  function cancelEdit(row: number): void {
     setEditingId(null);
+    focusWanted.current = { row, col: textCol };
   }
 
-  function joinWithNext(para: EditorSentence[], nextPara: EditorSentence[]): void {
-    setState(joinSentences(state, [...para, ...nextPara].map((s) => s.id)));
+  /** Keep a row's edited text and split it before word `wordIndex`, as one undo step. */
+  function splitEdit(row: number, text: string, wordIndex: number): void {
+    const run = rows[row]!;
+    const id = run[0]!.id;
+    setState(
+      diarized
+        ? splitSentence(editSentence(state, id, text), id, wordIndex)
+        : splitParagraph(editParagraph(state, run.map((s) => s.id), text), id, wordIndex),
+    );
+    setEditingId(null);
+    focusWanted.current = { row: row + 1, col: textCol };
+    announce(`Split into ${diarized ? "sentences" : "paragraphs"} ${row + 1} and ${row + 2}`);
   }
 
-  function splitAt(sentenceId: string, wordIndex: number): void {
-    setState(splitSentence(state, sentenceId, wordIndex));
+  function joinWithNext(row: number): void {
+    const ids = [...rows[row]!, ...rows[row + 1]!].map((s) => s.id);
+    setState(joinSentences(state, ids));
+    focusWanted.current = { row, col: 1 };
+    announce(`Joined paragraphs ${row + 1} and ${row + 2}`);
+  }
+
+  /** Shift-click: start a new paragraph at a word. */
+  function splitAt(row: number, sent: EditorSentence, wordIndex: number): void {
+    if (wordIndex === 0 && rows[row]![0] === sent) return; // already starts the paragraph
+    setState(splitParagraph(state, sent.id, wordIndex));
+    announce(`Split into paragraphs ${row + 1} and ${row + 2}`);
   }
 
   // Empty input renames back to the positional id.
@@ -385,15 +590,14 @@ export default function Editor({
     setState(reassignSentenceSpeaker(state, sentenceId, newId.trim()));
   }
 
-  // Advances in document order so each word's index matches `starts` (flatWords order).
-  let flatCursor = 0;
-
   function renderWords(
     sent: EditorSentence,
     onSplitBefore?: (wordIndex: number) => void,
   ): JSX.Element[] {
+    // Each word's index in `starts`, so the playing word lights up.
+    const first = sentenceStarts.get(sent.id) ?? 0;
     return sent.words.map((w, wi) => {
-      const myIdx = flatCursor++;
+      const myIdx = first + wi;
       const active = myIdx === activeIdx;
       const played = activeIdx >= 0 && myIdx < activeIdx;
       return (
@@ -404,9 +608,8 @@ export default function Editor({
           data-flat-index={myIdx}
           onClick={(ev) => {
             ev.stopPropagation();
-            // Shift-click splits the sentence just before this word (paragraph
-            // mode only); plain click seeks. Splitting at index 0 is a no-op in
-            // core, so leading-word shift-clicks safely do nothing.
+            // Shift-click starts a new paragraph at this word (paragraph mode
+            // only); plain click seeks.
             if (onSplitBefore && ev.shiftKey) {
               onSplitBefore(wi);
               return;
@@ -421,24 +624,34 @@ export default function Editor({
     });
   }
 
+  /** The editor for a row's text, in place of its words. */
+  function renderEditor(row: number): JSX.Element {
+    const run = rows[row]!;
+    return (
+      <CellEditor
+        key={run[0]!.id}
+        testId={`edit-${run[0]!.id}`}
+        label={`Edit ${rowName(row).toLowerCase()}`}
+        initial={run.flatMap((s) => s.words.map((w) => w.text)).join(" ")}
+        caret={editCaret}
+        rows={diarized ? 2 : 4}
+        onSave={(text, byKey) => saveEdit(row, text, byKey)}
+        onSplit={(text, wordIndex) => splitEdit(row, text, wordIndex)}
+        onCannotSplit={() => announce("Put the cursor between two words to split")}
+        onCancel={() => cancelEdit(row)}
+      />
+    );
+  }
+
   function renderSentence(sent: EditorSentence): JSX.Element {
-    const isEditing = editingId === sent.id;
-    if (isEditing) {
-      return (
-        <SentenceEditor
-          key={sent.id}
-          sent={sent}
-          onCommit={(text) => commitEdit(sent.id, text)}
-          onCancel={() => setEditingId(null)}
-        />
-      );
-    }
+    const row = rows.findIndex((r) => r[0] === sent);
+    if (editingId === sent.id) return renderEditor(row);
     return (
       <span
         key={sent.id}
         className="sent"
         data-testid={`sentence-${sent.id}`}
-        onDoubleClick={() => setEditingId(sent.id)}
+        onDoubleClick={() => startEdit(row)}
         style={{ borderRadius: 6, padding: "1px 3px" }}
       >
         {renderWords(sent)}
@@ -642,11 +855,31 @@ export default function Editor({
         <Banner variant="info" role="note" aria-label="machine-generated draft disclaimer">
           {draftDisclaimer(diarized)}
         </Banner>
-        <div className="correction-hint">
-          <strong>Quick correction</strong>
-          <span>Click a word to replay · Double-click a paragraph to edit · Space to play or pause</span>
-        </div>
+        {diarized ? (
+          <div className="correction-hint">
+            <strong>Quick correction</strong>
+            <span>Click a word to replay · Double-click a paragraph to edit · Space to play or pause</span>
+          </div>
+        ) : (
+          <div className="correction-hint">
+            <strong>Quick correction</strong>
+            <span>
+              <kbd>↑</kbd> <kbd>↓</kbd> paragraphs · <kbd>←</kbd> <kbd>→</kbd> time, text, Join
+            </span>
+            <span>
+              <kbd>Enter</kbd> plays, edits or joins · <kbd>Space</kbd> plays or pauses
+            </span>
+            <span className="correction-hint-mouse">
+              With a mouse, nothing changes: click a word to replay it, double-click a paragraph
+              to edit it.
+            </span>
+          </div>
+        )}
       </div>
+
+      <p className="sr-only" aria-live="polite" data-testid="editor-announcer">
+        {announcement}
+      </p>
 
       {/* Empty-space clicks toggle play; word, chip, button and editor handlers
           stopPropagation. */}
@@ -661,64 +894,83 @@ export default function Editor({
             and export.
           </div>
         )}
-        {!diarized
-          ? paragraphs.map((para, pi) => {
+        {!diarized ? (
+          <div
+            role="grid"
+            className="transcript-grid"
+            aria-label={`Transcript, ${rows.length} ${rows.length === 1 ? "paragraph" : "paragraphs"}`}
+            aria-rowcount={rows.length}
+            aria-colcount={3}
+            onKeyDown={onGridKeyDown}
+            onFocus={() => setGridFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setGridFocused(false);
+            }}
+          >
+            {paragraphs.map((para, pi) => {
               // Edit state is keyed on the first sentence's id — the id the
               // collapsed sentence keeps.
               const paraId = para[0]!.id;
-              const isEditing = editingId === paraId;
-              if (isEditing) {
-                return (
-                  <ParagraphEditor
-                    key={paraId}
-                    para={para}
-                    onCommit={(text) =>
-                      commitParagraphEdit(
-                        para.map((s) => s.id),
-                        text,
-                      )
-                    }
-                    onCancel={() => setEditingId(null)}
-                  />
-                );
-              }
-              const next = paragraphs[pi + 1];
+              const start = para[0]!.words[0]?.start ?? 0;
               return (
-                <p
-                  key={paraId}
-                  className="paragraph"
-                  data-testid="paragraph"
-                  data-paragraph-id={paraId}
-                  onDoubleClick={() => setEditingId(paraId)}
-                  style={{ margin: "0 0 16px", lineHeight: 1.6 }}
-                >
-                  {para.map((sent) => (
-                    <span
-                      key={sent.id}
-                      className="sent"
-                      data-testid={`sentence-${sent.id}`}
-                    >
-                      {renderWords(sent, (wi) => splitAt(sent.id, wi))}
-                    </span>
-                  ))}
-                  {next && (
-                    <Button
-                      size="xs"
-                      className="join-button"
+                <div key={paraId} role="row" className="grid-row" aria-rowindex={pi + 1}>
+                  <div
+                    role="gridcell"
+                    className="grid-cell grid-time tabular"
+                    aria-label={`${mmss(start)}, play from here`}
+                    {...cellProps(pi, 0)}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      playFrom(start);
+                    }}
+                  >
+                    {mmss(start)}
+                  </div>
+                  <div
+                    role="gridcell"
+                    className="grid-cell paragraph"
+                    data-testid="paragraph"
+                    data-paragraph-id={paraId}
+                    {...cellProps(pi, 1)}
+                    onDoubleClick={() => startEdit(pi)}
+                  >
+                    {editingId === paraId
+                      ? renderEditor(pi)
+                      : para.map((sent) => (
+                          <span
+                            key={sent.id}
+                            className="sent"
+                            data-testid={`sentence-${sent.id}`}
+                          >
+                            {renderWords(sent, (wi) => splitAt(pi, sent, wi))}
+                          </span>
+                        ))}
+                  </div>
+                  {pi < lastRow ? (
+                    <div
+                      role="gridcell"
+                      className="grid-cell grid-join"
                       data-testid={`join-${paraId}`}
-                      aria-label="Join with next paragraph"
+                      aria-label="Join with the next paragraph"
+                      {...cellProps(pi, 2)}
                       onClick={(ev) => {
                         ev.stopPropagation();
-                        joinWithNext(para, next);
+                        joinWithNext(pi);
                       }}
                     >
-                      Join with next
-                    </Button>
+                      <span className="join-chip" aria-hidden="true">
+                        Join with next
+                      </span>
+                    </div>
+                  ) : (
+                    <div role="gridcell" className="grid-cell" />
                   )}
-                </p>
+                </div>
               );
-            })
-          : turns.map((turn, ti) => {
+            })}
+          </div>
+        ) : (
+          turns.map((turn, ti) => {
           const color = speakerColor(turn.speaker);
           const first = turn.sentences[0]?.words[0];
           // A speaker can appear in multiple turns; rename is global, so when
@@ -822,7 +1074,8 @@ export default function Editor({
               </div>
             </div>
           );
-            })}
+          })
+        )}
       </div>
 
       {problem ? (
@@ -907,57 +1160,133 @@ export default function Editor({
   );
 }
 
-/** Inline paragraph editor. Enter/blur commits via `editParagraph`, Esc cancels. */
-function ParagraphEditor({
-  para,
-  onCommit,
+/**
+ * Inline editor for a paragraph or a sentence. Enter or Save keeps the text,
+ * Shift+Enter or "Split at cursor" splits it before the word at the cursor, Esc
+ * or Cancel drops the change. Leaving it keeps the text, as it always has.
+ */
+function CellEditor({
+  testId,
+  label,
+  initial,
+  caret,
+  rows,
+  onSave,
+  onSplit,
+  onCannotSplit,
   onCancel,
 }: {
-  para: EditorSentence[];
-  onCommit: (text: string) => void;
+  testId: string;
+  label: string;
+  initial: string;
+  /** Where the cursor starts, as a character offset. */
+  caret: number;
+  rows: number;
+  /** `byKey`: Enter or Save, rather than leaving the editor. */
+  onSave: (text: string, byKey: boolean) => void;
+  /** Keep `text` and split it before its word `wordIndex`. */
+  onSplit: (text: string, wordIndex: number) => void;
+  /** The cursor is before the first word or after the last. */
+  onCannotSplit: () => void;
   onCancel: () => void;
 }) {
-  const paraId = para[0]!.id;
-  const initial = para.flatMap((s) => s.words.map((w) => w.text)).join(" ");
   const [text, setText] = useState(initial);
-  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  const keysId = useId();
+  // Closing the editor can fire a blur: act once only, so Esc never turns
+  // into a save, and a save is one history entry.
+  const done = useRef(false);
   useEffect(() => {
-    ref.current?.focus();
-    ref.current?.select();
-  }, []);
+    box.current?.focus();
+    box.current?.setSelectionRange(caret, caret);
+  }, []); // only when it opens
+
+  function finish(act: () => void): void {
+    if (done.current) return;
+    done.current = true;
+    act();
+  }
+
+  function split(): void {
+    let pos = box.current?.selectionStart ?? 0;
+    // Inside a word, split before it.
+    while (pos > 0 && /\S/.test(text.charAt(pos - 1)) && /\S/.test(text.charAt(pos))) pos--;
+    const wordIndex = wordsOf(text.slice(0, pos)).length;
+    if (wordIndex === 0 || wordIndex >= wordsOf(text).length) {
+      onCannotSplit();
+      return;
+    }
+    finish(() => onSplit(text, wordIndex));
+  }
+
+  // The buttons act before the box loses focus, so a click never saves twice.
+  const keepFocus = (e: { preventDefault: () => void }): void => e.preventDefault();
+
   return (
-    <p className="paragraph editing" style={{ margin: "0 0 16px" }}>
+    <div
+      className="cell-editor"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          finish(onCancel);
+        }
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          finish(() => onSave(text, false));
+        }
+      }}
+    >
       <textarea
-        ref={ref}
-        className="sent editing"
-        data-testid={`edit-${paraId}`}
-        aria-label="edit paragraph"
+        ref={box}
+        className="cell-editor-box"
+        data-testid={testId}
+        aria-label={label}
+        aria-describedby={keysId}
         value={text}
-        rows={4}
+        rows={rows}
         onChange={(e) => setText(e.target.value)}
-        onClick={(e) => e.stopPropagation()}
-        onBlur={() => onCommit(text)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            onCommit(text);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            onCancel();
-          }
-        }}
-        style={{
-          display: "block",
-          width: "100%",
-          font: "inherit",
-          lineHeight: 1.6,
-          padding: "6px 8px",
-          boxSizing: "border-box",
-          boxShadow: "var(--ring)",
-          borderRadius: 6,
+          if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (e.shiftKey) split();
+          else finish(() => onSave(text, true));
         }}
       />
-    </p>
+      <span id={keysId} className="sr-only">
+        Enter saves, Shift Enter splits at the cursor, Escape cancels.
+      </span>
+      <div className="cell-editor-actions">
+        <Button
+          size="sm"
+          variant="primary"
+          aria-keyshortcuts="Enter"
+          onMouseDown={keepFocus}
+          onClick={() => finish(() => onSave(text, true))}
+        >
+          Save<span aria-hidden="true"> · Enter</span>
+        </Button>
+        <Button
+          size="sm"
+          aria-keyshortcuts="Shift+Enter"
+          onMouseDown={keepFocus}
+          onClick={split}
+        >
+          Split at cursor<span aria-hidden="true"> · Shift Enter</span>
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-keyshortcuts="Escape"
+          onMouseDown={keepFocus}
+          onClick={() => finish(onCancel)}
+        >
+          Cancel<span aria-hidden="true"> · Esc</span>
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -1018,55 +1347,6 @@ function SpeakerRenameInput({
         padding: "1px 6px",
         borderRadius: 6,
         boxShadow: "var(--ring)",
-      }}
-    />
-  );
-}
-
-/** Inline editable text for one sentence. Enter/blur commits, Esc cancels. */
-function SentenceEditor({
-  sent,
-  onCommit,
-  onCancel,
-}: {
-  sent: EditorSentence;
-  onCommit: (text: string) => void;
-  onCancel: () => void;
-}) {
-  const initial = sent.words.map((w) => w.text).join(" ");
-  const [text, setText] = useState(initial);
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => {
-    ref.current?.focus();
-    ref.current?.select();
-  }, []);
-  return (
-    <textarea
-      ref={ref}
-      className="sent editing"
-      data-testid={`edit-${sent.id}`}
-      value={text}
-      rows={2}
-      onChange={(e) => setText(e.target.value)}
-      onClick={(e) => e.stopPropagation()}
-      onBlur={() => onCommit(text)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.shiftKey) {
-          e.preventDefault();
-          onCommit(text);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          onCancel();
-        }
-      }}
-      style={{
-        display: "block",
-        width: "100%",
-        font: "inherit",
-        padding: "6px 8px",
-        boxSizing: "border-box",
-        boxShadow: "var(--ring)",
-        borderRadius: 6,
       }}
     />
   );

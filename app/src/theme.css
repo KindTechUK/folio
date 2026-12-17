@@ -1267,7 +1267,7 @@ td {
 
 .doc .paragraph {
   font-size: var(--text-reading);
-  line-height: 1.75 !important;
+  line-height: 1.75;
 }
 
 /* One transcript word: click to replay. Played words stay readable (5.5:1). */
@@ -1285,9 +1285,120 @@ td {
   color: var(--highlight-active-text);
 }
 
-.join-button {
-  margin-left: 6px;
-  vertical-align: baseline;
+/* The transcript as a grid: one row per paragraph (time, text, Join), one Tab
+   stop, arrow keys between cells. */
+.transcript-grid {
+  display: flex;
+  flex-direction: column;
+}
+
+.grid-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 128px;
+  gap: var(--space-3);
+  align-items: start;
+  padding: 10px var(--space-2);
+  border-bottom: 1px solid var(--slate-100);
+  border-radius: var(--radius-sm);
+}
+
+.grid-row:last-child {
+  border-bottom: 0;
+}
+
+.grid-row:focus-within {
+  background: var(--slate-50);
+}
+
+.grid-cell {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.grid-time {
+  padding: 5px 4px 0 0;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+  text-align: right;
+  cursor: pointer;
+}
+
+.grid-join {
+  padding-top: 2px;
+  text-align: right;
+  cursor: pointer;
+}
+
+/* Quiet until its row is pointed at or focused. */
+.join-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-sm);
+  color: var(--slate-500);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.grid-row:hover .join-chip,
+.grid-row:focus-within .join-chip {
+  border-color: var(--slate-400);
+  color: var(--accent);
+}
+
+/* A narrow window: Join goes under the text. */
+@media (max-width: 40em) {
+  .grid-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  .grid-join {
+    grid-column: 2;
+    text-align: left;
+  }
+}
+
+.cell-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cell-editor-box {
+  display: block;
+  width: 100%;
+  padding: 6px var(--space-2);
+  border-radius: 6px;
+  box-shadow: var(--ring);
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.cell-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.correction-hint kbd {
+  padding: 0 5px;
+  border: 1px solid var(--slate-300);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--slate-900);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.correction-hint-mouse {
+  margin-top: 2px;
 }
 
 .reassign-select {
@@ -1337,7 +1448,8 @@ td {
   }
 
   .banner,
-  .chip {
+  .chip,
+  .join-chip {
     border-color: CanvasText;
   }
 }
@@ -1574,8 +1686,10 @@ td {
   }
 }
 
-/* Keep the followed word clear of the sticky toolbar and playback bar. */
-.doc [data-flat-index] {
+/* Keep the followed word and the focused cell clear of the sticky toolbar and
+   playback bar. */
+.doc [data-flat-index],
+.doc [data-cell] {
   scroll-margin-top: 72px;
   scroll-margin-bottom: 128px;
 }
