@@ -266,6 +266,9 @@ export default function App() {
   // loads after another was asked for, or after the person moved on, is
   // dropped rather than shown over what they chose since.
   const openingRef = useRef(0);
+  // Counts additions being finished (`finishAddition`), so only the latest one
+  // touches the screen.
+  const additionRef = useRef(0);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
@@ -569,11 +572,14 @@ export default function App() {
   }
 
   // Folio closed while recording more into the transcript just opened: put that
-  // part on its end now. Until it is, it stays in its file, for the next time.
+  // part on its end now. Until it is, it stays in its file, for the next time:
+  // also when another transcript is opened before it has been transcribed.
   async function finishAddition(session: SessionJson) {
     const { id, audioPath, diarized } = session;
+    const addition = ++additionRef.current;
+    const latest = () => additionRef.current === addition;
+    const stillOpen = () => latest() && metaRef.current?.id === id;
     const missing = (why: string) =>
-      metaRef.current?.id === id &&
       setTranscriptNote(`What was recorded before Folio closed isn't in this transcript yet: ${why}`);
     if (!asrModel) {
       missing("install a verified transcription model, on the Models page, then open it again.");
@@ -593,14 +599,16 @@ export default function App() {
           }),
         setProgress,
       );
+      if (!stillOpen()) return;
       stateRef.current = session.editorState;
       await addToTranscript(recorded, typed || (session.notes ?? ""));
       setInterrupted((list) => list.filter((r) => r.audioPath !== audioPath));
     } catch (e) {
+      if (!stillOpen()) return;
       setHistory(initHistory(session.editorState));
       missing(String(e));
     } finally {
-      setProgress(null);
+      if (latest()) setProgress(null);
     }
   }
 

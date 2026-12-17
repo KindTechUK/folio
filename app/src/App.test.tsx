@@ -1728,6 +1728,45 @@ describe("Record more", () => {
     expect((called("save_session")[0]![1] as { session: { id: string } }).session.id).toBe("second");
   });
 
+  it("never puts an interrupted addition into another transcript opened meanwhile", async () => {
+    const closedDuring = { ...OWN, id: "first" };
+    sessions = [
+      { ...closedDuring, audioAvailable: true, audioExists: true },
+      { ...SECOND_SESSION, audioAvailable: true, audioExists: true },
+    ];
+    loadSession = () =>
+      Promise.resolve({
+        session: closedDuring,
+        audioAvailable: true,
+        audioExists: true,
+        ownRecording: true,
+        unsavedAddition: true,
+      });
+    let transcribed!: (added: unknown) => void;
+    openInterrupted = () => new Promise((resolve) => (transcribed = resolve));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("open-first"));
+    await waitFor(() => expect(called("open_interrupted_recording")).toHaveLength(1));
+
+    loadSession = () => Promise.resolve({ session: SECOND_SESSION, audioAvailable: true });
+    fireEvent.click(screen.getByRole("button", { name: /^Transcripts/ }));
+    fireEvent.click(await screen.findByTestId("open-second"));
+    await screen.findByTestId("paragraph");
+    await act(async () =>
+      transcribed({
+        transcript: { segments: [segment(1934, "Actually, one more thing.")] },
+        speakersLabelled: false,
+        note: null,
+        joins: [{ atSec: 1930, resumedAt: "2026-12-17T10:30:00" }],
+        recordedSec: 52,
+      }),
+    );
+
+    expect(screen.getByTestId("paragraph")).toHaveTextContent(/^Second recording\.$/);
+    expect(called("save_session")).toHaveLength(0);
+    expect(called("forget_recording_notes")).toHaveLength(0);
+  });
+
   it("leaves the transcript as it was when the new part is discarded", async () => {
     await startAdding();
 
