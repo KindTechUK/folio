@@ -23,7 +23,7 @@ official crate, **not** the deprecated `sherpa-rs`.
    grouped on the leading-space / `Ġ` marker, with a fallback that spreads the chunk span
    uniformly across words (see "Token timestamps" below).
 2. **Diarization** (opt-in: `EngineConfig.diarize`, default `false`) — `OfflineSpeakerDiarization`: pyannote segmentation-3.0 +
-   3D-Speaker (CAM++) embedding, `FastClustering` (threshold 0.5; fixed `num_clusters`
+   3D-Speaker (CAM++) embedding, `FastClustering` (threshold 0.9; fixed `num_clusters`
    when `num_speakers` is set, else `-1` = auto), `min_duration_on 0.3`, `min_duration_off 0.5`.
    Speakers labeled `SPEAKER_{nn:02}`.
 3. **Merge** — each word gets the speaker of the diarized span it overlaps most

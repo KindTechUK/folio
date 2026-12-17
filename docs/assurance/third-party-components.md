@@ -60,7 +60,7 @@ the weights come from (section 6 grants no trademark rights).
 
 | Crate | Version | Licence | Role |
 | --- | --- | --- | --- |
-| `sherpa-onnx` (k2-fsa, official) | 2.0.1 | **Apache-2.0** | In-process ASR + `OfflineSpeakerDiarization`. (NOT the deprecated `sherpa-rs`.) |
+| `sherpa-onnx` (k2-fsa, official) | 2.0.4 | **Apache-2.0** | In-process ASR + `OfflineSpeakerDiarization`. (NOT the deprecated `sherpa-rs`.) |
 | `symphonia` | 0.5.x | **MPL-2.0** | Pure-Rust audio demux/decode (mp3/AAC/FLAC/WAV/OGG). See note below. |
 | `rubato` | 0.16.x | **MIT** | Sample-rate conversion to 16 kHz. |
 | `hound` | 3.5.x | **Apache-2.0** | WAV read, and writing recordings made in the app. |

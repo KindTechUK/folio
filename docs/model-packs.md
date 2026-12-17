@@ -87,6 +87,9 @@ from upstream [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) weight
 | `asr-whisper-medium.en` | asr | Whisper medium.en (int8) + Silero VAD | MIT |
 | `diarization-pyannote-campplus` | diarization | pyannote segmentation-3.0 + 3D-Speaker CAM++ | MIT AND Apache-2.0 |
 
+The speaker pack needs an app with sherpa-onnx 2.0.4 or newer. Folio v0.2.1 and earlier refuse it
+and ask for an update, because their settings for telling voices apart don't suit this model.
+
 The full installers include `asr-parakeet-tdt-0.6b-v2` and `diarization-pyannote-campplus`,
 unzipped, in the app's resources (`included-models/`). On first launch the app copies each
 one into its packs folder through a hidden staging folder, verifies the copy and only then

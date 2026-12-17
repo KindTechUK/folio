@@ -54,12 +54,14 @@ dl() {
 # Upstream weights are fetched per file from the sherpa-onnx Hugging Face repos
 # at fixed revisions: GitHub release assets are mutable (upstream re-exported
 # the Parakeet tarball on 2026-11-07 with different weights). Each revision
-# holds exactly the weights shipped in v0.2.1.
+# holds exactly the weights shipped in v0.2.1, except CAM++: its first export
+# gave one voice different voiceprints depending on the length of the clip
+# (upstream k2-fsa/sherpa-onnx#4237), so it's pinned to the 2026-11-19 re-export.
 HF="https://huggingface.co/csukuangfj"
 WHISPER_SMALL_HF="$HF/sherpa-onnx-whisper-small.en/resolve/d9533f69affd85061aee349af7fea5cb2996dbbe"
 WHISPER_MEDIUM_HF="$HF/sherpa-onnx-whisper-medium.en/resolve/251ab4521f354490e8f2c206fbd0b7f3f6b0a7ec"
 PYANNOTE_HF="$HF/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0"
-CAMPPLUS_HF="$HF/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf"
+CAMPPLUS_HF="$HF/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f"
 
 # Silero VAD is shared by all ASR packs (the engine always needs it). It stays
 # on the GitHub release asset: no sherpa-onnx Hugging Face repo holds these bytes.
@@ -120,6 +122,8 @@ build_asr small
 build_asr medium
 
 echo "==> Diarization pack: pyannote segmentation-3.0 + 3D-Speaker CAM++"
+# Needs the app that moved to sherpa-onnx 2.0.4: earlier ones group voices at a
+# distance of 0.5, which splits one person into many with this CAM++ export (#54).
 stage="$work/stage-diar"
 mkdir -p "$stage/sherpa-onnx-pyannote-segmentation-3-0"
 dl "$PYANNOTE_HF/model.onnx" "$stage/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" "pyannote-segmentation-3-0/model.onnx"
@@ -127,7 +131,7 @@ dl "$CAMPPLUS_HF/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx" "$stage/3dsp
 "${SIGN[@]}" pack \
   --model-dir "$stage" --out "$OUT/diarization-pyannote-campplus" --key "$KEY" \
   --id "diarization-pyannote-campplus" --version "$VERSION" \
-  --engine "$ENGINE" --engine-min-version "$ENGINE_MIN" \
+  --engine "$ENGINE" --engine-min-version "2.0.4" \
   --task diarization --license "MIT AND Apache-2.0" \
   --attribution "pyannote segmentation-3.0 (MIT) + 3D-Speaker CAM++ (Apache-2.0); packaged by k2-fsa/sherpa-onnx"
 
