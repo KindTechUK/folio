@@ -131,80 +131,6 @@ describe("Editor (jsdom)", () => {
     expect(screen.getByTestId("sentence-sent-0")).toHaveTextContent("deponent");
   });
 
-  it("click a speaker chip -> inline rename -> ALL that speaker's chips show new name", () => {
-    // Build a fixture where the same speaker appears in two non-adjacent turns.
-    const t: Transcript = {
-      segments: [
-        ...FIXTURE.segments,
-        {
-          start: 4,
-          end: 5,
-          text: "And again.",
-          speaker: "SPEAKER_00",
-          words: [
-            { word: "And", start: 4, end: 4.4, speaker: "SPEAKER_00" },
-            { word: "again.", start: 4.4, end: 5, speaker: "SPEAKER_00" },
-          ],
-        },
-      ],
-    };
-    function H() {
-      const [state, setState] = useState<EditorState>(() => loadTranscript(t));
-      capture(state);
-      return (
-        <Editor
-          state={state}
-          diarized
-          setState={(s) => {
-            capture(s);
-            setState(s);
-          }}
-        />
-      );
-    }
-    render(<H />);
-
-    const chips = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_00");
-    expect(chips.length).toBe(2); // two SPEAKER_00 turns
-
-    // Clicking the chip swaps it for a seeded inline input.
-    fireEvent.click(chips[0]!);
-    const input = screen.getByTestId("speaker-rename-input") as HTMLInputElement;
-    expect(input.value).toBe("SPEAKER_00"); // seeded with current display name
-    fireEvent.change(input, { target: { value: "Counsel" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    const renamed = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_00");
-    for (const c of renamed) expect(c).toHaveTextContent("Counsel");
-    // the other speaker is untouched
-    const other = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_01");
-    for (const c of other) expect(c).toHaveTextContent("SPEAKER_01");
-  });
-
-  it("reassign one sentence -> only that sentence's speaker changes", () => {
-    render(<Harness onState={capture} />);
-    const before = latest.sentences.map((s) => s.words[0]!.speaker);
-    expect(before).toEqual(["SPEAKER_00", "SPEAKER_01"]);
-
-    // The first turn's reassign select targets sent-0; reassign it to SPEAKER_01.
-    const select = screen.getByTestId("reassign-sent-0") as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "SPEAKER_01" } });
-
-    expect(latest.sentences.find((s) => s.id === "sent-0")!.words.every(
-      (w) => w.speaker === "SPEAKER_01",
-    )).toBe(true);
-    // sent-1 unchanged
-    expect(latest.sentences.find((s) => s.id === "sent-1")!.words[0]!.speaker).toBe(
-      "SPEAKER_01",
-    );
-  });
-
   it("renders the persistent draft disclaimer banner", () => {
     render(<Harness onState={capture} />);
     expect(
@@ -642,5 +568,91 @@ describe("Editor paragraphs", () => {
 
     expect(position).toBe(2.6);
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Editor speaker labels", () => {
+  let latest: EditorState;
+  const capture = (s: EditorState) => {
+    latest = s;
+  };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("the speaker menu gives one sentence to another speaker and says so", () => {
+    render(<Harness onState={capture} />);
+    const rows = within(screen.getByRole("grid", { name: "Transcript, 2 sentences" })).getAllByRole(
+      "row",
+    );
+    const speaker = within(rows[1]!).getByRole("button", { name: "SPEAKER_01" });
+    expect(speaker).toHaveAttribute("aria-haspopup", "menu");
+
+    speaker.focus();
+    press("Enter");
+    const menu = screen.getByRole("menu", { name: "Speaker for this sentence" });
+    const first = within(menu).getByRole("menuitemradio", { name: "SPEAKER_00" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.click(first);
+
+    expect(latest.sentences.map((s) => s.words.map((w) => w.speaker))).toEqual([
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+    ]);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(announced()).toBe("Sentence 2 is now SPEAKER_00");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("button", { name: "SPEAKER_00" }),
+    );
+  });
+
+  it("Esc closes the speaker menu without a change and returns focus to the speaker", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(FIXTURE)} setState={setState} diarized />);
+    const speaker = screen.getByRole("button", { name: "SPEAKER_01" });
+    speaker.focus();
+    press("Enter");
+    expect(screen.getByRole("menu", { name: "Speaker for this sentence" })).toBeInTheDocument();
+
+    press("Escape");
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(setState).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(speaker);
+  });
+
+  it("Rename… in the speaker menu renames that speaker everywhere", () => {
+    // SPEAKER_00 speaks, then SPEAKER_01, then SPEAKER_00 again.
+    const t: Transcript = {
+      segments: [
+        ...FIXTURE.segments,
+        {
+          start: 4,
+          end: 5,
+          text: "And again.",
+          speaker: "SPEAKER_00",
+          words: [
+            { word: "And", start: 4, end: 4.4, speaker: "SPEAKER_00" },
+            { word: "again.", start: 4.4, end: 5, speaker: "SPEAKER_00" },
+          ],
+        },
+      ],
+    };
+    render(<Harness onState={capture} transcript={t} />);
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[0]!).getByRole("button", { name: "SPEAKER_00" }).focus();
+    press("Enter");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename SPEAKER_00…" }));
+
+    const input = screen.getByRole("textbox", { name: "Rename SPEAKER_00" }) as HTMLInputElement;
+    expect(input.value).toBe("SPEAKER_00");
+    fireEvent.change(input, { target: { value: "Counsel" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getAllByRole("button", { name: "Counsel" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "SPEAKER_01" })).toHaveLength(1);
+    expect(announced()).toBe("Renamed to Counsel");
+    expect(document.activeElement).toBe(within(rows[0]!).getByRole("button", { name: "Counsel" }));
   });
 });

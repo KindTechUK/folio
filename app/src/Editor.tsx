@@ -103,24 +103,9 @@ function speakerColor(id: string): string {
   return `hsl(${h} 45% 38%)`;
 }
 
-/** A turn = a run of consecutive sentences sharing one speaker (positional id). */
-interface TurnGroup {
-  speaker: string;
-  sentences: EditorSentence[];
-}
-
-function groupTurns(state: EditorState): TurnGroup[] {
-  const turns: TurnGroup[] = [];
-  for (const s of state.sentences) {
-    const spk = s.words[0]?.speaker ?? UNKNOWN_SPEAKER;
-    const prev = turns[turns.length - 1];
-    if (prev && prev.speaker === spk) {
-      prev.sentences.push(s);
-    } else {
-      turns.push({ speaker: spk, sentences: [s] });
-    }
-  }
-  return turns;
+/** Who said a sentence (positional id). */
+function speakerOf(sentence: EditorSentence): string {
+  return sentence.words[0]?.speaker ?? UNKNOWN_SPEAKER;
 }
 
 /** A text's words, split as the core reducers split them. */
@@ -202,8 +187,10 @@ export default function Editor({
   const cellEls = useRef(new Map<string, HTMLElement>());
   const cellRefs = useRef(new Map<string, RefCallback<HTMLElement>>());
   const focusWanted = useRef<GridCell | null>(null);
-  // Positional id of the speaker chip being renamed, or null.
-  const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
+  // With speaker labels: the row whose speaker menu is open, and the row
+  // showing the rename box.
+  const [menuRow, setMenuRow] = useState<number | null>(null);
+  const [renamingRow, setRenamingRow] = useState<number | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
@@ -239,7 +226,11 @@ export default function Editor({
     onPlaybackFailed?.();
   }
 
-  const turns = useMemo(() => groupTurns(state), [state]);
+  // Everyone the speaker menu offers, renamed or not.
+  const speakers = useMemo(
+    () => Array.from(new Set([...Object.keys(state.renameMap), ...state.sentences.map(speakerOf)])),
+    [state],
+  );
   const paragraphs = useMemo(
     () => groupParagraphs(state.sentences),
     [state],
@@ -520,7 +511,9 @@ export default function Editor({
       if (first) playFrom(first.start);
     } else if (col === textCol) {
       startEdit(row);
-    } else if (!diarized && col === 2) {
+    } else if (diarized) {
+      setMenuRow(row);
+    } else {
       joinWithNext(row);
     }
   }
@@ -579,15 +572,30 @@ export default function Editor({
     announce(`Split into paragraphs ${row + 1} and ${row + 2}`);
   }
 
-  // Empty input renames back to the positional id.
-  function commitRename(origId: string, value: string): void {
-    setState(renameSpeaker(state, origId, value.trim() || origId));
-    setRenamingSpeaker(null);
+  /** Give sentence `row` to `speaker`, from the speaker menu. */
+  function chooseSpeaker(row: number, speaker: string): void {
+    const sent = rows[row]![0]!;
+    setMenuRow(null);
+    focusWanted.current = { row, col: 1 };
+    if (speaker === speakerOf(sent)) return;
+    setState(reassignSentenceSpeaker(state, sent.id, speaker));
+    announce(`Sentence ${row + 1} is now ${displayName(state, speaker)}`);
   }
 
-  function onReassign(sentenceId: string, newId: string): void {
-    if (!newId.trim()) return;
-    setState(reassignSentenceSpeaker(state, sentenceId, newId.trim()));
+  // Empty input renames back to the positional id.
+  function commitRename(row: number, value: string, byKey: boolean): void {
+    const speaker = speakerOf(rows[row]![0]!);
+    const name = value.trim() || speaker;
+    setRenamingRow(null);
+    if (byKey) focusWanted.current = { row, col: 1 };
+    if (name === displayName(state, speaker)) return;
+    setState(renameSpeaker(state, speaker, name));
+    announce(`Renamed to ${name}`);
+  }
+
+  function cancelRename(row: number): void {
+    setRenamingRow(null);
+    focusWanted.current = { row, col: 1 };
   }
 
   function renderWords(
@@ -640,22 +648,6 @@ export default function Editor({
         onCannotSplit={() => announce("Put the cursor between two words to split")}
         onCancel={() => cancelEdit(row)}
       />
-    );
-  }
-
-  function renderSentence(sent: EditorSentence): JSX.Element {
-    const row = rows.findIndex((r) => r[0] === sent);
-    if (editingId === sent.id) return renderEditor(row);
-    return (
-      <span
-        key={sent.id}
-        className="sent"
-        data-testid={`sentence-${sent.id}`}
-        onDoubleClick={() => startEdit(row)}
-        style={{ borderRadius: 6, padding: "1px 3px" }}
-      >
-        {renderWords(sent)}
-      </span>
     );
   }
 
@@ -858,7 +850,17 @@ export default function Editor({
         {diarized ? (
           <div className="correction-hint">
             <strong>Quick correction</strong>
-            <span>Click a word to replay · Double-click a paragraph to edit · Space to play or pause</span>
+            <span>
+              <kbd>↑</kbd> <kbd>↓</kbd> sentences · <kbd>←</kbd> <kbd>→</kbd> time, speaker, text
+            </span>
+            <span>
+              <kbd>Enter</kbd> plays, opens the speaker menu or edits · <kbd>Space</kbd> plays or
+              pauses
+            </span>
+            <span className="correction-hint-mouse">
+              With a mouse: click a word to replay it, double-click a sentence to edit it, click a
+              name to change the speaker.
+            </span>
           </div>
         ) : (
           <div className="correction-hint">
@@ -970,111 +972,95 @@ export default function Editor({
             })}
           </div>
         ) : (
-          turns.map((turn, ti) => {
-          const color = speakerColor(turn.speaker);
-          const first = turn.sentences[0]?.words[0];
-          // A speaker can appear in multiple turns; rename is global, so when
-          // `renamingSpeaker` matches we only mount the inline input on the
-          // FIRST turn for that speaker. Mounting it on every matching turn
-          // would race two autofocus inputs (the later mount's focus blurs the
-          // earlier, committing prematurely).
-          const isRenameTurn =
-            renamingSpeaker === turn.speaker &&
-            turns.findIndex((t) => t.speaker === turn.speaker) === ti;
-          return (
-            <div
-              key={ti}
-              className="turn"
-              style={{
-                margin: "0 0 18px",
-                paddingLeft: 12,
-                borderLeft: `3px solid ${color}`,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  gap: 10,
-                  alignItems: "baseline",
-                  marginBottom: 2,
-                }}
-              >
-                {isRenameTurn ? (
-                  <SpeakerRenameInput
-                    initial={displayName(state, turn.speaker)}
-                    onCommit={(value) => commitRename(turn.speaker, value)}
-                    onCancel={() => setRenamingSpeaker(null)}
-                  />
-                ) : (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    className="spk"
-                    data-testid="speaker-chip"
-                    data-speaker={turn.speaker}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingSpeaker(turn.speaker);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRenamingSpeaker(turn.speaker);
-                      }
-                    }}
-                    style={{
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      padding: "1px 8px",
-                      borderRadius: 6,
-                      background: color,
-                      color: "#fff",
-                      fontSize: "var(--text-sm)",
+          <div
+            role="grid"
+            className="transcript-grid"
+            aria-label={`Transcript, ${rows.length} ${rows.length === 1 ? "sentence" : "sentences"}`}
+            aria-rowcount={rows.length}
+            aria-colcount={3}
+            onKeyDown={onGridKeyDown}
+            onFocus={() => setGridFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setGridFocused(false);
+            }}
+          >
+            {state.sentences.map((sent, si) => {
+              const speaker = speakerOf(sent);
+              const name = displayName(state, speaker);
+              // The name shows where a turn starts; the turn's later sentences
+              // show a quiet mark, named for screen readers.
+              const turnStart = si === 0 || speakerOf(state.sentences[si - 1]!) !== speaker;
+              const start = sent.words[0]?.start ?? 0;
+              return (
+                <div key={sent.id} role="row" className="grid-row speaker-row" aria-rowindex={si + 1}>
+                  <div
+                    role="gridcell"
+                    className="grid-cell grid-time tabular"
+                    aria-label={`${mmss(start)}, play from here`}
+                    {...cellProps(si, 0)}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      playFrom(start);
                     }}
                   >
-                    {displayName(state, turn.speaker)}
-                  </span>
-                )}
-                {first && (
-                  <span style={{ color: "var(--slate-500)", fontSize: "var(--text-xs)" }}>
-                    {mmss(first.start)}
-                  </span>
-                )}
-                <select
-                  className="reassign-select"
-                  aria-label="Reassign speaker"
-                  data-testid={`reassign-${turn.sentences[0]?.id ?? ti}`}
-                  value=""
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v) onReassign(turn.sentences[0]!.id, v);
-                    e.target.value = "";
-                  }}
-                >
-                  <option value="">Reassign…</option>
-                  {Array.from(
-                    new Set([
-                      ...Object.keys(state.renameMap),
-                      ...state.sentences.map(
-                        (s) => s.words[0]?.speaker ?? UNKNOWN_SPEAKER,
-                      ),
-                    ]),
-                  ).map((id) => (
-                    <option key={id} value={id}>
-                      {displayName(state, id)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="body">
-                {turn.sentences.map((sent) => renderSentence(sent))}
-              </div>
-            </div>
-          );
-          })
+                    {mmss(start)}
+                  </div>
+                  <div role="gridcell" className="grid-cell grid-speaker">
+                    {renamingRow === si ? (
+                      <SpeakerRenameInput
+                        initial={name}
+                        onCommit={(value, byKey) => commitRename(si, value, byKey)}
+                        onCancel={() => cancelRename(si)}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className={turnStart ? "spk" : "spk spk-same"}
+                        data-testid="speaker-chip"
+                        data-speaker={speaker}
+                        aria-haspopup="menu"
+                        aria-expanded={menuRow === si}
+                        aria-label={turnStart ? undefined : name}
+                        style={turnStart ? { background: speakerColor(speaker) } : undefined}
+                        {...cellProps(si, 1)}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setMenuRow((open) => (open === si ? null : si));
+                        }}
+                      >
+                        {turnStart ? name : <span aria-hidden="true">″</span>}
+                      </button>
+                    )}
+                    {menuRow === si && (
+                      <SpeakerMenu
+                        current={speaker}
+                        speakers={speakers}
+                        nameOf={(id) => displayName(state, id)}
+                        onRename={() => {
+                          setMenuRow(null);
+                          setRenamingRow(si);
+                        }}
+                        onChoose={(id) => chooseSpeaker(si, id)}
+                        onClose={(refocus) => {
+                          setMenuRow(null);
+                          if (refocus) focusWanted.current = { row: si, col: 1 };
+                        }}
+                      />
+                    )}
+                  </div>
+                  <div
+                    role="gridcell"
+                    className="grid-cell paragraph"
+                    data-testid={`sentence-${sent.id}`}
+                    {...cellProps(si, 2)}
+                    onDoubleClick={() => startEdit(si)}
+                  >
+                    {editingId === sent.id ? renderEditor(si) : renderWords(sent)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -1291,8 +1277,106 @@ function CellEditor({
 }
 
 /**
- * Inline speaker-rename input shown in place of the chip. Enter/blur commits, Esc
- * cancels. Click stopPropagation keeps the background play-toggle out of the way.
+ * The menu a speaker button opens: rename the speaker everywhere, or say who
+ * said this one sentence. Focus starts on the first speaker; ↑ ↓ Home End move,
+ * Enter or Space chooses (the items are buttons). Esc or Tab closes it back to
+ * the speaker button; a click elsewhere closes it.
+ */
+function SpeakerMenu({
+  current,
+  speakers,
+  nameOf,
+  onRename,
+  onChoose,
+  onClose,
+}: {
+  /** Who said the sentence now (positional id). */
+  current: string;
+  speakers: string[];
+  nameOf: (id: string) => string;
+  onRename: () => void;
+  onChoose: (id: string) => void;
+  /** `refocus`: put focus back on the speaker button (Esc). */
+  onClose: (refocus: boolean) => void;
+}) {
+  const menu = useRef<HTMLDivElement | null>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const groupId = useId();
+  const items = (): HTMLElement[] =>
+    Array.from(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
+
+  useEffect(() => {
+    items()[1]?.focus();
+  }, []); // only when it opens
+
+  // A click outside the menu and its button closes it.
+  useEffect(() => {
+    function onPointerDown(e: PointerEvent): void {
+      const cell = menu.current?.parentElement;
+      if (cell && !cell.contains(e.target as Node | null)) close.current(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, []);
+
+  return (
+    <div
+      ref={menu}
+      role="menu"
+      aria-label="Speaker for this sentence"
+      className="speaker-menu"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        const all = items();
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        let next = -1;
+        if (e.key === "ArrowDown") next = (at + 1) % all.length;
+        else if (e.key === "ArrowUp") next = (at - 1 + all.length) % all.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = all.length - 1;
+        else if (e.key === "Escape" || e.key === "Tab") {
+          // Back to the speaker button, so focus is never lost with the menu.
+          e.preventDefault();
+          onClose(true);
+          return;
+        } else return;
+        e.preventDefault();
+        all[next]?.focus();
+      }}
+    >
+      <button type="button" role="menuitem" tabIndex={-1} onClick={onRename}>
+        Rename {nameOf(current)}…
+      </button>
+      <div role="separator" className="speaker-menu-separator" />
+      <div role="group" aria-labelledby={groupId}>
+        <div id={groupId} className="speaker-menu-label">
+          Who said this sentence
+        </div>
+        {speakers.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={id === current}
+            tabIndex={-1}
+            onClick={() => onChoose(id)}
+          >
+            <span className="speaker-menu-check" aria-hidden="true">
+              {id === current ? "✓" : ""}
+            </span>
+            {nameOf(id)}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Inline speaker-rename box, in place of the speaker button. Enter or leaving
+ * it renames, Esc cancels. Click stopPropagation keeps the background
+ * play-toggle out of the way.
  */
 function SpeakerRenameInput({
   initial,
@@ -1300,7 +1384,8 @@ function SpeakerRenameInput({
   onCancel,
 }: {
   initial: string;
-  onCommit: (value: string) => void;
+  /** `byKey`: Enter, rather than leaving the box. */
+  onCommit: (value: string, byKey: boolean) => void;
   onCancel: () => void;
 }) {
   const [value, setValue] = useState(initial);
@@ -1312,10 +1397,10 @@ function SpeakerRenameInput({
     ref.current?.focus();
     ref.current?.select();
   }, []);
-  const commit = (): void => {
+  const commit = (byKey: boolean): void => {
     if (done.current) return;
     done.current = true;
-    onCommit(value);
+    onCommit(value, byKey);
   };
   const cancel = (): void => {
     if (done.current) return;
@@ -1325,28 +1410,21 @@ function SpeakerRenameInput({
   return (
     <input
       ref={ref}
+      className="speaker-rename"
       data-testid="speaker-rename-input"
-      aria-label="rename speaker"
+      aria-label={`Rename ${initial}`}
       value={value}
       onClick={(e) => e.stopPropagation()}
       onChange={(e) => setValue(e.target.value)}
-      onBlur={commit}
+      onBlur={() => commit(false)}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
           e.preventDefault();
-          commit();
+          commit(true);
         } else if (e.key === "Escape") {
           e.preventDefault();
           cancel();
         }
-      }}
-      style={{
-        font: "inherit",
-        fontWeight: 700,
-        fontSize: "var(--text-sm)",
-        padding: "1px 6px",
-        borderRadius: 6,
-        boxShadow: "var(--ring)",
       }}
     />
   );
