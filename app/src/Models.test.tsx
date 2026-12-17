@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PackStatus } from "./Models";
 
@@ -196,5 +196,61 @@ describe("Models view", () => {
 
     finish(verified);
     expect(await screen.findByText("Speech model added")).toBeInTheDocument();
+  });
+});
+
+describe("Recording from anywhere", () => {
+  const settings = {
+    keepInTray: false,
+    showInMenuBar: true,
+    openAtLogin: false,
+    shortcut: "Ctrl+Alt+R",
+  };
+
+  /** A Windows backend holding `settings`, refused `shortcutTaken` if given. */
+  function holdsSettings(shortcutTaken: string | null = null) {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0.0.0",
+    );
+    let saved = { ...settings, shortcutTaken };
+    invokeMock.mockImplementation((cmd: string, args?: { settings: typeof settings }) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(saved);
+      if (cmd === "set_settings") {
+        saved = { ...args!.settings, shortcutTaken: null };
+        return Promise.resolve(saved);
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+  }
+
+  afterEach(() => void vi.restoreAllMocks());
+
+  it("saves each choice as it is made", async () => {
+    holdsSettings();
+    render(<Models />);
+
+    const keep = await screen.findByRole("checkbox", {
+      name: "Keep Folio in the tray when I close its window",
+    });
+    fireEvent.click(keep);
+    await waitFor(() => expect(keep).toBeChecked());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_settings", {
+      settings: { ...settings, keepInTray: true },
+    });
+
+    const login = screen.getByRole("checkbox", { name: "Start Folio when I sign in to Windows" });
+    fireEvent.click(login);
+    await waitFor(() => expect(login).toBeChecked());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_settings", {
+      settings: { ...settings, keepInTray: true, openAtLogin: true },
+    });
+  });
+
+  it("says when another app already uses the shortcut", async () => {
+    holdsSettings("Ctrl+Alt+R");
+    render(<Models />);
+
+    expect(await screen.findByText("Another app already uses Ctrl+Alt+R")).toBeInTheDocument();
   });
 });

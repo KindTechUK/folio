@@ -70,6 +70,7 @@ primary control; the in-app banner is a backstop, not a substitute.
 | Working/decoded audio | **In memory** during a run | Current engine decodes to in-memory `f32` samples (`engine/src/decode.rs`); see temp-file note below. |
 | **Saved transcripts (library)** | Per-user app-data dir, on the BitLocker volume | ✅ Each transcript is **auto-saved** as a local JSON file (`app_data/library/<id>.json`, `app/src-tauri/src/library.rs`) so past transcripts reappear on reopen. It stores the transcript text/edits, the user's private notes ("Your notes"), metadata and a **reference (path) to the source audio** — the audio itself is NOT copied into the library (one copy on disk). Purged by one-click "Delete transcript and audio". Never leaves the device. |
 | Models / model packs | Verified, signed packs only | ✅ Imported packs live in `app_data/packs/`. The transcribe path loads weights ONLY from a cryptographically verified signed pack, extracted into a per-user content-addressed cache (`app_data/verified-models/`). Release builds always enforce this; a debug-only `KINDTECH_MODELS_DIR` override exists for the dev/demo. See `non-processor-statement.md` / `third-party-components.md`. |
+| Settings | `app_data/settings.json` (`app/src-tauri/src/settings.rs`) | ✅ The choices under "Recording from anywhere" in Models & settings: whether Folio stays in the tray or shows in the menu bar, whether it opens at sign-in, and the recording shortcut. Nothing about any recording, transcript or person. Written when a choice is changed. Choosing to open at sign-in also adds an entry named Folio to the user's own start-up list: the registry's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, `~/Library/LaunchAgents/Folio.plist` on macOS. Turning it off removes the entry. Not used on Linux. |
 | Exports (DOCX/JSON/text) | DOCX: the path chosen in a native save dialog. JSON/text: the webview's download location (typically the user's Downloads folder; behaviour depends on the OS webview) | Expected to be on the BitLocker volume; carries the draft disclaimer. |
 
 The webview's file access is **narrow** (`app/src-tauri/capabilities/default.json`):
@@ -81,6 +82,15 @@ uses the asset protocol scoped to `$AUDIO/*` and `$DOCUMENT/*`
 (`tauri.conf.json`), plus the recordings folder above, which the backend adds
 at startup for playback of Folio's own recordings. Library, pack, and
 model-cache files are read and written by the Rust backend only.
+
+The tab shown on the edge of the screen while recording is a second, separate window. Its own
+capability (`app/src-tauri/capabilities/indicator.json`) lets it listen for and send events: no
+dialogs, files or window controls. Folio's own commands, such as reading or deleting a transcript,
+are refused to it (`main_window_only` in `app/src-tauri/src/anywhere/mod.rs`).
+
+Notifications say that recording has started, that Folio is still recording, or that a transcript
+was saved, with the recording's date, time and length. They never hold any of the transcript. The
+operating system shows them, and may keep them in its own notification list until they're cleared.
 
 ## Temp-file hygiene
 

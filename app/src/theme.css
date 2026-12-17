@@ -2401,3 +2401,204 @@ td {
   font-size: var(--text-sm);
   line-height: 1.5;
 }
+
+/* Models & settings: "Recording from anywhere". */
+.anywhere-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.anywhere-option input {
+  flex: none;
+  margin: 3px 0 0;
+}
+
+.anywhere-option strong {
+  display: block;
+  font-weight: 600;
+}
+
+.anywhere-option span span,
+.anywhere-note {
+  color: var(--slate-600);
+}
+
+.anywhere-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.anywhere-shortcut {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.anywhere-shortcut strong {
+  font-weight: 600;
+}
+
+.anywhere-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 34px;
+}
+
+.anywhere-keys .btn {
+  margin-left: var(--space-2);
+}
+
+.key {
+  display: inline-block;
+  min-width: 14px;
+  padding: 2px 8px;
+  border: 1px solid var(--slate-300);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--slate-50);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: center;
+}
+
+.anywhere-problem {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* The tab on the edge of the screen while another app is in front
+   (Indicator.tsx). Its window is the size of `.indicator`. */
+.indicator-page {
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.indicator-page #root {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.indicator {
+  flex: none;
+}
+
+.indicator-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 14px 0 12px;
+  border: 1px solid var(--slate-300);
+  border-right: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.indicator-tab:hover {
+  background: var(--slate-50);
+}
+
+.indicator-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 280px;
+  padding: 14px 16px;
+  border: 1px solid var(--slate-300);
+  border-right: 0;
+  background: var(--surface);
+}
+
+/* Inside the window's edge, which would cut off a ring drawn outside. */
+.indicator-tab:focus-visible {
+  outline-offset: -4px;
+}
+
+.indicator-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 14px;
+}
+
+.indicator-head .tabular {
+  color: var(--slate-700);
+}
+
+.indicator-hide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--slate-700);
+  cursor: pointer;
+}
+
+.indicator-hide:hover {
+  background: var(--slate-100);
+}
+
+.indicator-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--slate-100);
+}
+
+.indicator-bar > div {
+  height: 100%;
+  background: var(--privacy);
+}
+
+.indicator-bar.saving > div {
+  background: var(--accent);
+}
+
+.indicator-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.indicator-text {
+  color: var(--slate-700);
+  font-size: var(--text-sm);
+}
+
+/* Windows: rounded, with room for its shadow in a see-through window. */
+.see-through {
+  background: transparent;
+}
+
+.see-through .indicator {
+  padding: 6px 0 18px 14px;
+}
+
+.see-through .indicator-tab {
+  border-radius: 20px 0 0 20px;
+  box-shadow: 0 4px 12px rgba(28, 34, 48, 0.22);
+}
+
+.see-through .indicator-panel {
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  box-shadow: 0 4px 12px rgba(28, 34, 48, 0.25);
+}

@@ -34,6 +34,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (...args: unknown[]) => listenMock(...args),
+  emit: () => Promise.resolve(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openMock(...args),
@@ -1575,6 +1576,33 @@ describe("Quitting while recording", () => {
 
     expect(called("quit_now")).toHaveLength(1);
     expect(called("quit_app")).toHaveLength(0);
+  });
+});
+
+describe("Recording without opening Folio", () => {
+  it("opens Record and starts when asked to from the tray", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "start");
+
+    expect(await screen.findByText("Recording")).toBeInTheDocument();
+    expect(called("start_recording")).toHaveLength(1);
+  });
+
+  it("stops and saves the transcript when asked to from the tray", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+    emit("tray-command", "start");
+    await screen.findByText("Recording");
+
+    emit("tray-command", "stop");
+
+    await waitFor(() => expect(called("save_session")).toHaveLength(1));
+    const order = invokeMock.mock.calls
+      .map(([command]) => command)
+      .filter((c) => ["start_recording", "stop_recording", "save_session"].includes(c));
+    expect(order).toEqual(["start_recording", "stop_recording", "save_session"]);
   });
 });
 

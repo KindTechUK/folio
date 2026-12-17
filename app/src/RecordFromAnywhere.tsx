@@ -1,0 +1,201 @@
+import { useEffect, useId, useState } from "react";
+import type { ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { macShortcutName, shortcutFrom, shortcutKeys, shortcutText } from "./shortcut";
+import { isWindows } from "./TitleBar";
+import { Button } from "./ui";
+
+/** Mirrors the Rust `Settings` (settings.rs). */
+interface Settings {
+  keepInTray: boolean;
+  showInMenuBar: boolean;
+  openAtLogin: boolean;
+  shortcut: string;
+}
+
+/** Mirrors the Rust `SettingsView`. */
+interface SettingsView extends Settings {
+  /** The shortcut another app already uses, when Folio couldn't have it. */
+  shortcutTaken: string | null;
+}
+
+function Option({
+  checked,
+  onChange,
+  title,
+  children,
+}: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  title: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <label className="anywhere-option">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-more`}
+      />
+      <span>
+        <strong id={`${id}-title`}>{title}</strong>
+        <span id={`${id}-more`}>{children}</span>
+      </span>
+    </label>
+  );
+}
+
+/** "Recording from anywhere" on Models & settings. Not shown where Folio can't (Linux). */
+export default function RecordFromAnywhere() {
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [error, setError] = useState("");
+  // Waiting for the keys of a new shortcut.
+  const [choosing, setChoosing] = useState(false);
+  const [unusable, setUnusable] = useState(false);
+  const windows = isWindows();
+
+  useEffect(() => {
+    let left = false;
+    void (async () => {
+      try {
+        const view = await invoke<SettingsView | null>("get_settings");
+        if (!left && view?.shortcut) setSettings(view);
+      } catch {
+        // Recording from Folio's window doesn't need this card.
+      }
+    })();
+    return () => {
+      left = true;
+    };
+  }, []);
+
+  async function change(changed: Partial<Settings>) {
+    if (!settings) return;
+    const { shortcutTaken: _, ...current } = settings;
+    setError("");
+    try {
+      setSettings(await invoke<SettingsView>("set_settings", { settings: { ...current, ...changed } }));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  useEffect(() => {
+    if (!choosing) return;
+    const stop = () => setChoosing(false);
+    const press = (event: KeyboardEvent) => {
+      // Tab still moves on, so the keyboard is never caught here.
+      if (event.code === "Tab") return stop();
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === "Escape") return stop();
+      const shortcut = shortcutFrom(event);
+      setUnusable(shortcut === null);
+      if (shortcut && shortcut !== "incomplete") {
+        stop();
+        void change({ shortcut });
+      }
+    };
+    window.addEventListener("keydown", press, true);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("keydown", press, true);
+      window.removeEventListener("blur", stop);
+    };
+  }, [choosing]);
+
+  if (!settings) return null;
+
+  return (
+    <section className="model-card" aria-labelledby="anywhere-title">
+      <h2 id="anywhere-title">Recording from anywhere</h2>
+
+      {windows ? (
+        <Option
+          checked={settings.keepInTray}
+          onChange={(keepInTray) => void change({ keepInTray })}
+          title="Keep Folio in the tray when I close its window"
+        >
+          Off: closing the window quits Folio, unless it is recording. On: the tray menu and shortcut
+          keep working with the window closed.
+        </Option>
+      ) : (
+        <Option
+          checked={settings.showInMenuBar}
+          onChange={(showInMenuBar) => void change({ showInMenuBar })}
+          title="Show Folio in the menu bar"
+        >
+          Start, pause and stop from the menu bar, with the window closed.
+        </Option>
+      )}
+
+      <div className="anywhere-shortcut" role="group" aria-labelledby="anywhere-shortcut-title">
+        <strong id="anywhere-shortcut-title">Shortcut to start or stop recording</strong>
+        <div className="anywhere-keys">
+          {choosing ? (
+            <span role="status">Press the new keys…</span>
+          ) : (
+            <span aria-label={windows ? shortcutText(settings.shortcut) : macShortcutName(settings.shortcut)}>
+              {shortcutKeys(settings.shortcut).map((key, i) => (
+                <span key={key}>
+                  {i > 0 && (windows ? " + " : " ")}
+                  <span className="key">{key}</span>
+                </span>
+              ))}
+            </span>
+          )}
+          <Button
+            onClick={() => {
+              setUnusable(false);
+              setChoosing(!choosing);
+            }}
+          >
+            {choosing ? "Cancel" : "Change…"}
+          </Button>
+        </div>
+        {choosing && unusable && (
+          <span className="anywhere-problem" role="alert">
+            Hold {windows ? "Ctrl or Alt" : "Control, Option or Command"} and press a letter, a number
+            or an F key
+          </span>
+        )}
+        {!choosing && settings.shortcutTaken && (
+          <span className="anywhere-problem" role="alert">
+            Another app already uses {shortcutText(settings.shortcutTaken)}
+          </span>
+        )}
+        <span className="anywhere-note">
+          {windows
+            ? "Works in any app while Folio is running. If another app already uses it, Folio says so here."
+            : `${macShortcutName(settings.shortcut)}. Works in any app while Folio is running, with no extra Mac permission.`}
+        </span>
+      </div>
+
+      <Option
+        checked={settings.openAtLogin}
+        onChange={(openAtLogin) => void change({ openAtLogin })}
+        title={windows ? "Start Folio when I sign in to Windows" : "Open Folio when I log in"}
+      >
+        {windows
+          ? "It opens in the tray. The microphone stays off until you record."
+          : "It opens in the menu bar, with no window. The microphone stays off until you record."}
+      </Option>
+
+      {!windows && (
+        <p className="anywhere-note">
+          The first time Folio sends a notification, macOS asks whether to allow them. Folio works the
+          same if you don’t.
+        </p>
+      )}
+
+      {error && (
+        <span className="anywhere-problem" role="alert">
+          {error}
+        </span>
+      )}
+    </section>
+  );
+}

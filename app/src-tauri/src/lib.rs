@@ -1,9 +1,13 @@
 //! Tauri v2 application shell (hardened, zero-egress).
 //!
-//! Networking is absent BY CONSTRUCTION: only `dialog` + `fs` plugins are
-//! registered, there is no http/updater/aptabase plugin, and no HTTP client is
-//! in the dependency graph (enforced by scripts/check-no-network.sh).
+//! Networking is absent BY CONSTRUCTION: the only plugins registered are
+//! `dialog` and `fs`, and, to record without opening Folio on Windows and macOS
+//! (src/anywhere/), `global-shortcut`, `autostart`, `notification` (macOS) and
+//! `single-instance` (Windows). There is no http/updater/aptabase plugin, and no
+//! HTTP client is in the dependency graph (enforced by
+//! scripts/check-no-network.sh, for every system Folio runs on).
 
+mod anywhere;
 mod commands;
 mod device;
 mod keep_awake;
@@ -13,6 +17,7 @@ mod models;
 mod quit;
 mod record_log;
 mod recorder;
+mod settings;
 mod system;
 mod vocab;
 
@@ -23,10 +28,11 @@ mod build_support;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::Manager;
-    tauri::Builder::default()
+    anywhere::plugins(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(recorder::RecorderState::default())
+        .manage(anywhere::Anywhere::default())
         .setup(|app| {
             // Before anything reads Folio's data: bring over what earlier
             // versions left in AppData\Roaming (Windows only in practice).
@@ -39,16 +45,33 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             quit::ask_before_terminating(app.handle());
+            // Last: this shows Folio's window.
+            anywhere::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if quit::ask_first(window.app_handle()) {
-                    api.prevent_close();
+            if window.label() != "main" {
+                return;
+            }
+            let app = window.app_handle();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let stays = match anywhere::main_closing(app) {
+                        anywhere::CloseAction::Hide => true,
+                        anywhere::CloseAction::Ask => quit::ask_first(app),
+                        anywhere::CloseAction::Quit => false,
+                    };
+                    if stays {
+                        api.prevent_close();
+                    }
                 }
+                tauri::WindowEvent::Focused(focused) => anywhere::main_focused(app, *focused),
+                _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(anywhere::main_window_only(tauri::generate_handler![
+            settings::get_settings,
+            settings::set_settings,
             commands::transcribe,
             commands::debug_asr_model_override,
             models::list_model_packs,
@@ -77,13 +100,16 @@ pub fn run() {
             recorder::delete_interrupted_recording,
             quit::quit_app,
             quit::quit_now
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { code: None, api, .. } if quit::ask_first(app) => {
                 api.prevent_exit();
             }
+            // Selecting Folio in the Dock brings back a window that was closed.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => anywhere::open_main(app),
             // However Folio ends, a recording still running is kept whole.
             tauri::RunEvent::Exit => recorder::finish_on_exit(app),
             _ => {}

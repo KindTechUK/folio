@@ -4,7 +4,8 @@
 # `tauri icon` renders every size from the one 64-unit drawing. At 16 and 24 px
 # that blurs the voice line into a smudge, so the .ico takes those two sizes
 # from source-16.svg and source-24.svg instead, which are drawn on the pixel
-# grid. Run this after changing any of the three SVGs.
+# grid. The tray icon while recording (Windows) and the menu bar icon (Mac) have
+# drawings of their own too. Run this after changing any of the five SVGs.
 #
 # Usage:  bash scripts/build-icons.sh
 set -euo pipefail
@@ -22,6 +23,10 @@ rm -rf "$ICONS/android" "$ICONS/ios"
 
 npx tauri icon "$ICONS/source-16.svg" -p 16 -o "$TMP/16"
 npx tauri icon "$ICONS/source-24.svg" -p 24 -o "$TMP/24"
+npx tauri icon "$ICONS/source-tray-recording.svg" -p 32 -o "$TMP/tray"
+npx tauri icon "$ICONS/source-menu-bar.svg" -p 36 -o "$TMP/menu-bar"
+cp "$TMP/tray/32x32.png" "$ICONS/tray-recording.png"
+cp "$TMP/menu-bar/36x36.png" "$ICONS/menu-bar.png"
 
 # Swap the 16 and 24 px images inside icon.ico. Each entry of a PNG-compressed
 # .ico is a 16-byte directory record (width, height, ..., size, offset) followed

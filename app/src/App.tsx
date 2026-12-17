@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
 import type { ProgressView } from "./progress";
@@ -379,7 +379,7 @@ export default function App() {
     if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
   }, [view, currentSessionMeta?.id]);
 
-  // Folio is being quit while it records (the window's Close button, ⌘Q, Quit
+  // Folio is being quit while it records (Quit in its icon's menu, ⌘Q, Quit
   // in the Dock): the backend holds it open, so ask.
   useEffect(() => {
     const listening = listen<null>("quit-requested", () => {
@@ -392,6 +392,42 @@ export default function App() {
     });
     return () => void listening.then((off) => off());
   }, []);
+
+  // Recording controlled without opening Folio: the icon in the tray or menu
+  // bar, the shortcut, or the tab on the edge of the screen ("open" and "quit"
+  // are the backend's). Through a ref, so the listener always runs the latest.
+  const trayCommandRef = useRef<(command: string) => void>(() => {});
+  trayCommandRef.current = (command) => {
+    if (command === "start") {
+      if (!recordingActive) setStartWanted(true);
+    } else if (recordingActive && (command === "pause" || command === "resume" || command === "stop")) {
+      // Stopped there rather than in the quit dialog: don't quit as well.
+      if (command === "stop" && quittingRef.current === "asking") setQuitting(null);
+      requestRecord(command);
+    }
+  };
+  useEffect(() => {
+    const listening = listen<string>("tray-command", (e) => trayCommandRef.current(e.payload));
+    return () => void listening.then((off) => off());
+  }, []);
+
+  // Opened at login, Folio can be asked to start before it has checked for a model.
+  const [startWanted, setStartWanted] = useState(false);
+  useEffect(() => {
+    if (!startWanted || !modelsChecked) return;
+    setStartWanted(false);
+    void startFromElsewhere();
+  }, [startWanted, modelsChecked]);
+
+  /** Always a new recording, even with "Record more" open. */
+  async function startFromElsewhere() {
+    openingRef.current += 1;
+    setContinuing(null);
+    const ready = await startRecordView();
+    // It can't start yet. Folio's window says why, so bring it up.
+    if (!ready || !asrModel || transcribing || recovering) void emit("tray-command", "open");
+    else requestRecord("start");
+  }
 
   function quitApp() {
     void invoke("quit_app");
@@ -792,13 +828,14 @@ export default function App() {
 
   // Show the Record page. An open transcript is saved first; if its latest edit
   // can't be saved it stays open (the header shows the failure), because the
-  // recording will replace it when it stops.
-  async function startRecordView() {
+  // recording will replace it when it stops. Returns whether it's showing.
+  async function startRecordView(): Promise<boolean> {
     if (!(await flushPendingSave())) {
       setView("transcribe");
-      return;
+      return false;
     }
     setView("record");
+    return true;
   }
 
   // "Record more": record on at the end of the open transcript's recording.

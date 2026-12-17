@@ -79,8 +79,14 @@ scan() {
   fi
 }
 
-scan "app/src-tauri (default features)"   "$APP_MANIFEST"
-scan "app/src-tauri (--features hardened)" "$APP_MANIFEST" --features hardened
+# Some of the app's dependencies are for Windows or macOS only, and `cargo tree`
+# shows one platform at a time, so scan each one Folio ships on, whatever this
+# runs on. (Not `--target all`: that adds Android and iOS, where Tauri itself
+# depends on reqwest. Folio is never built for those.)
+for target in x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+  scan "app/src-tauri (default features, $target)"    "$APP_MANIFEST" --target "$target"
+  scan "app/src-tauri (--features hardened, $target)" "$APP_MANIFEST" --target "$target" --features hardened
+done
 scan "engine (default features)"          "$ENGINE_MANIFEST"
 # The model-pack verification crate runs at the Rust trust boundary and must be
 # network-free too (ed25519-dalek/sha2/serde have no network deps).

@@ -69,9 +69,14 @@ the weights come from (section 6 grants no trademark rights).
 | `serde` / `serde_json` | 1.x | **Apache-2.0 / MIT** | Serialization. |
 | `anyhow` | 1.x | **Apache-2.0 / MIT** | Error handling. |
 | `thiserror` | 2.x | **Apache-2.0 / MIT** | Error types. |
-| `tauri` / `tauri-build` | 2.x | **Apache-2.0 / MIT** | Desktop shell (protocol-asset feature only). |
+| `tauri` / `tauri-build` | 2.x | **Apache-2.0 / MIT** | Desktop shell (`protocol-asset`; also `tray-icon` on Windows and macOS). |
 | `tauri-plugin-dialog` | 2.x | **Apache-2.0 / MIT** | File open/save dialogs (scoped). |
 | `tauri-plugin-fs` | 2.x | **Apache-2.0 / MIT** | Scoped local file read/write. |
+| `tauri-plugin-global-shortcut` | 2.x | **Apache-2.0 / MIT** | The shortcut that starts and stops recording from any app. Windows and macOS only. |
+| `tauri-plugin-autostart` | 2.x | **Apache-2.0 / MIT** | Open Folio at sign-in, when chosen. Uses `auto-launch` (**MIT**). Windows and macOS only. |
+| `tauri-plugin-notification` | 2.x | **Apache-2.0 / MIT** | Notifications on macOS, through `notify-rust` and `mac-notification-sys` (both **Apache-2.0 / MIT**). |
+| `tauri-winrt-notification` | 0.8.x | **Apache-2.0 / MIT** | Notifications on Windows. |
+| `tauri-plugin-single-instance` | 2.x | **Apache-2.0 / MIT** | Opening Folio again shows the one already running. Windows only. |
 | `ed25519-dalek` | 2.x | **BSD-3-Clause** | Model-pack signature verification. |
 | `sha2` | 0.10.x | **Apache-2.0 / MIT** | Model-pack weights hashing. |
 | `base64` | 0.22.x | **Apache-2.0 / MIT** | Signature decoding. |
