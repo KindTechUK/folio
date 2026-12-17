@@ -400,7 +400,9 @@ export default function App() {
   trayCommandRef.current = (command) => {
     if (command === "start") {
       if (!recordingActive) setStartWanted(true);
-    } else if (recordingActive && (command === "pause" || command === "resume" || command === "stop")) {
+    } else if (command === "pause" || command === "resume" || command === "stop") {
+      // Record decides whether there is anything to do. It knows before this
+      // page does: `recordingActive` follows a moment after a recording starts.
       // Stopped there rather than in the quit dialog: don't quit as well.
       if (command === "stop" && quittingRef.current === "asking") setQuitting(null);
       requestRecord(command);
