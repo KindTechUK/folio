@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
 import type { ProgressView } from "./progress";
@@ -22,15 +23,33 @@ import Library from "./Library";
 import Record from "./Record";
 import { ImportEstimate, UNCHECKED } from "./Device";
 import type { DeviceProfile } from "./Device";
-import type { FinishedRecording, NewTranscript } from "./Record";
+import type { FinishedRecording, NewTranscript, RecordRequest } from "./Record";
+import {
+  continuedState,
+  earlierTranscript,
+  lastLines,
+  openInterrupted,
+  recoverNotes,
+} from "./continued";
+import type { Continuing, RecordedTranscript } from "./continued";
+import { clockTime, mmss, recordingLabel } from "./format";
+import QuitDialog from "./QuitDialog";
 import SpeakerOptions, { requestedSpeakers } from "./SpeakerOptions";
 import Sidebar from "./Sidebar";
 import TitleBar from "./TitleBar";
 import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
-import InterruptedRecordings, { RECOVERED_NOTE } from "./InterruptedRecordings";
+import InterruptedRecordings, {
+  RECOVERED_NOTE,
+  hasSavedTranscript,
+} from "./InterruptedRecordings";
 import type { InterruptedRecording, RecoveryError } from "./InterruptedRecordings";
-import { ChosenRecordings, ImportQueue, transcribeWithProgress, useImportQueue } from "./ImportQueue";
+import {
+  ChosenRecordings,
+  ImportQueue,
+  transcribeWithProgress,
+  useImportQueue,
+} from "./ImportQueue";
 import type { TranscribeOptions } from "./ImportQueue";
 
 const HEADINGS: Record<View, { title: string; subtitle: string }> = {
@@ -78,6 +97,10 @@ interface OpenSessionMeta {
   audioPath: string;
   audioFilename: string;
   diarized: boolean;
+  /** The last addition it holds: see `SessionJson`. */
+  lastAddition?: string;
+  /** Folio made the recording, so more can be recorded into it. */
+  ownRecording: boolean;
 }
 
 const SAVE_LABELS: Record<SaveStatus, string> = {
@@ -127,12 +150,51 @@ interface LoadedSession {
   session: SessionJson;
   audioAvailable: boolean;
   audioExists: boolean;
+  /** Folio made the recording, so more can be recorded into it. */
+  ownRecording?: boolean;
+  /** Folio closed while adding to it, and what was added isn't in the transcript yet. */
+  unsavedAddition?: boolean;
+}
+
+/** Good or neutral news about the transcript just opened. */
+interface TranscriptNews {
+  variant: "privacy" | "info";
+  text: string;
+}
+
+/** A transcript's name: its recording's, without the extension. */
+function transcriptName(meta: OpenSessionMeta): string {
+  return meta.audioFilename.replace(/\.[^.]+$/, "") || "Draft transcript";
 }
 
 /** Why a loaded transcript's recording can't be played, or null when it can. */
 function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
   if (loaded.audioAvailable) return null;
   return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
+}
+
+/** What to say on a transcript whose recording Folio closed during, at `sec`. */
+function closedNews(sec: number, continuedAt?: string, marked = true): TranscriptNews {
+  return {
+    variant: "info",
+    text: continuedAt
+      ? `Folio closed during this recording at ${mmss(sec)}, and the recording was continued at ${clockTime(continuedAt)}.${marked ? " The line marks where." : ""}`
+      : `Folio closed during this recording, at ${mmss(sec)}. Everything said before then is here.`,
+  };
+}
+
+/** What to say once `sec` seconds have gone on the end of a transcript. */
+function addedNews(sec: number): TranscriptNews {
+  return { variant: "privacy", text: `Added ${mmss(sec)} to the end of this transcript.` };
+}
+
+/**
+ * The recording's address for the player. It changes when more is recorded into
+ * it, or the player could use the shorter file it already loaded.
+ */
+function audioSrcOf({ audioPath, lastAddition }: { audioPath: string; lastAddition?: string }): string {
+  const src = convertFileSrc(audioPath);
+  return lastAddition ? `${src}?extended=${encodeURIComponent(lastAddition)}` : src;
 }
 
 export default function App() {
@@ -163,6 +225,27 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressView | null>(null);
   // A recording is running (or starting/stopping): the page can't be left.
   const [recordingActive, setRecordingActive] = useState(false);
+  // Where the recording has got to, for the quit dialog.
+  const recordingRef = useRef({ active: false, finishing: false, elapsedS: 0 });
+  const mainRef = useRef<HTMLElement>(null);
+  // What the Record page is asked to do from outside it.
+  const [recordRequest, setRecordRequest] = useState<RecordRequest | null>(null);
+  const requestIdRef = useRef(0);
+  function requestRecord(kind: RecordRequest["kind"]) {
+    requestIdRef.current += 1;
+    setRecordRequest({ kind, id: requestIdRef.current });
+  }
+  // Someone is quitting Folio while it records: asking first, or saving the
+  // transcript and then closing. Mirrored in a ref for saves under way.
+  const [quitting, setQuittingState] = useState<"asking" | "saving" | null>(null);
+  const quittingRef = useRef<"asking" | "saving" | null>(null);
+  const setQuitting = (step: "asking" | "saving" | null) => {
+    quittingRef.current = step;
+    setQuittingState(step);
+  };
+  const [stopProgress, setStopProgress] = useState<ProgressView | null>(null);
+  // The recording about to be recorded on, or being recorded on.
+  const [continuing, setContinuing] = useState<Continuing | null>(null);
   const [leaveBlocked, setLeaveBlocked] = useState(false);
   const [installedAsrModel, setInstalledAsrModel] = useState<string | null>(null);
   const [debugAsrModel, setDebugAsrModel] = useState<string | null>(null);
@@ -196,12 +279,16 @@ export default function App() {
   // loads after another was asked for, or after the person moved on, is
   // dropped rather than shown over what they chose since.
   const openingRef = useRef(0);
+  // The addition being finished (`finishAddition`). Only the latest one touches
+  // the screen.
+  const additionRef = useRef<{ id: string } | null>(null);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
   const notesFileRef = useRef<string | null>(null);
   // Something to know about the transcript just created (e.g. speakers couldn't be labelled).
   const [transcriptNote, setTranscriptNote] = useState<string | null>(null);
+  const [transcriptNews, setTranscriptNews] = useState<TranscriptNews | null>(null);
   // Recordings left without a transcript (the app closed or crashed while recording).
   const [interrupted, setInterrupted] = useState<InterruptedRecording[]>([]);
   // A recovery is being prepared or transcribed (the ref blocks a second click
@@ -276,14 +363,39 @@ export default function App() {
     };
   }, [selection]);
 
-  // Offer recovery once, at launch: nothing is recording yet.
-  useEffect(() => {
+  function refreshInterrupted() {
     invoke<InterruptedRecording[]>("list_interrupted_recordings")
       .then((found) => setInterrupted(found ?? []))
       .catch(() => {
         // Recovery is an offer; a failed check must not disrupt the app.
       });
+  }
+
+  // Offer recovery once, at launch: nothing is recording yet.
+  useEffect(refreshInterrupted, []);
+
+  // A transcript opens at its top, not where the page before it was scrolled to.
+  useEffect(() => {
+    if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
+  }, [view, currentSessionMeta?.id]);
+
+  // Folio is being quit while it records (the window's Close button, ⌘Q, Quit
+  // in the Dock): the backend holds it open, so ask.
+  useEffect(() => {
+    const listening = listen<null>("quit-requested", () => {
+      if (quittingRef.current) return;
+      const { active, finishing } = recordingRef.current;
+      if (finishing) setQuitting("saving");
+      else if (active) setQuitting("asking");
+      // It finished meanwhile: close once its transcript is saved.
+      else void flushPendingSave().then((saved) => saved && quitApp());
+    });
+    return () => void listening.then((off) => off());
   }, []);
+
+  function quitApp() {
+    void invoke("quit_app");
+  }
 
   useEffect(() => {
     void Promise.all([
@@ -340,6 +452,7 @@ export default function App() {
             diarized: live.diarized,
             state: snapshot,
             notes: notesText,
+            lastAddition: live.lastAddition,
           }),
         });
         queuedWritesRef.current -= 1;
@@ -348,8 +461,9 @@ export default function App() {
           savedNotesRef.current = notesText;
           if (notesFileRef.current === meta.audioPath) {
             notesFileRef.current = null;
-            // Best effort: a leftover file is removed with the recording.
-            invoke("forget_recording_notes", { audioPath: meta.audioPath }).catch(() => {});
+            // Waited for, so quitting doesn't leave it behind. Best effort: a
+            // leftover file is removed with the recording.
+            await invoke("forget_recording_notes", { audioPath: meta.audioPath }).catch(() => {});
           }
           setSaveCount((n) => n + 1);
         }
@@ -410,6 +524,12 @@ export default function App() {
   // with why they have no speakers.
   async function openSession(id: string, note: string | null = null) {
     const opening = ++openingRef.current;
+    setContinuing(null);
+    if (additionRef.current?.id === id && metaRef.current?.id === id) {
+      // What was added to it is still being transcribed: back to that.
+      setView("transcribe");
+      return;
+    }
     // Keep the open transcript on screen if its latest edit could not be saved.
     if (!(await flushPendingSave())) {
       setView("transcribe");
@@ -424,6 +544,7 @@ export default function App() {
       setNotes(savedNotesRef.current);
       setReviewTab("transcript");
       setTranscriptNote(note);
+      setTranscriptNews(null);
       setHistory(initHistory(res.session.editorState));
       setDiarized(res.session.diarized);
       setCurrentSessionMeta({
@@ -432,17 +553,115 @@ export default function App() {
         audioPath: res.session.audioPath,
         audioFilename: res.session.audioFilename,
         diarized: res.session.diarized,
+        lastAddition: res.session.lastAddition,
+        ownRecording: res.ownRecording ?? false,
       });
       setStatus("idle");
-      setAudioSrc(res.audioAvailable ? convertFileSrc(res.session.audioPath) : undefined);
+      setAudioSrc(res.audioAvailable ? audioSrcOf(res.session) : undefined);
       setAudioProblem(audioProblemOf(res));
       setView("transcribe");
+      if (res.unsavedAddition) await finishAddition(res.session);
     } catch (e) {
       if (openingRef.current !== opening) return;
       setStatus(
         `error: Couldn't open this transcript. Refresh the list in Transcripts, then try again. Details: ${String(e)}`,
       );
     }
+  }
+
+  // Put a transcript just made, or just added to, on screen and save it at once.
+  // Returns whether it was saved.
+  function showAndSave(
+    meta: OpenSessionMeta,
+    editorState: EditorState,
+    shown: { notes: string; note: string | null; news: TranscriptNews | null },
+  ): Promise<boolean> {
+    setCurrentSessionMeta(meta);
+    setHistory(initHistory(editorState));
+    notesRef.current = shown.notes;
+    setNotes(shown.notes);
+    // News is about the transcript: show it there.
+    setReviewTab(shown.notes && !shown.news ? "notes" : "transcript");
+    setTranscriptNote(shown.note);
+    setTranscriptNews(shown.news);
+    notesFileRef.current = meta.ownRecording ? meta.audioPath : null;
+    setAudioSrc(audioSrcOf(meta));
+    setAudioProblem(null);
+    setStatus("idle");
+    return persist(meta, editorState, shown.notes);
+  }
+
+  // Put what was recorded into the open transcript's recording on the end of
+  // `before`, its text. Not an edit, so Undo can't take it away.
+  function addToTranscript(
+    recorded: RecordedTranscript,
+    before: EditorState | null,
+    newNotes: string,
+  ): Promise<boolean> {
+    const open = metaRef.current;
+    if (!open || !before) return Promise.resolve(false);
+    return showAndSave(
+      { ...open, lastAddition: recorded.joins?.at(-1)?.resumedAt },
+      continuedState(recorded, before),
+      { notes: newNotes, note: recorded.note, news: addedNews(recorded.recordedSec ?? 0) },
+    );
+  }
+
+  // Folio closed while recording more into the transcript just opened: put that
+  // part on its end now, whichever page is open by then. Until it is, it stays
+  // in its file, for the next time: also when another transcript is opened
+  // before it has been transcribed.
+  async function finishAddition(session: SessionJson) {
+    const { id, audioPath, diarized } = session;
+    const addition = { id };
+    const latest = () => additionRef.current === addition;
+    const stillOpen = () => latest() && metaRef.current?.id === id;
+    const missing = (why: string) =>
+      setTranscriptNote(`What was recorded before Folio closed isn't in this transcript yet: ${why}`);
+    if (!asrModel) {
+      missing("install a verified transcription model, on the Models page, then open it again.");
+      return;
+    }
+    additionRef.current = addition;
+    setProgress({ fraction: 0, label: "Preparing the recording…" });
+    setHistory(null);
+    try {
+      const typed = await recoverNotes(audioPath);
+      const recorded = await openInterrupted(
+        audioPath,
+        {
+          model: asrModel,
+          diarize: diarized,
+          earlier: diarized ? earlierTranscript(session.editorState) : undefined,
+        },
+        setProgress,
+      );
+      if (!stillOpen()) return;
+      await addToTranscript(recorded, session.editorState, typed ?? session.notes ?? "");
+      // By transcript: the notice has the path in another form on Windows.
+      setInterrupted((list) => list.filter((r) => r.sessionId !== id));
+    } catch (e) {
+      if (!stillOpen()) return;
+      setHistory(initHistory(session.editorState));
+      missing(String(e));
+    } finally {
+      if (latest()) {
+        additionRef.current = null;
+        setProgress(null);
+      }
+    }
+  }
+
+  // Remove a saved transcript, from Transcripts. It joins the write queue, and
+  // closes the transcript if it is open, so no save brings it back.
+  function removeTranscript(id: string): Promise<void> {
+    return enqueueWrite(async () => {
+      await invoke("delete_session", { id });
+      if (metaRef.current?.id !== id) return;
+      setHistory(null);
+      setAudioSrc(undefined);
+      setCurrentSessionMeta(null);
+    });
   }
 
   // "Find the file…": the backend asks for the recording in its own dialog,
@@ -460,9 +679,15 @@ export default function App() {
         const path = await invoke<string | null>("relink_recording", { id });
         const meta = metaRef.current;
         if (!path || meta?.id !== id) return;
-        setCurrentSessionMeta({ ...meta, audioPath: path, audioFilename: basename(path) });
+        const moved = {
+          ...meta,
+          audioPath: path,
+          audioFilename: basename(path),
+          ownRecording: false,
+        };
+        setCurrentSessionMeta(moved);
         setAudioProblem(null);
-        setAudioSrc(convertFileSrc(path));
+        setAudioSrc(audioSrcOf(moved));
         setStatus("idle");
       });
     } catch (e) {
@@ -559,6 +784,7 @@ export default function App() {
       return;
     }
     openingRef.current += 1;
+    setContinuing(null);
     if (next === "transcribe") void startImport();
     else if (next === "record") void startRecordView();
     else setView(next);
@@ -575,37 +801,141 @@ export default function App() {
     setView("record");
   }
 
-  // Open a just-created transcript in the editor and save it at once.
-  async function openNewTranscript(
-    { transcript, speakersLabelled, note }: NewTranscript,
-    path: string,
-    newNotes = "",
-    fromRecording = false,
-  ) {
-    // Build the editor state once and reuse it for both the live history and
-    // the saved copy, so the persisted session matches what is on screen.
-    const editorState = loadTranscript(transcript);
-    setHistory(initHistory(editorState));
-    setDiarized(speakersLabelled);
-    notesRef.current = newNotes;
-    setNotes(newNotes);
-    setReviewTab(newNotes ? "notes" : "transcript");
-    setTranscriptNote(note);
-    notesFileRef.current = fromRecording ? path : null;
-    setAudioSrc(convertFileSrc(path));
-    setAudioProblem(null);
-    setSelection([]);
-    const meta = {
-      id: newId(),
-      createdAt: new Date().toISOString(),
-      audioPath: path,
-      audioFilename: basename(path),
-      diarized: speakersLabelled,
-    };
-    setCurrentSessionMeta(meta);
-    setStatus("idle");
+  // "Record more": record on at the end of the open transcript's recording.
+  async function recordMore() {
+    const meta = metaRef.current;
+    // Saved first: an edit that can't be saved keeps the transcript open.
+    if (!meta || !(await flushPendingSave())) return;
+    const length = await invoke<number | null>("recording_duration", { path: meta.audioPath }).catch(
+      () => null,
+    );
+    const current = stateRef.current;
+    if (metaRef.current?.id !== meta.id || !current) return;
+    setContinuing({
+      kind: "transcript",
+      audioPath: meta.audioPath,
+      title: recordingLabel(transcriptName(meta)),
+      endsAtSec: length ?? current.sentences.at(-1)?.words.at(-1)?.end ?? 0,
+      lastLines: lastLines(current),
+      notes: notesRef.current,
+      sessionId: meta.id,
+      earlier: meta.diarized ? earlierTranscript(current) : undefined,
+    });
+    setView("record");
+  }
+
+  // Run `work` on a recording left without a transcript. Nothing else starts on
+  // one meanwhile.
+  async function whileRecovering(work: () => Promise<void>) {
+    recoveringRef.current = true;
+    setRecovering(true);
+    setRecoveryError(null);
+    try {
+      await work();
+    } finally {
+      recoveringRef.current = false;
+      setRecovering(false);
+    }
+  }
+
+  // "Continue recording", on a recording Folio closed during.
+  async function continueInterrupted(recording: InterruptedRecording) {
+    const { audioPath } = recording;
+    if (recoveringRef.current || recordingActive) return;
+    await whileRecovering(async () => {
+      try {
+        if (!(await flushPendingSave())) {
+          setView("transcribe");
+          return;
+        }
+        const typed = await recoverNotes(audioPath);
+        openingRef.current += 1;
+        setContinuing({
+          kind: "interrupted",
+          audioPath,
+          title: recordingLabel(recording.name),
+          endsAtSec: recording.durationSec,
+          lastLines: lastLines(loadTranscript({ segments: recording.lastSegments ?? [] })),
+          notes: typed ?? "",
+        });
+        setView("record");
+      } catch (e) {
+        setRecoveryError({ audioPath, message: `Couldn't continue it: ${String(e)}` });
+      }
+    });
+  }
+
+  // Cancelled, or the new part discarded: back to where it was chosen.
+  function cancelContinuing() {
+    const back = continuing?.kind === "transcript" ? "transcribe" : "library";
+    setContinuing(null);
+    setView(back);
+    if (back === "library") refreshInterrupted();
+  }
+
+  function recordingChanged(active: boolean, finishing: boolean) {
+    recordingRef.current.active = active;
+    recordingRef.current.finishing = finishing;
+    setRecordingActive(active);
+    if (!active) setLeaveBlocked(false);
+  }
+
+  // Stop was pressed and the transcript made: save it, then close Folio if
+  // that is what it was stopped for.
+  async function recordingFinished(recorded: FinishedRecording) {
+    const { audioPath } = recorded;
+    const joined = recorded.joins?.at(-1);
+    // Opening the transcript takes the Record page away before it can say so.
+    recordingChanged(false, false);
+    setContinuing(null);
+    // It is open now, so it isn't offered as interrupted any more.
+    setInterrupted((list) => list.filter((r) => r.audioPath !== audioPath));
     setView("transcribe");
-    await persist(meta, editorState, newNotes);
+    const saved =
+      continuing?.kind === "transcript"
+        ? await addToTranscript(recorded, stateRef.current, recorded.notes)
+        : await openNewTranscript(recorded, audioPath, {
+            notes: recorded.notes,
+            news:
+              joined &&
+              ((state) =>
+                closedNews(
+                  joined.atSec,
+                  joined.resumedAt,
+                  // With nothing said since, there is no line to point to.
+                  state.sentences.some((s) => s.resumedAt === joined.resumedAt),
+                )),
+          });
+    if (quittingRef.current !== "saving") return;
+    // If it couldn't be saved, stay open: the header says so.
+    if (saved) quitApp();
+    else setQuitting(null);
+  }
+
+  // Open a just-created transcript in the editor and save it at once. `made`
+  // comes with a recording Folio made. Returns whether it was saved.
+  function openNewTranscript(
+    result: RecordedTranscript,
+    path: string,
+    made?: { notes: string; news?: (state: EditorState) => TranscriptNews },
+  ): Promise<boolean> {
+    const { speakersLabelled, note } = result;
+    const editorState = continuedState(result);
+    setDiarized(speakersLabelled);
+    setSelection([]);
+    setView("transcribe");
+    return showAndSave(
+      {
+        id: newId(),
+        createdAt: new Date().toISOString(),
+        audioPath: path,
+        audioFilename: basename(path),
+        diarized: speakersLabelled,
+        ownRecording: made !== undefined,
+      },
+      editorState,
+      { notes: made?.notes ?? "", note, news: made?.news?.(editorState) ?? null },
+    );
   }
 
   async function chooseRecordings() {
@@ -627,7 +957,11 @@ export default function App() {
   async function createTranscript() {
     if (!selectedPath || !asrModel) return;
     const path = selectedPath;
-    await transcribeAndOpen(path, transcribeOptions(asrModel), (r) => openNewTranscript(r, path));
+    const options = transcribeOptions(asrModel);
+    await transcribeAndOpen(
+      () => transcribeWithProgress(path, options, setProgress),
+      (r) => openNewTranscript(r, path),
+    );
   }
 
   // Several recordings: transcribe them one at a time into Transcripts.
@@ -647,21 +981,26 @@ export default function App() {
     };
   }
 
-  // Transcribe a recording that has no transcript, with its notes, and open it.
+  // Open a recording Folio closed during, with its notes: from the transcript
+  // saved while it was made, or if there is none by transcribing it.
   async function recoverRecording(recording: InterruptedRecording) {
     const path = recording.audioPath;
+    const saved = hasSavedTranscript(recording);
+    const failed = saved ? "Couldn't open it" : "Couldn't recover it";
     if (recoveringRef.current || transcribing || recordingActive) return;
     if (!asrModel) {
       setRecoveryError({
         audioPath: path,
-        message: "Couldn't recover it: install a verified transcription model first, on the Models page.",
+        message: `${failed}: install a verified transcription model first, on the Models page.`,
       });
       return;
     }
-    recoveringRef.current = true;
-    setRecovering(true);
-    setRecoveryError(null);
-    try {
+    if (recording.sessionId) {
+      // Opening its transcript puts what was being added on the end.
+      await openSession(recording.sessionId);
+      return;
+    }
+    await whileRecovering(async () => {
       if (!(await flushPendingSave())) {
         setView("transcribe");
         return;
@@ -673,61 +1012,55 @@ export default function App() {
       setView("transcribe");
       // Shown as progress, so Import and Record wait for this recovery too.
       setProgress({ fraction: 0, label: "Preparing the recording…" });
-      let notes = "";
+      let notes: string;
       try {
-        notes = (await invoke<{ notes: string }>("recover_recording", { audioPath: path })).notes;
+        notes = (await recoverNotes(path)) ?? "";
       } catch (e) {
         setProgress(null);
-        setRecoveryError({ audioPath: path, message: `Couldn't recover it: ${String(e)}` });
+        setRecoveryError({ audioPath: path, message: `${failed}: ${String(e)}` });
         return;
       }
-      const done = await transcribeAndOpen(path, transcribeOptions(asrModel), (r) =>
-        openNewTranscript(
-          { ...r, note: r.note ? `${RECOVERED_NOTE} ${r.note}` : RECOVERED_NOTE },
-          path,
-          notes,
-          true,
-        ),
+      const transcribe = saved ? openInterrupted : transcribeWithProgress;
+      const done = await transcribeAndOpen<RecordedTranscript>(
+        () => transcribe(path, transcribeOptions(asrModel), setProgress),
+        (r) =>
+          saved
+            ? openNewTranscript(r, path, { notes, news: () => closedNews(recording.durationSec) })
+            : openNewTranscript(
+                { ...r, note: r.note ? `${RECOVERED_NOTE} ${r.note}` : RECOVERED_NOTE },
+                path,
+                { notes },
+              ),
       );
       if (done) setInterrupted((list) => list.filter((r) => r.audioPath !== path));
-    } finally {
-      recoveringRef.current = false;
-      setRecovering(false);
-    }
+    });
   }
 
   async function deleteInterrupted(recording: InterruptedRecording) {
     if (recoveringRef.current) return;
-    recoveringRef.current = true;
-    setRecovering(true);
-    setRecoveryError(null);
-    try {
-      await invoke("delete_interrupted_recording", { audioPath: recording.audioPath });
-      setInterrupted((list) => list.filter((r) => r.audioPath !== recording.audioPath));
-    } catch (e) {
-      setRecoveryError({
-        audioPath: recording.audioPath,
-        message: `Couldn't delete it: ${String(e)}`,
-      });
-    } finally {
-      recoveringRef.current = false;
-      setRecovering(false);
-    }
+    const { audioPath } = recording;
+    await whileRecovering(async () => {
+      try {
+        await invoke("delete_interrupted_recording", { audioPath });
+        setInterrupted((list) => list.filter((r) => r.audioPath !== audioPath));
+      } catch (e) {
+        setRecoveryError({ audioPath, message: `Couldn't delete it: ${String(e)}` });
+      }
+    });
   }
 
-  // Transcribe `path` with progress shown, then hand the result to `open`.
-  // Returns whether it got that far; errors go to the status line.
-  async function transcribeAndOpen(
-    path: string,
-    options: TranscribeOptions,
-    open: (result: NewTranscript) => Promise<void>,
+  // Make a transcript with progress shown, then hand it to `open`. Returns
+  // whether it got that far; errors go to the status line.
+  async function transcribeAndOpen<T extends NewTranscript>(
+    transcribe: () => Promise<T>,
+    open: (result: T) => Promise<unknown>,
   ): Promise<boolean> {
     setHistory(null);
     setCurrentSessionMeta(null);
     setStatus("transcribing…");
     setProgress({ fraction: 0, label: "Starting…" });
     try {
-      const result = await transcribeWithProgress(path, options, setProgress);
+      const result = await transcribe();
       // The backend timed this run; pick up the refined estimate.
       refreshDevice();
       await open(result);
@@ -749,19 +1082,19 @@ export default function App() {
     !encryptionDismissed;
   const reviewing = view === "transcribe" && state !== null;
   const heading = HEADINGS[view];
-  const transcriptTitle =
-    currentSessionMeta?.audioFilename.replace(/\.[^.]+$/, "") || "Draft transcript";
+  const transcriptTitle = currentSessionMeta ? transcriptName(currentSessionMeta) : "Draft transcript";
   const errorMessage = status.startsWith("error")
     ? status.replace(/^error[^:]*:\s*/, "")
     : null;
 
   return (
-    <div className="app-shell">
+    <>
+    <div className="app-shell" inert={quitting !== null}>
       {/* An open transcript belongs to Transcripts, not to Import recording. */}
       <Sidebar view={reviewing ? "library" : view} onNavigate={navigate} />
       <TitleBar />
 
-      <main className={reviewing ? "app-main transcript-workspace" : "app-main"}>
+      <main ref={mainRef} className={reviewing ? "app-main transcript-workspace" : "app-main"}>
         <SaveAnnouncer status={saveStatus} />
         {reviewing ? (
           <header className="draft-header">
@@ -779,6 +1112,11 @@ export default function App() {
               </div>
             </div>
             <div className="draft-header-actions">
+              {currentSessionMeta?.ownRecording && !audioProblem && (
+                <Button onClick={() => void recordMore()}>
+                  <MicrophoneIcon /> Record more
+                </Button>
+              )}
               <Button onClick={() => void startImport()}>Import another</Button>
               <Button
                 variant="danger"
@@ -813,10 +1151,13 @@ export default function App() {
         )}
 
         <InterruptedRecordings
-          recordings={interrupted}
+          recordings={interrupted.filter(
+            (r) => !(view === "record" && r.audioPath === continuing?.audioPath),
+          )}
           busy={transcribing || recordingActive || recovering}
           error={recoveryError}
-          onRecover={(r) => void recoverRecording(r)}
+          onOpen={(r) => void recoverRecording(r)}
+          onContinue={(r) => void continueInterrupted(r)}
           onDelete={(r) => void deleteInterrupted(r)}
         />
 
@@ -985,6 +1326,15 @@ export default function App() {
                       {errorMessage}
                     </Banner>
                   )}
+                  {transcriptNews && (
+                    <Banner
+                      variant={transcriptNews.variant}
+                      role="status"
+                      style={{ marginTop: "var(--space-3)" }}
+                    >
+                      {transcriptNews.text}
+                    </Banner>
+                  )}
                   {transcriptNote && (
                     <Banner variant="warning" role="status" style={{ marginTop: "var(--space-3)" }}>
                       {transcriptNote}
@@ -1072,16 +1422,20 @@ export default function App() {
               onSpeakerCount={setSpeakerCount}
               leaveBlocked={leaveBlocked}
               importRunning={transcribing}
-              onActiveChange={(active) => {
-                setRecordingActive(active);
-                if (!active) setLeaveBlocked(false);
-              }}
+              onActiveChange={recordingChanged}
               device={device}
               hintDismissed={recordHintDismissed}
               onDismissHint={() => setRecordHintDismissed(true)}
-              onFinished={(r: FinishedRecording) =>
-                void openNewTranscript(r, r.audioPath, r.notes, true)
-              }
+              onFinished={(r: FinishedRecording) => void recordingFinished(r)}
+              continuing={continuing}
+              onCancelContinuing={cancelContinuing}
+              request={recordRequest}
+              onRequestHandled={() => setRecordRequest(null)}
+              onStopFailed={() => setQuitting(null)}
+              onElapsed={(seconds) => {
+                recordingRef.current.elapsedS = seconds;
+              }}
+              onProgress={setStopProgress}
             />
           ) : view === "models" ? (
             <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
@@ -1089,11 +1443,43 @@ export default function App() {
             <Library
               onOpen={(id) => void openSession(id)}
               onImport={() => void startImport()}
+              onRemove={removeTranscript}
               changes={librarySaves}
             />
           )}
         </div>
       </main>
     </div>
+    {quitting && (
+      <QuitDialog
+        step={quitting}
+        elapsedS={recordingRef.current.elapsedS}
+        progress={stopProgress}
+        onKeepRecording={() => setQuitting(null)}
+        onStopAndQuit={() => {
+          setQuitting("saving");
+          requestRecord("stop");
+        }}
+        onQuitNow={() => void invoke("quit_now")}
+      />
+    )}
+    </>
+  );
+}
+
+function MicrophoneIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    >
+      <rect x="4.5" y="1" width="5" height="8" rx="2.5" />
+      <path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2" />
+    </svg>
   );
 }

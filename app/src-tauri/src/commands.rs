@@ -1,11 +1,13 @@
 //! Tauri IPC commands for transcription. In-process and CPU-only: audio never
 //! leaves the machine and no network call is made.
 
+use std::collections::{BTreeMap, HashMap};
+
 use engine::{
     decode_to_16k_mono_with_progress, merge, AsrSegment, Diarizer, EngineConfig, SherpaEngine,
-    TranscriptionEngine,
+    SpeakerSpan, TranscriptionEngine, UNKNOWN_SPEAKER,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use crate::models;
@@ -93,16 +95,87 @@ fn diarizer_for(
 }
 
 /// Diarize `samples` with `diarizer` (from [`speaker_diarizer`]) and attach
-/// speakers to the transcribed `segments`.
+/// speakers to the transcribed `segments`. When those go on the end of an
+/// `earlier` transcript, its speakers keep their labels.
 pub(crate) fn label_speakers(
     diarizer: &Diarizer,
     samples: &[f32],
     sample_rate: u32,
     segments: &[AsrSegment],
     num_speakers: Option<u32>,
+    earlier: Option<&EarlierTranscript>,
 ) -> anyhow::Result<engine::Transcript> {
     let spans = diarizer.diarize(samples, sample_rate, num_speakers)?;
-    Ok(merge::merge(segments, &spans))
+    Ok(match earlier {
+        Some(earlier) => carry_speakers(earlier, &spans, segments),
+        None => merge::merge(segments, &spans),
+    })
+}
+
+/// When a word of a saved transcript was said, and the speaker it has there.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpokenWord {
+    start: f64,
+    end: f64,
+    speaker: String,
+}
+
+/// The speakers of a saved transcript that is being added to.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EarlierTranscript {
+    words: Vec<SpokenWord>,
+    /// Speakers the person has named, even if no word is theirs any more: a new
+    /// voice mustn't take their number, and with it their name.
+    named: Vec<String>,
+}
+
+/// Attach speakers to `added`, the new end of the `earlier` transcript. `spans`
+/// come from diarizing the whole recording again, so their labels are unrelated
+/// to the transcript's: each voice takes the earlier speaker it overlaps most,
+/// and one not heard before gets the next number.
+pub(crate) fn carry_speakers(
+    earlier: &EarlierTranscript,
+    spans: &[SpeakerSpan],
+    added: &[AsrSegment],
+) -> engine::Transcript {
+    let mut transcript = merge::merge(added, spans);
+    let EarlierTranscript { words, named } = earlier;
+    let number = |label: &str| label.strip_prefix("SPEAKER_").and_then(|n| n.parse::<usize>().ok());
+    let taken = words.iter().map(|w| &w.speaker).chain(named);
+    let mut next = taken.filter_map(|label| number(label)).max().map_or(0, |n| n + 1);
+    let mut carried: HashMap<String, String> = HashMap::new();
+    let mut carry = |label: &mut Option<String>| {
+        let Some(voice) = label.as_mut().filter(|voice| *voice != UNKNOWN_SPEAKER) else { return };
+        let speaker = carried.entry(voice.clone()).or_insert_with(|| {
+            earlier_speaker(voice, spans, words).unwrap_or_else(|| {
+                next += 1;
+                format!("SPEAKER_{:02}", next - 1)
+            })
+        });
+        voice.clone_from(speaker);
+    };
+    for segment in &mut transcript.segments {
+        segment.words.iter_mut().for_each(|word| carry(&mut word.speaker));
+        carry(&mut segment.speaker);
+    }
+    transcript
+}
+
+/// The speaker whose `earlier` words `voice` overlaps most, if it overlaps any.
+/// Ties go to the smallest label.
+fn earlier_speaker(voice: &str, spans: &[SpeakerSpan], earlier: &[SpokenWord]) -> Option<String> {
+    let mut overlaps: BTreeMap<&str, f64> = BTreeMap::new();
+    for span in spans.iter().filter(|span| span.speaker == voice) {
+        for word in earlier.iter().filter(|word| word.speaker != UNKNOWN_SPEAKER) {
+            let overlap = word.end.min(span.end) - word.start.max(span.start);
+            if overlap > 0.0 {
+                *overlaps.entry(&word.speaker).or_default() += overlap;
+            }
+        }
+    }
+    // Backwards, because `max_by` keeps the last of equals.
+    let most = overlaps.into_iter().rev().max_by(|a, b| a.1.total_cmp(&b.1));
+    most.map(|(speaker, _)| speaker.to_string())
 }
 
 /// Map a frontend model name to an [`engine::AsrModel`], falling back to the
@@ -249,7 +322,7 @@ pub async fn transcribe(
             sherpa.transcribe(&samples, sample_rate, &progress).map_err(|e| e.to_string())?;
         let label = diarize.then_some(|| {
             let diarizer = speaker_diarizer(&run_app, cfg.num_threads)?;
-            label_speakers(&diarizer, &samples, sample_rate, &segments, num_speakers)
+            label_speakers(&diarizer, &samples, sample_rate, &segments, num_speakers, None)
         });
         let result = finish_transcript(&run_app, &segments, label, Vec::new());
         crate::device::record_run(
@@ -273,6 +346,61 @@ mod tests {
     use crate::models::tests::{broken_speaker_pack, copy_fixture_pack, fixtures_context, unique_tmp};
     use modelpack::PublicKey;
     use std::path::Path;
+
+    fn spoken(start: f64, end: f64, speaker: &str) -> SpokenWord {
+        SpokenWord { start, end, speaker: speaker.into() }
+    }
+
+    fn span(speaker: &str, start: f64, end: f64) -> SpeakerSpan {
+        SpeakerSpan { speaker: speaker.into(), start, end }
+    }
+
+    fn added(word: &str, start: f64, end: f64) -> AsrSegment {
+        let word = engine::Word { word: word.into(), start, end, speaker: None, original: None };
+        AsrSegment { start, end, text: word.word.clone(), words: vec![word] }
+    }
+
+    /// The transcript so far: SPEAKER_00 to 10 s, then SPEAKER_01 to 20 s.
+    fn two_speakers() -> EarlierTranscript {
+        EarlierTranscript {
+            words: vec![spoken(0.0, 10.0, "SPEAKER_00"), spoken(10.0, 20.0, "SPEAKER_01")],
+            named: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_voice_heard_before_the_join_keeps_its_speaker() {
+        // Labelled again, the same voice has another label.
+        let spans = [span("SPEAKER_01", 0.0, 9.0), span("SPEAKER_00", 11.0, 20.0), span("SPEAKER_01", 21.0, 25.0)];
+
+        let transcript = carry_speakers(&two_speakers(), &spans, &[added("Actually,", 21.5, 22.0)]);
+
+        assert_eq!(transcript.segments[0].words[0].speaker.as_deref(), Some("SPEAKER_00"));
+        assert_eq!(transcript.segments[0].speaker.as_deref(), Some("SPEAKER_00"));
+    }
+
+    #[test]
+    fn a_voice_not_heard_before_the_join_gets_a_new_number() {
+        let spans = [span("SPEAKER_00", 0.0, 10.0), span("SPEAKER_01", 10.0, 20.0), span("SPEAKER_03", 21.0, 25.0)];
+
+        let transcript = carry_speakers(&two_speakers(), &spans, &[added("Hello,", 21.5, 22.0)]);
+
+        assert_eq!(transcript.segments[0].words[0].speaker.as_deref(), Some("SPEAKER_02"));
+    }
+
+    #[test]
+    fn a_new_voice_never_takes_the_name_of_a_speaker_left_without_words() {
+        // SPEAKER_01 was named, then every word of theirs was given to SPEAKER_00.
+        let earlier = EarlierTranscript {
+            words: vec![spoken(0.0, 20.0, "SPEAKER_00")],
+            named: vec!["SPEAKER_01".into()],
+        };
+        let spans = [span("SPEAKER_00", 0.0, 20.0), span("SPEAKER_01", 21.0, 25.0)];
+
+        let transcript = carry_speakers(&earlier, &spans, &[added("Hello,", 21.5, 22.0)]);
+
+        assert_eq!(transcript.segments[0].words[0].speaker.as_deref(), Some("SPEAKER_02"));
+    }
 
     /// The speaker step's note says why a transcript has no speakers: the pack
     /// isn't installed, or it couldn't be used.

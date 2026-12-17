@@ -39,7 +39,7 @@ beforeEach(() => {
 
 describe("Library", () => {
   it("lists transcripts with mode and audio availability", async () => {
-    render(<Library onOpen={() => {}} onImport={() => {}} />);
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
 
     expect(await screen.findByText("client-interview.m4a")).toBeInTheDocument();
     expect(screen.getByText("witness-statement.wav")).toBeInTheDocument();
@@ -49,7 +49,7 @@ describe("Library", () => {
   });
 
   it("filters transcripts by filename", async () => {
-    render(<Library onOpen={() => {}} onImport={() => {}} />);
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
     await screen.findByText("client-interview.m4a");
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search transcripts" }), {
@@ -62,7 +62,7 @@ describe("Library", () => {
 
   it("starts the import flow from the primary action", async () => {
     const onImport = vi.fn();
-    render(<Library onOpen={() => {}} onImport={onImport} />);
+    render(<Library onOpen={() => {}} onImport={onImport} onRemove={async () => {}} />);
     await screen.findByText("client-interview.m4a");
 
     fireEvent.click(screen.getByRole("button", { name: "Import recording" }));

@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { Transcript } from "@core/types";
+import { liveJoinLabel } from "./continued";
+import type { Continuing, Join, Line, RecordedTranscript } from "./continued";
 import { mmss } from "./format";
-import { progressView } from "./progress";
-import type { Progress, ProgressView } from "./progress";
+import { withProgress } from "./progress";
+import type { ProgressView } from "./progress";
 import SpeakerBar from "./SpeakerBar";
 import { requestedSpeakers } from "./SpeakerOptions";
 import { Banner, Button } from "./ui";
@@ -49,9 +51,18 @@ interface StartedRecording {
   audioPath: string;
   /** The system was asked to stay awake while recording (macOS and Windows). */
   keepsAwake: boolean;
+  /** Where in the recording it was picked up again, when it was. */
+  resumedAtSec?: number | null;
 }
 
-/** What `stop_recording` and `transcribe` return. */
+/** Something the Record page is asked to do from outside it (quitting, the tray). */
+export interface RecordRequest {
+  kind: "start" | "pause" | "resume" | "stop";
+  /** Each request has its own: the page acts once per id. */
+  id: number;
+}
+
+/** What `transcribe` returns, and `stop_recording` as part of its result. */
 export interface NewTranscript {
   transcript: Transcript;
   speakersLabelled: boolean;
@@ -62,7 +73,7 @@ export interface NewTranscript {
 }
 
 /** What a finished recording hands to the transcript view. */
-export interface FinishedRecording extends NewTranscript {
+export interface FinishedRecording extends RecordedTranscript {
   audioPath: string;
   notes: string;
 }
@@ -97,6 +108,51 @@ const NO_WARNINGS: Warnings = { silent: false, narrowband: false };
 
 type Phase = "idle" | "starting" | "recording" | "paused" | "stopping" | "discarding";
 
+/** One thing said, with its time. */
+function LiveLine({ line, earlier = false }: { line: Line; earlier?: boolean }) {
+  return (
+    <p className={earlier ? "live-utterance earlier" : "live-utterance"}>
+      <span className="tabular live-time">{mmss(line.start)}</span>
+      <span>{line.text}</span>
+    </p>
+  );
+}
+
+/**
+ * Everything said so far, under what came before if the recording was picked up
+ * again. The microphone's level changes ten times a second; this only renders
+ * when something is said.
+ */
+const LiveLines = memo(function LiveLines({
+  utterances,
+  continuing,
+  join,
+}: {
+  utterances: Utterance[];
+  continuing: Continuing | null;
+  join: Join | null;
+}) {
+  // Anything said before the recording was picked up again goes above the line
+  // that marks it, with the last lines from then.
+  const before = join ? utterances.filter((u) => u.start < join.atSec) : [];
+  const since = join ? utterances.filter((u) => u.start >= join.atSec) : utterances;
+  return (
+    <>
+      {continuing && join && (
+        <>
+          {[...continuing.lastLines, ...before].map((line, i) => (
+            <LiveLine key={`${line.start}-${i}`} line={line} earlier />
+          ))}
+          <div className="join-line">{liveJoinLabel(continuing.kind, join)}</div>
+        </>
+      )}
+      {since.map((u, i) => (
+        <LiveLine key={`${u.start}-${i}`} line={u} />
+      ))}
+    </>
+  );
+});
+
 export default function Record({
   asrModel,
   modelsChecked,
@@ -113,6 +169,13 @@ export default function Record({
   device,
   hintDismissed,
   onDismissHint,
+  continuing,
+  onCancelContinuing,
+  request,
+  onRequestHandled,
+  onStopFailed,
+  onElapsed,
+  onProgress,
 }: {
   asrModel: string | null;
   modelsChecked: boolean;
@@ -126,12 +189,25 @@ export default function Record({
   leaveBlocked: boolean;
   /** An imported file is still being transcribed. */
   importRunning: boolean;
-  onActiveChange: (active: boolean) => void;
+  /** `finishing`: Stop was pressed, and the transcript is still being made. */
+  onActiveChange: (active: boolean, finishing: boolean) => void;
   onFinished: (recording: FinishedRecording) => void;
   /** This computer's tier; null while the check is still running. */
   device: DeviceProfile | null;
   hintDismissed: boolean;
   onDismissHint: () => void;
+  /** Record on at the end of this recording, rather than start a new one. */
+  continuing: Continuing | null;
+  /** Leave that recording as it was: cancelled, or the new part discarded. */
+  onCancelContinuing: () => void;
+  /** Acted on once per id, as soon as it can be. */
+  request: RecordRequest | null;
+  onRequestHandled: () => void;
+  /** Stop made no transcript. The page says why, and the recording is kept. */
+  onStopFailed: () => void;
+  onElapsed: (seconds: number) => void;
+  /** How far Stop has got. */
+  onProgress: (progress: ProgressView | null) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [utterances, setUtterances] = useState<Utterance[]>([]);
@@ -149,6 +225,8 @@ export default function Record({
   const notesRef = useRef("");
   const [notesError, setNotesError] = useState<string | null>(null);
   const notesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The last save of this recording's notes file, done or not; null when there was none.
+  const notesSave = useRef<Promise<void> | null>(null);
   const audioPathRef = useRef<string | null>(null);
   const unlistenRef = useRef<UnlistenFn[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -159,16 +237,51 @@ export default function Record({
   const [live, setLive] = useState<keyof typeof LIVE_EMPTY>("loading");
   const [keepsAwake, setKeepsAwake] = useState(false);
   const [slept, setSlept] = useState<Slept | null>(null);
+  // Where and when this recording was picked up again, if it was.
+  const [join, setJoin] = useState<Join | null>(null);
+  const adding = continuing?.kind === "transcript";
+  const continuingTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const handledRequest = useRef<number | null>(null);
   const startButtonRef = useRef<HTMLButtonElement | null>(null);
   const statusRef = useRef<HTMLElement | null>(null);
   // Where focus goes once the next screen is up: the card that held it has gone.
   const focusNext = useRef<RefObject<HTMLElement | null> | null>(null);
 
   const active = phase !== "idle";
+  const finishing = phase === "stopping";
 
   useEffect(() => {
-    onActiveChange(active);
-  }, [active]); // onActiveChange is a fresh closure each render; only changes matter
+    onActiveChange(active, finishing);
+  }, [active, finishing]); // onActiveChange is a fresh closure each render; only changes matter
+
+  useEffect(() => {
+    onElapsed(level.elapsedS);
+  }, [level.elapsedS]);
+
+  useEffect(() => {
+    onProgress(progress);
+  }, [progress]);
+
+  // The button that opened this has gone with its page: start from the title.
+  useEffect(() => {
+    continuingTitleRef.current?.focus();
+  }, [continuing]);
+
+  useEffect(() => {
+    if (!request || request.id === handledRequest.current) return;
+    // Wait until it can be acted on: Start needs the model check, and the rest
+    // a microphone that has finished opening.
+    if (phase === "starting" || !modelsChecked) return;
+    handledRequest.current = request.id;
+    onRequestHandled();
+    if (request.kind === "start") {
+      if (!importRunning) void start();
+    } else if (request.kind === "stop") {
+      if (phase === "recording" || phase === "paused") void stop();
+    } else if (phase === (request.kind === "pause" ? "recording" : "paused")) {
+      void togglePause();
+    }
+  }, [request, phase, modelsChecked]); // acts once per request, when the page is ready for it
 
   useEffect(() => () => stopListening(), []);
 
@@ -211,12 +324,14 @@ export default function Record({
     setProgress(null);
     setTab("transcript");
     notesRef.current = "";
+    notesSave.current = null;
     setNotes("");
     setNotesError(null);
     setOpeningSlow(false);
     setLive("loading");
     setKeepsAwake(false);
     setSlept(null);
+    setJoin(null);
     setPhase("idle");
   }
 
@@ -241,7 +356,7 @@ export default function Record({
     notesTimer.current = null;
     const audioPath = audioPathRef.current;
     if (!audioPath) return;
-    invoke("save_recording_notes", { audioPath, text: notesRef.current }).then(
+    notesSave.current = invoke("save_recording_notes", { audioPath, text: notesRef.current }).then(
       () => setNotesError(null),
       (e) => setNotesError(String(e)),
     );
@@ -269,8 +384,18 @@ export default function Record({
       ]);
       const started = await invoke<StartedRecording>("start_recording", {
         model: asrModel,
+        continueFrom: continuing?.audioPath,
+        addTo: continuing?.kind === "transcript" ? continuing.sessionId : undefined,
       });
       audioPathRef.current = started.audioPath;
+      if (continuing) {
+        const atSec = started.resumedAtSec ?? continuing.endsAtSec;
+        setJoin({ atSec, resumedAt: new Date().toISOString() });
+        // The clock carries on from there, even before the first level arrives.
+        setLevel((l) => (l.elapsedS > 0 ? l : { ...l, elapsedS: atSec }));
+        notesRef.current = continuing.notes;
+        setNotes(continuing.notes);
+      }
       if (openingTimer.current) clearTimeout(openingTimer.current);
       setKeepsAwake(started.keepsAwake);
       focusNext.current = statusRef;
@@ -298,18 +423,20 @@ export default function Record({
     setConfirmDiscard(false);
     // Back up what was typed just before Stop; typing can carry on while it finishes.
     flushNotes();
-    const startedAt = Date.now();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
+    // What goes on the end of a transcript has speakers if the rest does.
+    const options =
+      continuing?.kind === "transcript"
+        ? { diarize: continuing.earlier !== undefined, earlier: continuing.earlier }
+        : {
+            diarize: detectSpeakers,
+            numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
+          };
     try {
-      unlistenRef.current.push(
-        await listen<Progress>("transcribe-progress", (e) =>
-          setProgress(progressView(e.payload, (Date.now() - startedAt) / 1000)),
-        ),
+      const stopped = await withProgress(
+        () => invoke<RecordedTranscript>("stop_recording", options),
+        setProgress,
       );
-      const stopped = await invoke<NewTranscript>("stop_recording", {
-        diarize: detectSpeakers,
-        numSpeakers: requestedSpeakers(detectSpeakers, speakerCount),
-      });
       const finished: FinishedRecording = { ...stopped, audioPath, notes: notesRef.current };
       reset();
       onFinished(finished);
@@ -319,6 +446,7 @@ export default function Record({
       focusNext.current = startButtonRef;
       reset();
       setError(String(e));
+      onStopFailed();
     }
   }
 
@@ -329,8 +457,11 @@ export default function Record({
     notesTimer.current = null;
     focusNext.current = startButtonRef;
     try {
+      // A save still on its way would bring the discarded notes back.
+      if (notesSave.current) await notesSave.current;
       await invoke("discard_recording");
       reset();
+      if (continuing) onCancelContinuing();
     } catch (e) {
       reset();
       setError(String(e));
@@ -345,6 +476,92 @@ export default function Record({
   );
 
   const starting = phase === "starting";
+  const noModel = (
+    <Banner variant="warning" role="status" style={{ marginBottom: "var(--space-4)" }}>
+      A verified transcription model must be installed before recording.{" "}
+      <Button size="sm" onClick={onOpenModels} style={{ marginLeft: "var(--space-2)" }}>
+        Open Models &amp; settings
+      </Button>
+    </Banner>
+  );
+  const tellEveryone = (
+    <Banner variant="info" role="note" style={{ marginBottom: "var(--space-4)" }}>
+      Tell everyone present that you are recording.
+    </Banner>
+  );
+  const waitForImport = importRunning && (
+    <Banner variant="info" role="note" style={{ marginBottom: "var(--space-4)" }}>
+      An imported recording is still being transcribed. You can record when it finishes.
+    </Banner>
+  );
+  // Start stays put while Folio gets ready, so focus stays on it.
+  const startButton = (
+    <Button
+      variant="primary"
+      ref={startButtonRef}
+      onClick={() => void start()}
+      disabled={!modelsChecked || importRunning}
+      aria-disabled={starting || undefined}
+    >
+      {starting && <span className="spinner" aria-hidden="true" />}
+      {starting
+        ? "Starting…"
+        : !modelsChecked
+          ? "Checking transcription model…"
+          : continuing?.kind === "interrupted"
+            ? "Continue recording"
+            : "Start recording"}
+    </Button>
+  );
+  const startStatus = (
+    <p className="start-status" role="status">
+      {starting && (openingSlow ? `${OPENING_MESSAGE} ${OPENING_HINT}` : OPENING_MESSAGE)}
+    </p>
+  );
+  const startError = error && (
+    <Banner variant="warning" role="alert" style={{ marginBottom: "var(--space-4)" }}>
+      {error}
+    </Banner>
+  );
+
+  if (continuing && (phase === "idle" || starting)) {
+    const endsAt = mmss(continuing.endsAtSec);
+    return (
+      <>
+      {announcer}
+      <section className="import-card">
+        <h2 ref={continuingTitleRef} tabIndex={-1}>
+          {adding ? `Record more into ${continuing.title}` : `Continue ${continuing.title}`}
+        </h2>
+        <p className="card-intro">
+          {adding
+            ? `What you record now goes at the end of this transcript and its recording, from ${endsAt}.`
+            : `Folio adds to the same recording and transcript, carrying on from ${endsAt}. Your notes come too.`}
+        </p>
+        {tellEveryone}
+        {continuing.lastLines.length > 0 && (
+          <div className="earlier-lines">
+            <h3>{adding ? "Where it ends" : "Where it stopped"}</h3>
+            {continuing.lastLines.map((line) => (
+              <LiveLine key={line.start} line={line} />
+            ))}
+          </div>
+        )}
+        {waitForImport}
+        {modelsChecked && !asrModel && noModel}
+        <div className="start-actions">
+          {(asrModel || !modelsChecked) && startButton}
+          <Button variant="ghost" onClick={onCancelContinuing} disabled={starting}>
+            Cancel
+          </Button>
+        </div>
+        {startStatus}
+        {startError}
+      </section>
+      </>
+    );
+  }
+
   if (phase === "idle" || starting) {
     return (
       <>
@@ -357,17 +574,10 @@ export default function Record({
           person finishes speaking, and the recording is saved to Transcripts when you stop.
         </p>
         {modelsChecked && !asrModel ? (
-          <Banner variant="warning" role="status" style={{ marginBottom: "var(--space-4)" }}>
-            A verified transcription model must be installed before recording.{" "}
-            <Button size="sm" onClick={onOpenModels} style={{ marginLeft: "var(--space-2)" }}>
-              Open Models &amp; settings
-            </Button>
-          </Banner>
+          noModel
         ) : (
           <>
-            <Banner variant="info" role="note" style={{ marginBottom: "var(--space-4)" }}>
-              Tell everyone present that you are recording.
-            </Banner>
+            {tellEveryone}
             {asrModel && (
               <div className="model-ready">
                 <div>
@@ -383,38 +593,12 @@ export default function Record({
               speakerCount={speakerCount}
               onSpeakerCount={onSpeakerCount}
             />
-            {importRunning && (
-              <Banner variant="info" role="note" style={{ marginBottom: "var(--space-4)" }}>
-                An imported recording is still being transcribed. You can record when it
-                finishes.
-              </Banner>
-            )}
-            {/* Start stays put while Folio gets ready, so focus stays on it. */}
-            <Button
-              variant="primary"
-              ref={startButtonRef}
-              onClick={() => void start()}
-              disabled={!modelsChecked || importRunning}
-              aria-disabled={starting || undefined}
-              style={{ margin: "var(--space-5) 0 var(--space-2)" }}
-            >
-              {starting && <span className="spinner" aria-hidden="true" />}
-              {starting
-                ? "Starting…"
-                : modelsChecked
-                  ? "Start recording"
-                  : "Checking transcription model…"}
-            </Button>
-            <p className="start-status" role="status">
-              {starting && (openingSlow ? `${OPENING_MESSAGE} ${OPENING_HINT}` : OPENING_MESSAGE)}
-            </p>
+            {waitForImport}
+            <div className="start-actions">{startButton}</div>
+            {startStatus}
           </>
         )}
-        {error && (
-          <Banner variant="warning" role="alert" style={{ marginBottom: "var(--space-4)" }}>
-            {error}
-          </Banner>
-        )}
+        {startError}
       </section>
       </>
     );
@@ -429,6 +613,7 @@ export default function Record({
         : phase === "discarding"
           ? "Discarding…"
           : "Recording";
+  const nothingSaid = !utterances.some((u) => !join || u.start >= join.atSec);
 
   return (
     <>
@@ -442,10 +627,16 @@ export default function Record({
         <strong data-testid="recording-state" tabIndex={-1} ref={statusRef}>
           {stateLabel}
         </strong>
-        {deviceName && (
-          <span className="recording-device" data-testid="recording-device" title="Microphone">
-            {deviceName}
+        {continuing ? (
+          <span className="recording-device">
+            {adding ? "Adding to" : "Continuing"} {continuing.title}
           </span>
+        ) : (
+          deviceName && (
+            <span className="recording-device" data-testid="recording-device" title="Microphone">
+              {deviceName}
+            </span>
+          )
         )}
         <span className="tabular" data-testid="recording-elapsed">
           {mmss(level.elapsedS)}
@@ -491,13 +682,16 @@ export default function Record({
         </button>
       </div>
 
-      <SpeakerBar
-        labelSpeakers={detectSpeakers}
-        onLabelSpeakers={onDetectSpeakers}
-        speakerCount={speakerCount}
-        onSpeakerCount={onSpeakerCount}
-        disabled={busy}
-      />
+      {/* What is added to a transcript has speakers if the transcript does. */}
+      {!adding && (
+        <SpeakerBar
+          labelSpeakers={detectSpeakers}
+          onLabelSpeakers={onDetectSpeakers}
+          speakerCount={speakerCount}
+          onSpeakerCount={onSpeakerCount}
+          disabled={busy}
+        />
+      )}
 
       <div
         className="notes-panel"
@@ -534,18 +728,13 @@ export default function Record({
         aria-labelledby="tab-transcript"
         hidden={tab !== "transcript"}
       >
-        {utterances.length === 0 && phase !== "stopping" && (
+        <LiveLines utterances={utterances} continuing={continuing} join={join} />
+        {nothingSaid && phase !== "stopping" && (
           <p className="live-empty">
             {live === "loading" && <span className="spinner" aria-hidden="true" />}
             {LIVE_EMPTY[live]}
           </p>
         )}
-        {utterances.map((u, i) => (
-          <p key={`${u.start}-${i}`} className="live-utterance">
-            <span className="tabular live-time">{mmss(u.start)}</span>
-            <span>{u.text}</span>
-          </p>
-        ))}
         {phase === "recording" && level.speaking && (
           <p className="live-listening">Listening…</p>
         )}
@@ -565,13 +754,17 @@ export default function Record({
 
       {confirmDiscard ? (
         <div className="recording-actions" role="group" aria-label="Confirm discard">
-          <span>Delete this recording? Nothing will be saved.</span>
+          <span>
+            {continuing
+              ? "Delete what you've just recorded? The transcript stays as it was."
+              : "Delete this recording? Nothing will be saved."}
+          </span>
           {/* The safe choice comes first, where the pointer was over Discard. */}
           <Button onClick={() => setConfirmDiscard(false)} disabled={busy}>
             Keep recording
           </Button>
           <Button variant="danger" onClick={() => void discard()} disabled={busy}>
-            Delete recording
+            {continuing ? "Delete new recording" : "Delete recording"}
           </Button>
         </div>
       ) : (
@@ -580,7 +773,7 @@ export default function Record({
             {phase === "paused" ? "Resume" : "Pause"}
           </Button>
           <Button variant="primary" onClick={() => void stop()} disabled={busy}>
-            Stop and create transcript
+            {adding ? "Stop and add to transcript" : "Stop and create transcript"}
           </Button>
           <Button variant="ghost" onClick={() => setConfirmDiscard(true)} disabled={busy}>
             Discard

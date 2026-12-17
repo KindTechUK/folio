@@ -110,8 +110,9 @@ server; see `data-at-rest.md` for every platform.
 - **Input audio**: wherever the user already keeps it (read in place).
 - **Recordings made in Folio** (Record page): one WAV per recording in
   `app_data/library/recordings/`, on the BitLocker volume, written as the
-  conversation happens. The live transcript is produced in memory, utterance
-  by utterance, by the same in-process engine. See `data-at-rest.md`.
+  conversation happens. The same in-process engine transcribes it as it goes,
+  and keeps the transcript so far in a file next to the WAV until the transcript
+  is saved. See `data-at-rest.md`.
 - **Working data**: held in memory during a transcription run. The current
   engine decodes audio in memory and does not write a separate scratch/temp
   file to disk (`engine/src/decode.rs`); see `data-at-rest.md` for the honest

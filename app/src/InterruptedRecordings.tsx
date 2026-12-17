@@ -1,4 +1,6 @@
 import { useState } from "react";
+import type { Segment } from "@core/types";
+import { mmss, recordingLabel } from "./format";
 import { Banner, Button } from "./ui";
 
 // Mirrors the Rust `InterruptedRecording` returned by `list_interrupted_recordings`.
@@ -7,6 +9,20 @@ export interface InterruptedRecording {
   name: string;
   durationSec: number;
   hasNotes: boolean;
+  /**
+   * How far the transcript made while recording was saved. Null when only the
+   * audio was: the recording has to be transcribed again.
+   */
+  savedThroughSec?: number | null;
+  /** The end of that transcript. */
+  lastSegments?: Segment[];
+  /** The saved transcript it was being added to when Folio closed. */
+  sessionId?: string | null;
+}
+
+/** Whether its transcript was saved as it was made, so it can be opened or carried on. */
+export function hasSavedTranscript(recording: InterruptedRecording): boolean {
+  return recording.savedThroughSec != null;
 }
 
 /** Why recovering or deleting one recording failed. */
@@ -18,6 +34,23 @@ export interface RecoveryError {
 export const RECOVERED_NOTE =
   "Recovered from a recording that had no transcript. The last moment of audio may be missing.";
 
+/**
+ * Text trails the sound by up to half a minute (a piece is about 15 s, and the
+ * one before it may still be being transcribed). Past that, say so.
+ */
+const TRAILING_TEXT_S = 30;
+
+/** How much of a recording's transcript was saved, and its notes. */
+function savedLabel({ durationSec, savedThroughSec, hasNotes }: InterruptedRecording): string {
+  if (durationSec - (savedThroughSec ?? 0) <= TRAILING_TEXT_S) {
+    return `Its transcript ${hasNotes ? "and your notes are" : "is"} saved up to there.`;
+  }
+  return (
+    `Its transcript is saved up to ${mmss(savedThroughSec ?? 0)}. When you open it, Folio ` +
+    `transcribes the rest from the recording.${hasNotes ? " Your notes are saved too." : ""}`
+  );
+}
+
 function durationLabel(sec: number): string {
   return sec < 60 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
 }
@@ -27,17 +60,22 @@ interface Props {
   /** Recovery or deletion can't start now (e.g. a transcription is running). */
   busy: boolean;
   error: RecoveryError | null;
-  onRecover: (recording: InterruptedRecording) => void;
+  /** Open its transcript, transcribing what wasn't saved: all of it, if need be. */
+  onOpen: (recording: InterruptedRecording) => void;
+  onContinue: (recording: InterruptedRecording) => void;
   onDelete: (recording: InterruptedRecording) => void;
 }
 
 // One notice per recording left without a transcript (the app closed or
-// crashed while it was recording), offering to transcribe it or delete it.
+// crashed while it was recording). Its transcript was usually saved as it was
+// made, so it can be opened or carried on at once; if not, Folio offers to
+// transcribe it.
 export default function InterruptedRecordings({
   recordings,
   busy,
   error,
-  onRecover,
+  onOpen,
+  onContinue,
   onDelete,
 }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -52,9 +90,18 @@ export default function InterruptedRecordings({
         >
           <span className="interrupted-recording">
             <span>
-              <strong>{r.name}</strong> ({durationLabel(r.durationSec)}
-              {r.hasNotes ? ", with notes" : ""}) has no transcript. Folio may have
-              closed while it was recording.
+              {hasSavedTranscript(r) ? (
+                <>
+                  <strong>{recordingLabel(r.name)}</strong> stopped at {mmss(r.durationSec)} when
+                  Folio closed. {savedLabel(r)}
+                </>
+              ) : (
+                <>
+                  <strong>{r.name}</strong> ({durationLabel(r.durationSec)}
+                  {r.hasNotes ? ", with notes" : ""}) has no transcript. Folio may have
+                  closed while it was recording.
+                </>
+              )}
               {error?.audioPath === r.audioPath && (
                 <span className="interrupted-error" role="alert">
                   {error.message}
@@ -81,12 +128,21 @@ export default function InterruptedRecordings({
               </span>
             ) : (
               <span className="interrupted-actions">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => onRecover(r)}>
-                  Recover transcript
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => onOpen(r)}>
+                  {hasSavedTranscript(r) ? "Open transcript" : "Recover transcript"}
                 </Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(r.audioPath)}>
-                  Delete
-                </Button>
+                {/* One added to a saved transcript is opened with it, which has
+                    Record more and Delete itself. */}
+                {hasSavedTranscript(r) && !r.sessionId && (
+                  <Button size="sm" disabled={busy} onClick={() => onContinue(r)}>
+                    Continue recording
+                  </Button>
+                )}
+                {!r.sessionId && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(r.audioPath)}>
+                    Delete
+                  </Button>
+                )}
               </span>
             )}
           </span>

@@ -3,7 +3,7 @@
  * the core reducer (core/src/editor.ts).
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { JSX, KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   editParagraph,
@@ -26,6 +26,7 @@ import {
   exportTextWithDisclaimer,
 } from "./draft";
 import { saveDocx } from "./docx";
+import { joinLabel } from "./continued";
 import { displayName, mmss } from "./format";
 import { Banner, Button } from "./ui";
 import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
@@ -256,10 +257,12 @@ export default function Editor({
   const rowStarts = rows.map((r) => sentenceStarts.get(r[0]!.id) ?? 0);
   const lastRow = rows.length - 1;
   const textCol = diarized ? 2 : 1;
-  // The last paragraph has no Join.
-  const maxCol = (row: number): number => (diarized || row < lastRow ? 2 : 1);
+  /** Whether a paragraph can be joined with the next: not across where recording was picked up again. */
+  const canJoin = (row: number): boolean =>
+    row < lastRow && rows[row + 1]![0]!.resumedAt === undefined;
+  const maxCol = (row: number): number => (diarized || canJoin(row) ? 2 : 1);
 
-  /** The nearest cell there is: rows can go, and the last paragraph has no Join. */
+  /** The nearest cell there is: rows can go, and not every paragraph has a Join. */
   function clampCell({ row, col }: GridCell): GridCell {
     const r = Math.max(0, Math.min(row, lastRow));
     return { row: r, col: Math.max(0, Math.min(col, maxCol(r))) };
@@ -667,9 +670,13 @@ export default function Editor({
   function renderSpeakerCell(row: number): JSX.Element {
     const speaker = speakerOf(rows[row]![0]!);
     const name = displayName(state, speaker);
-    // The name shows where a turn starts; the turn's later sentences show a
-    // quiet mark, named for screen readers.
-    const turnStart = row === 0 || speakerOf(rows[row - 1]![0]!) !== speaker;
+    // The name shows where a turn starts, and where recording was picked up
+    // again; the turn's later sentences show a quiet mark, named for screen
+    // readers.
+    const turnStart =
+      row === 0 ||
+      rows[row]![0]!.resumedAt !== undefined ||
+      speakerOf(rows[row - 1]![0]!) !== speaker;
     return (
       <div role="gridcell" className="grid-cell grid-speaker">
         {renamingRow === row ? (
@@ -718,7 +725,7 @@ export default function Editor({
 
   /** Without speaker labels: Join, empty in the last row. */
   function renderJoinCell(row: number): JSX.Element {
-    if (row === lastRow) return <div role="gridcell" className="grid-cell" />;
+    if (!canJoin(row)) return <div role="gridcell" className="grid-cell" />;
     return (
       <div
         role="gridcell"
@@ -992,9 +999,19 @@ export default function Editor({
             // collapsed sentence keeps.
             const id = run[0]!.id;
             const start = run[0]!.words[0]?.start ?? 0;
+            // The line where recording was picked up again, above what was said
+            // next. Arrow keys pass over it; the text below is described by it.
+            const line = joinLabel(run[0]!);
             return (
+              <Fragment key={id}>
+              {line && (
+                <div role="row">
+                  <div role="gridcell" aria-colspan={3} id={`line-${id}`} className="join-line">
+                    {line}
+                  </div>
+                </div>
+              )}
               <div
-                key={id}
                 role="row"
                 className={diarized ? "grid-row speaker-row" : "grid-row"}
                 aria-rowindex={row + 1}
@@ -1016,6 +1033,7 @@ export default function Editor({
                   role="gridcell"
                   className="grid-cell paragraph"
                   data-testid={diarized ? `sentence-${id}` : "paragraph"}
+                  aria-describedby={line ? `line-${id}` : undefined}
                   {...cellProps(row, textCol)}
                   onDoubleClick={() => startEdit(row)}
                 >
@@ -1031,6 +1049,7 @@ export default function Editor({
                 </div>
                 {!diarized && renderJoinCell(row)}
               </div>
+              </Fragment>
             );
           })}
         </div>

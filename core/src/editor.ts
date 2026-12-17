@@ -28,6 +28,13 @@ export interface EditorSentence {
   words: EditorWord[];
   /** The user started a new paragraph here (`splitParagraph`), pause or not. */
   breakBefore?: true;
+  /** Recording was picked up again just before this sentence, at this time (ISO-8601). */
+  resumedAt?: string;
+  /**
+   * With `resumedAt`: how far the recording had got when Folio closed during it, in
+   * seconds. Absent when more was recorded into a finished transcript.
+   */
+  closedAtSec?: number;
 }
 
 /**
@@ -56,12 +63,12 @@ function cloneState(state: EditorState): EditorState {
   };
 }
 
-/** Load a transcript into editor state: one sentence per `splitSentences` group, ids `sent-<i>`. */
-export function loadTranscript(t: Transcript): EditorState {
+/** A transcript's sentences, one per `splitSentences` group, ids `sent-<i>` from `firstId`. */
+function sentencesOf(t: Transcript, firstId: number): EditorSentence[] {
   const flat = flattenWords(t.segments);
   const grouped = splitSentences(flat);
-  const sentences: EditorSentence[] = grouped.map((words, i) => ({
-    id: `sent-${i}`,
+  return grouped.map((words, i) => ({
+    id: `sent-${firstId + i}`,
     words: words.map((w) => ({
       text: w.text,
       start: w.start,
@@ -70,7 +77,35 @@ export function loadTranscript(t: Transcript): EditorState {
       ...(w.original != null ? { original: w.original } : {}),
     })),
   }));
-  return { sentences, renameMap: {} };
+}
+
+/** Load a transcript into editor state: one sentence per `splitSentences` group, ids `sent-<i>`. */
+export function loadTranscript(t: Transcript): EditorState {
+  return { sentences: sentencesOf(t, 0), renameMap: {} };
+}
+
+/**
+ * Put what was recorded after `state` on its end. Everything in `state` (edits, speaker
+ * names) stays as it is, and the first new sentence is marked with when recording was
+ * picked up again and, if Folio had closed, `closedAtSec`. If nothing was said in
+ * `added`, the state is unchanged.
+ */
+export function appendRecording(
+  state: EditorState,
+  added: Transcript,
+  resumedAt: string,
+  closedAtSec?: number,
+): EditorState {
+  const next = cloneState(state);
+  // Splitting gives ids like `sent-4-b`, so the count alone could collide.
+  const used = next.sentences.map((s) => Number(/^sent-(\d+)/.exec(s.id)?.[1] ?? -1));
+  const sentences = sentencesOf(added, used.reduce((a, b) => Math.max(a, b), -1) + 1);
+  if (sentences[0]) {
+    sentences[0].resumedAt = resumedAt;
+    if (closedAtSec !== undefined) sentences[0].closedAtSec = closedAtSec;
+  }
+  next.sentences.push(...sentences);
+  return next;
 }
 
 /** Tokenize free text into words: collapse whitespace, trim, drop empties. */
@@ -511,7 +546,8 @@ export function exportJSON(state: EditorState): {
  * Starts a new paragraph when the gap between the previous sentence's last-word
  * `end` and the current sentence's first-word `start` exceeds `gapSeconds`, when
  * the current paragraph already holds `maxSentences` sentences (a readable cap for
- * audio with no clear pauses), or where the user split one (`breakBefore`).
+ * audio with no clear pauses), where the user split one (`breakBefore`), or where
+ * recording was picked up again (`resumedAt`).
  * Pure: returns an array of sentence groups in document order; empty input → `[]`.
  * Sentences with no words never start a gap break on their own (treated as gap 0)
  * but still count toward the cap.
@@ -530,7 +566,8 @@ export function groupParagraphs(
     const gap =
       prevEnd !== null && firstStart !== undefined ? firstStart - prevEnd : 0;
     const tooLong = current.length >= maxSentences;
-    if (current.length > 0 && (gap > gapSeconds || tooLong || s.breakBefore)) {
+    const marked = s.breakBefore || s.resumedAt !== undefined;
+    if (current.length > 0 && (gap > gapSeconds || tooLong || marked)) {
       paragraphs.push(current);
       current = [];
     }

@@ -3,7 +3,8 @@
 //! A firm running client-confidential matters can (a) be warned when the
 //! storage volume is NOT confirmed encrypted (BitLocker on Windows) and (b)
 //! delete a transcript together with its source recording. The engine writes no
-//! temp files; the recorder writes only the recording itself (`recorder.rs`).
+//! temp files; the recorder writes the recording itself and, until its
+//! transcript is saved, its notes and record log beside it (`recorder.rs`).
 //!
 //! Everything is network-free. [`volume_encryption_status_in`] and
 //! [`delete_transcript_authorized_in`] are the unit-tested cores (never panic); the
@@ -282,9 +283,10 @@ where
         if !authorize(Some(audio), false) {
             return Err("Deletion was cancelled.".to_string());
         }
-        // Notes a crash or an earlier failed delete left beside a recording.
+        // Notes or a record log that a crash or an earlier failed delete left
+        // beside a recording.
         let _guard = crate::recorder::notes_lock();
-        let leftovers: Vec<String> = crate::recorder::notes_files(library_dir, audio)
+        let leftovers: Vec<String> = crate::recorder::files_beside(library_dir, audio)
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
@@ -326,11 +328,12 @@ where
         return Err("Deletion was cancelled.".to_string());
     }
 
-    // A recording Folio made may have notes beside it, left by a crash.
+    // A recording Folio made may have notes and a record log beside it, left
+    // by a crash.
     let _guard = crate::recorder::notes_lock();
     let mut paths = vec![canonical_audio.to_string_lossy().into_owned()];
     paths.extend(
-        crate::recorder::notes_files(library_dir, &canonical_audio)
+        crate::recorder::files_beside(library_dir, &canonical_audio)
             .iter()
             .map(|p| p.to_string_lossy().into_owned()),
     );

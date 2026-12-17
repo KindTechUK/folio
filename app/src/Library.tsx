@@ -8,11 +8,13 @@ import { Button, Chip } from "./ui";
 interface LibraryProps {
   onOpen: (id: string) => void;
   onImport: () => void;
+  /** Remove a saved transcript, not its recording. Rejects with why it couldn't. */
+  onRemove: (id: string) => Promise<void>;
   /** Changes when a transcript is saved elsewhere, to list it. */
   changes?: number;
 }
 
-export default function Library({ onOpen, onImport, changes }: LibraryProps) {
+export default function Library({ onOpen, onImport, onRemove, changes }: LibraryProps) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -46,7 +48,7 @@ export default function Library({ onOpen, onImport, changes }: LibraryProps) {
       return;
     }
     try {
-      await invoke("delete_session", { id });
+      await onRemove(id);
       await refresh();
     } catch (e) {
       setStatus(`Couldn't remove this transcript. Try again. Details: ${String(e)}`);

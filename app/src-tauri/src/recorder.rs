@@ -20,11 +20,15 @@
 //! WAV) becomes a normal transcript.
 //!
 //! The WAV header is rewritten every few seconds, so a crash leaves a playable
-//! file missing at most the last few seconds. Recordings are approved in the
-//! same registry as picked files, so "Delete transcript and audio" removes
-//! them like any other source recording.
+//! file missing at most the last few seconds. The record is saved as it is made
+//! too, in the record log ([`crate::record_log`]), so quitting or a crash keeps
+//! the transcript: opening the recording later only transcribes the last few
+//! seconds. A recording can also be picked up again, after Folio closed during
+//! it or to add to its transcript: new audio goes on the end of the same WAV.
+//! Recordings are approved in the same registry as picked files, so "Delete
+//! transcript and audio" removes them like any other source recording.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,26 +40,37 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use engine::segment::PieceCutter;
 use engine::sherpa::{PIECE_S, PIECE_SEARCH_S};
 use engine::{
-    load_wav_16k_mono, AsrSegment, EngineConfig, SherpaEngine, StreamResampler, VadProfile,
+    load_wav_16k_mono, AsrSegment, EngineConfig, SherpaEngine, StreamResampler,
+    TranscriptionEngine, VadProfile,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::{
-    finish_transcript, label_speakers, resolve_models_dir, speaker_diarizer, NewTranscript,
+    finish_transcript, label_speakers, resolve_models_dir, speaker_diarizer, EarlierTranscript,
+    NewTranscript,
 };
 use crate::keep_awake::KeepAwake;
+use crate::library::SessionRecording;
+use crate::record_log::{
+    addition, cut_back, hold, read_record_log, record_log_path, Join, RecordLog, RecordLogWriter,
+};
 use crate::system;
 
 const SAMPLE_RATE: u32 = 16_000;
 /// Rewrite the WAV header this often (in 16 kHz samples): at most this much
 /// audio is lost if the app is killed.
-const FLUSH_EVERY: usize = 5 * SAMPLE_RATE as usize;
+pub(crate) const FLUSH_EVERY: usize = 5 * SAMPLE_RATE as usize;
 /// How often the UI gets a level/elapsed update (in 16 kHz samples).
 const LEVEL_EVERY: usize = SAMPLE_RATE as usize / 10;
 /// Rebuild the recognizer after this long, at a quiet moment: memory grows
 /// slowly when one recognizer decodes hundreds of utterances (spike S1 soak).
 const RECOGNIZER_REFRESH: Duration = Duration::from_secs(30 * 60);
+
+/// How long that many samples last.
+fn seconds(samples: usize) -> f64 {
+    samples as f64 / SAMPLE_RATE as f64
+}
 
 pub(crate) fn recordings_dir(library: &Path) -> PathBuf {
     library.join("recordings")
@@ -112,6 +127,25 @@ impl RecordingFile {
         Ok((rec, path))
     }
 
+    /// Open a recording of Folio's own to add to its end. Refuses a file
+    /// outside `<library>/recordings/`, and a symlink.
+    pub(crate) fn append_to(library: &Path, path: &Path) -> Result<(Self, PathBuf), String> {
+        let canonical = own_recording(library, path)?;
+        repair_wav(&canonical, None)?;
+        let fail = |e: String| format!("cannot open {}: {e}", canonical.display());
+        let writer = hound::WavWriter::append(&canonical).map_err(|e| fail(e.to_string()))?;
+        let spec = writer.spec();
+        if (spec.channels, spec.sample_rate, spec.bits_per_sample) != (1, SAMPLE_RATE, 16) {
+            return Err(fail("it isn't in the format Folio records".into()));
+        }
+        let sync = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&canonical)
+            .map_err(|e| fail(e.to_string()))?;
+        let written = writer.len() as usize;
+        Ok((Self { writer, sync, since_flush: 0, written }, canonical))
+    }
+
     /// Append 16 kHz mono samples in `[-1, 1]`.
     pub(crate) fn append(&mut self, samples: &[f32]) -> Result<(), String> {
         for &s in samples {
@@ -162,24 +196,9 @@ impl RecordingFile {
 pub(crate) fn read_span(path: &Path, start: usize, len: usize) -> Result<Vec<f32>, String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let mut riff = [0u8; 12];
-    f.read_exact(&mut riff).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
-        return Err(format!("not a WAV file: {}", path.display()));
-    }
-    // Walk the chunks to the audio data.
-    let mut pos = 12u64;
-    let data = loop {
-        let mut head = [0u8; 8];
-        f.read_exact(&mut head).map_err(|e| format!("reading {}: {e}", path.display()))?;
-        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
-        if &head[0..4] == b"data" {
-            break pos + 8;
-        }
-        pos += 8 + size + (size & 1);
-        f.seek(SeekFrom::Start(pos)).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    };
-    f.seek(SeekFrom::Start(data + 2 * start as u64))
+    let (audio, _) =
+        wav_data_on_disk(&mut f).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    f.seek(SeekFrom::Start(audio + 2 * start as u64))
         .map_err(|e| format!("reading {}: {e}", path.display()))?;
     let mut bytes = Vec::with_capacity(2 * len);
     f.take(2 * len as u64)
@@ -194,8 +213,11 @@ pub(crate) fn read_span(path: &Path, start: usize, len: usize) -> Result<Vec<f32
 }
 
 /// The recording's path, resolved, if it is one of this app's recordings
-/// (directly inside `<library>/recordings/`).
-fn own_recording(library: &Path, path: &Path) -> Result<PathBuf, String> {
+/// (directly inside `<library>/recordings/`, and not a symlink).
+pub(crate) fn own_recording(library: &Path, path: &Path) -> Result<PathBuf, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("not a Folio recording: {}", path.display()));
+    }
     let dir = recordings_dir(library)
         .canonicalize()
         .map_err(|e| format!("cannot resolve recordings folder: {e}"))?;
@@ -231,15 +253,34 @@ pub(crate) fn notes_lock() -> std::sync::MutexGuard<'static, ()> {
 /// atomically so a crash leaves either the old notes or the new ones.
 pub(crate) fn save_recording_notes_in(library: &Path, recording: &Path, text: &str) -> Result<(), String> {
     let _guard = notes_lock();
-    let canonical = own_recording(library, recording)?;
-    let (target, tmp) = (notes_path(&canonical), notes_tmp_path(&canonical));
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot save notes: {e}"))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("cannot save notes: {e}"))
+    write_notes(&own_recording(library, recording)?, text.as_bytes())
 }
 
-/// The notes files (saved or half-written) beside one of this app's
-/// recordings. Works after the recording itself has been deleted.
-pub(crate) fn notes_files(library: &Path, recording: &Path) -> Vec<PathBuf> {
+/// The caller holds [`notes_lock`].
+fn write_notes(recording: &Path, notes: &[u8]) -> Result<(), String> {
+    let tmp = notes_tmp_path(recording);
+    std::fs::write(&tmp, notes).map_err(|e| format!("cannot save notes: {e}"))?;
+    std::fs::rename(&tmp, notes_path(recording)).map_err(|e| format!("cannot save notes: {e}"))
+}
+
+/// The notes kept beside a recording: the saved ones, else the half-written
+/// copy. `None` when none were typed; a file that can't be read is an error, so
+/// it is never deleted unread.
+fn read_notes(recording: &Path) -> Result<Option<Vec<u8>>, String> {
+    for file in [notes_path(recording), notes_tmp_path(recording)] {
+        match std::fs::read(&file) {
+            Ok(notes) => return Ok(Some(notes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot read the notes {}: {e}", file.display())),
+        }
+    }
+    Ok(None)
+}
+
+/// The files kept beside one of this app's recordings until its transcript is
+/// saved: the notes (saved or half-written) and the record log. Works after the
+/// recording itself has been deleted.
+pub(crate) fn files_beside(library: &Path, recording: &Path) -> Vec<PathBuf> {
     let Ok(dir) = recordings_dir(library).canonicalize() else { return Vec::new() };
     let (Some(parent), Some(name)) = (recording.parent(), recording.file_name()) else {
         return Vec::new();
@@ -248,27 +289,34 @@ pub(crate) fn notes_files(library: &Path, recording: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
     let base = dir.join(name);
-    [notes_path(&base), notes_tmp_path(&base)]
+    [notes_path(&base), notes_tmp_path(&base), record_log_path(&base)]
         .into_iter()
         .filter(|p| std::fs::symlink_metadata(p).is_ok())
         .collect()
 }
 
-/// Remove a recording's notes files. The caller holds [`notes_lock`].
-fn remove_notes(library: &Path, recording: &Path) -> Result<(), String> {
-    for path in notes_files(library, recording) {
+/// Whether notes were typed during a recording that has no transcript yet.
+fn has_notes(recording: &Path) -> bool {
+    [notes_path(recording), notes_tmp_path(recording)]
+        .iter()
+        .any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
+}
+
+/// Remove a recording's notes and record log. The caller holds [`notes_lock`].
+fn remove_files_beside(library: &Path, recording: &Path) -> Result<(), String> {
+    for path in files_beside(library, recording) {
         std::fs::remove_file(&path)
-            .map_err(|e| format!("cannot delete notes {}: {e}", path.display()))?;
+            .map_err(|e| format!("cannot delete {}: {e}", path.display()))?;
     }
     Ok(())
 }
 
-/// Delete a recording this app created, with its notes, and drop its approval.
+/// Delete a recording this app created, with its notes and record log, and drop its approval.
 /// Refuses paths outside `<library>/recordings/`.
 pub(crate) fn discard_recording_in(library: &Path, path: &Path) -> Result<(), String> {
     let _guard = notes_lock();
     let canonical = own_recording(library, path)?;
-    remove_notes(library, &canonical)?;
+    remove_files_beside(library, &canonical)?;
     std::fs::remove_file(&canonical)
         .map_err(|e| format!("cannot delete {}: {e}", canonical.display()))?;
     system::forget_approved_recording_in(library, &canonical);
@@ -279,8 +327,8 @@ pub(crate) fn discard_recording_in(library: &Path, path: &Path) -> Result<(), St
 // Recordings left without a transcript (crash recovery)
 // ---------------------------------------------------------------------------
 
-/// A recording in `<library>/recordings/` that no saved transcript uses:
-/// usually one the app was closed or killed during.
+/// A recording in `<library>/recordings/` the app was closed or killed during:
+/// one no saved transcript uses, or one being added to a saved transcript.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterruptedRecording {
@@ -288,13 +336,25 @@ pub struct InterruptedRecording {
     name: String,
     duration_sec: f64,
     has_notes: bool,
+    /// How far into the recording the transcript made during it reaches, from
+    /// its record log. `None` without one (an older version of Folio, or the
+    /// speech model didn't load): only the audio was kept.
+    saved_through_sec: Option<f64>,
+    /// The end of that transcript, to show where it stopped.
+    last_segments: Vec<AsrSegment>,
+    /// The saved transcript the recording was being added to.
+    session_id: Option<String>,
 }
+
+/// Enough of a record log's last pieces to show the last two things said.
+const LAST_SEGMENTS: usize = 3;
 
 /// What recovery found beside the recording.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveredRecording {
-    notes: String,
+    /// `None` when none were typed; empty when they were and then cleared.
+    notes: Option<String>,
 }
 
 /// Where a WAV's audio starts, and how many bytes of it are on disk (which can
@@ -322,10 +382,10 @@ fn wav_data_on_disk(file: &mut std::fs::File) -> Result<(u64, u64), String> {
     Err("the WAV file has no audio".into())
 }
 
-/// Make the header cover every whole sample on disk. After a crash, the
-/// header only covers audio up to its last update, though later audio may
-/// already be in the file.
-fn repair_wav_header(path: &Path) -> Result<(), String> {
+/// Make the header cover every whole sample on disk, or only the first `keep`,
+/// cutting off the rest. After a crash, the header only covers audio up to its
+/// last update, though later audio may already be in the file.
+fn repair_wav(path: &Path, keep: Option<usize>) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let fail = |e: String| format!("cannot repair {}: {e}", path.display());
     let mut file = std::fs::OpenOptions::new()
@@ -334,7 +394,9 @@ fn repair_wav_header(path: &Path) -> Result<(), String> {
         .open(path)
         .map_err(|e| fail(e.to_string()))?;
     let (start, bytes) = wav_data_on_disk(&mut file).map_err(fail)?;
-    let bytes = (bytes - bytes % 2).min(u32::MAX as u64 - start);
+    let bytes = (bytes - bytes % 2)
+        .min(u32::MAX as u64 - start)
+        .min(keep.map_or(u64::MAX, |samples| 2 * samples as u64));
     file.set_len(start + bytes).map_err(|e| fail(e.to_string()))?;
     let mut put = |at: u64, value: u64| -> std::io::Result<()> {
         file.seek(SeekFrom::Start(at))?;
@@ -345,7 +407,34 @@ fn repair_wav_header(path: &Path) -> Result<(), String> {
     file.sync_all().map_err(|e| fail(e.to_string()))
 }
 
-/// Recordings no saved transcript uses, except the one being recorded.
+/// Samples of a WAV's audio that are on disk.
+fn samples_on_disk(path: &Path) -> Result<usize, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let (_, bytes) = wav_data_on_disk(&mut file)?;
+    Ok((bytes / 2) as usize)
+}
+
+/// The record log of a recording no saved transcript uses, if it has the record
+/// from the start. One left from adding to a transcript since removed doesn't.
+fn whole_record_log(recording: &Path) -> Option<RecordLog> {
+    read_record_log(recording).filter(|log| addition(&log.joins).is_none())
+}
+
+/// The record log of a recording that was being added to the saved transcript
+/// `session` when Folio closed, if what was added isn't in that transcript yet.
+/// The log can outlive its saving: Folio may close before deleting it.
+pub(crate) fn unsaved_addition(recording: &Path, session: &SessionRecording) -> Option<RecordLog> {
+    let log = read_record_log(recording)?;
+    let added = addition(&log.joins)?;
+    let unsaved = added.adding_to.as_ref() == Some(&session.session_id)
+        && added.resumed_at != session.last_addition
+        && samples_on_disk(recording).ok()? > added.joined_at;
+    unsaved.then_some(log)
+}
+
+/// Recordings no saved transcript uses, or whose added part isn't in their
+/// transcript yet, except the one being recorded, in this Folio (`active`) or
+/// another running one.
 pub(crate) fn interrupted_recordings_in(
     library: &Path,
     active: Option<&Path>,
@@ -363,33 +452,48 @@ pub(crate) fn interrupted_recordings_in(
             continue;
         }
         let Ok(canonical) = path.canonicalize() else { continue };
-        if used.contains(&canonical) || active.as_ref() == Some(&canonical) {
+        if active.as_ref() == Some(&canonical) || hold(&canonical).is_err() {
             continue;
         }
-        let bytes = std::fs::File::open(&canonical)
-            .ok()
-            .and_then(|mut f| wav_data_on_disk(&mut f).ok())
-            .map_or(0, |(_, bytes)| bytes);
+        let (log, session_id) = match used.get(&canonical) {
+            Some(sessions) => {
+                let unsaved = |session: &SessionRecording| {
+                    Some((unsaved_addition(&canonical, session)?, session.session_id.clone()))
+                };
+                let Some((log, id)) = sessions.iter().find_map(unsaved) else { continue };
+                (Some(log), Some(id))
+            }
+            None => (whole_record_log(&canonical), None),
+        };
         found.push(InterruptedRecording {
             audio_path: canonical.to_string_lossy().into_owned(),
             name: canonical
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            duration_sec: (bytes / 2) as f64 / SAMPLE_RATE as f64,
-            has_notes: !notes_files(library, &canonical).is_empty(),
+            duration_sec: seconds(samples_on_disk(&canonical).unwrap_or(0)),
+            has_notes: has_notes(&canonical),
+            saved_through_sec: log.as_ref().map(|log| seconds(log.decoded_through)),
+            last_segments: log.map_or_else(Vec::new, |log| {
+                log.segments[log.segments.len().saturating_sub(LAST_SEGMENTS)..].to_vec()
+            }),
+            session_id,
         });
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
 }
 
-/// The recordings (resolved) that saved transcripts use.
-fn recordings_with_a_transcript(library: &Path) -> std::collections::BTreeSet<PathBuf> {
-    crate::library::session_audio_paths_in(library)
-        .iter()
-        .filter_map(|p| Path::new(p).canonicalize().ok())
-        .collect()
+/// The recordings (resolved) that saved transcripts use, each with those
+/// transcripts: there can be several, as when one is also imported.
+fn recordings_with_a_transcript(library: &Path) -> BTreeMap<PathBuf, Vec<SessionRecording>> {
+    let mut used: BTreeMap<PathBuf, Vec<SessionRecording>> = BTreeMap::new();
+    for session in crate::library::session_recordings_in(library) {
+        if let Ok(recording) = Path::new(&session.audio_path).canonicalize() {
+            used.entry(recording).or_default().push(session);
+        }
+    }
+    used
 }
 
 fn not_active(canonical: &Path, active: Option<&Path>) -> Result<(), String> {
@@ -408,21 +512,11 @@ pub(crate) fn recover_recording_in(
 ) -> Result<RecoveredRecording, String> {
     let canonical = own_recording(library, path)?;
     not_active(&canonical, active)?;
-    repair_wav_header(&canonical)?;
-    // The saved notes, else the half-written copy (a crash can cut it off
-    // inside a character: keep what is readable). A file that can't be read
-    // at all stops recovery, so it is never deleted unread.
-    for file in [notes_path(&canonical), notes_tmp_path(&canonical)] {
-        match std::fs::read(&file) {
-            Ok(bytes) => {
-                let notes = String::from_utf8_lossy(&bytes).into_owned();
-                return Ok(RecoveredRecording { notes });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot read the notes {}: {e}", file.display())),
-        }
-    }
-    Ok(RecoveredRecording { notes: String::new() })
+    let _held = hold(&canonical)?;
+    repair_wav(&canonical, None)?;
+    // A crash can cut them off inside a character: keep what is readable.
+    let notes = read_notes(&canonical)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    Ok(RecoveredRecording { notes })
 }
 
 /// Delete an interrupted recording with its notes and approval. Refuses one a
@@ -434,10 +528,110 @@ pub(crate) fn delete_interrupted_recording_in(
 ) -> Result<(), String> {
     let canonical = own_recording(library, path)?;
     not_active(&canonical, active)?;
-    if recordings_with_a_transcript(library).contains(&canonical) {
+    if recordings_with_a_transcript(library).contains_key(&canonical) {
         return Err("A saved transcript uses this recording, so it was not deleted.".into());
     }
+    hold(&canonical)?;
     discard_recording_in(library, path)
+}
+
+/// The whole record of a recording Folio closed during: what its log holds,
+/// then the audio after that, which `decode` transcribes now (given its first
+/// sample, and the samples).
+fn record_from_log(
+    recording: &Path,
+    log: RecordLog,
+    mut decode: impl FnMut(usize, Vec<f32>) -> Result<Vec<AsrSegment>, String>,
+) -> Result<Vec<AsrSegment>, String> {
+    let parts = untranscribed_parts(&log, samples_on_disk(recording)?);
+    let mut segments = log.segments;
+    for (from, len) in parts {
+        segments.extend(decode(from, read_span(recording, from, len)?)?);
+    }
+    Ok(segments)
+}
+
+/// The audio up to `end` that a record log doesn't cover: the first sample and
+/// the length of each part. Where the recording was picked up again in it,
+/// each side is a part of its own, so no segment crosses that place.
+fn untranscribed_parts(log: &RecordLog, end: usize) -> Vec<(usize, usize)> {
+    let mut from = log.decoded_through;
+    let mut parts = Vec::new();
+    for to in log.joins.iter().map(|join| join.joined_at.min(end)).chain([end]) {
+        if to > from {
+            parts.push((from, to - from));
+            from = to;
+        }
+    }
+    parts
+}
+
+/// Where a recording was picked up again, and what to put back on Discard.
+#[derive(Clone)]
+struct Resumed {
+    /// Samples recorded before this.
+    at: usize,
+    /// Bytes its record log had before this.
+    log_bytes: u64,
+    /// A saved transcript uses the recording, so only the new part is wanted.
+    adding: bool,
+    /// The notes typed before this. Empty when adding: the transcript has them.
+    notes: Vec<u8>,
+}
+
+/// The saved transcript `id`, if it uses `recording` (resolved).
+fn transcript_of(library: &Path, id: &str, recording: &Path) -> Option<SessionRecording> {
+    let session = crate::library::session_recording_in(library, id).ok()?;
+    let used = Path::new(&session.audio_path).canonicalize().ok()?;
+    (used == recording).then_some(session)
+}
+
+/// What is already known of the record of a `recording` (resolved) about to be
+/// recorded on: its record log, when Folio closed during it, or nothing, when
+/// it is being added to the saved transcript `adding_to`. Refuses one that
+/// can't be. The microphone is already open by now, so this reads no more of
+/// the library than it has to.
+fn log_to_carry_on(
+    library: &Path,
+    recording: &Path,
+    adding_to: Option<&str>,
+) -> Result<RecordLog, String> {
+    hold(recording)?;
+    let log = read_record_log(recording);
+    // What Folio closed while adding goes into its own transcript first.
+    let unsaved = || {
+        let id = addition(&log.as_ref()?.joins)?.adding_to.as_deref()?;
+        unsaved_addition(recording, &transcript_of(library, id, recording)?)
+    };
+    if unsaved().is_some() {
+        return Err(
+            "What was recorded before Folio closed isn't in its transcript yet. Open that transcript again from Transcripts, then record more.".into(),
+        );
+    }
+    if let Some(id) = adding_to {
+        return match transcript_of(library, id, recording) {
+            Some(_) => Ok(RecordLog::default()),
+            None => Err("This transcript isn't in Transcripts any more, so nothing can be added to it.".into()),
+        };
+    }
+    if recordings_with_a_transcript(library).contains_key(recording) {
+        return Err("This recording has a transcript now. Open it from Transcripts, then record more.".into());
+    }
+    log.filter(|log| addition(&log.joins).is_none())
+        .ok_or_else(|| "This recording has no transcript to carry on from.".to_string())
+}
+
+/// Undo what was recorded since a recording was picked up again: its audio,
+/// record log and notes go back to what they were.
+fn undo_recording_in(library: &Path, path: &Path, resumed: &Resumed) -> Result<(), String> {
+    let _guard = notes_lock();
+    let canonical = own_recording(library, path)?;
+    repair_wav(&canonical, Some(resumed.at))?;
+    if resumed.adding {
+        return remove_files_beside(library, &canonical);
+    }
+    cut_back(&canonical, resumed.log_bytes)?;
+    write_notes(&canonical, &resumed.notes)
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +677,12 @@ enum Utterance {
 }
 
 impl Utterance {
+    fn start(&self) -> usize {
+        match self {
+            Utterance::Samples(start, _) | Utterance::Span(start, _) => *start,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Utterance::Samples(_, s) => s.len(),
@@ -690,17 +890,35 @@ struct Active {
     /// Ends with the stretches the computer slept through.
     capture: JoinHandle<Vec<Slept>>,
     process: JoinHandle<Result<(), String>>,
-    /// Ends with why the speech model couldn't be loaded, if it couldn't.
-    decode: JoinHandle<Option<String>>,
+    /// Ends with why the speech model couldn't be loaded, if it couldn't, and
+    /// the record log.
+    decode: JoinHandle<(Option<String>, RecordLogWriter)>,
     segments: Arc<Mutex<Vec<AsrSegment>>>,
     /// Record samples that couldn't be read back for decoding.
     unread: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
+    /// Set when recording was picked up again rather than started.
+    resumed: Option<Resumed>,
+    /// Every point the recording was picked up again at.
+    joins: Vec<Join>,
 }
 
 #[derive(Default)]
-pub struct RecorderState(Mutex<Option<Active>>);
+pub struct RecorderState {
+    active: Mutex<Option<Active>>,
+    /// Held by [`finish`] until the last of the audio is in the WAV.
+    writing: Mutex<()>,
+    /// Stop was pressed, and the transcript is still being made.
+    finishing: AtomicBool,
+}
+
+/// Whether a recording is running, or still being turned into its transcript.
+pub(crate) fn is_recording(app: &AppHandle) -> bool {
+    let state = app.state::<RecorderState>();
+    let active = state.active.lock().unwrap().is_some();
+    active || state.finishing.load(Ordering::Relaxed)
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -708,6 +926,46 @@ pub struct StartedRecording {
     audio_path: String,
     /// The system was asked to stay awake while recording.
     keeps_awake: bool,
+    /// Where in the recording it was picked up again, when it was.
+    resumed_at_sec: Option<f64>,
+}
+
+/// A point where a recording was picked up again.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContinuedAt {
+    at_sec: f64,
+    resumed_at: String,
+}
+
+/// A transcript of one of Folio's own recordings, as Stop and opening one
+/// Folio closed during return it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedTranscript {
+    #[serde(flatten)]
+    transcript: NewTranscript,
+    /// Where recording was picked up again, in order.
+    joins: Vec<ContinuedAt>,
+    /// How much of the recording the transcript covers.
+    recorded_sec: f64,
+}
+
+impl RecordedTranscript {
+    /// `joins`: every one in the recording's log. What was added to a saved
+    /// transcript covers the recording only from there.
+    fn new(transcript: NewTranscript, recording: &Path, joins: Vec<Join>) -> Self {
+        let since = addition(&joins).map_or(0, |join| join.joined_at);
+        let end = samples_on_disk(recording).unwrap_or(since);
+        Self {
+            transcript,
+            joins: joins
+                .into_iter()
+                .map(|join| ContinuedAt { at_sec: seconds(join.joined_at), resumed_at: join.resumed_at })
+                .collect(),
+            recorded_sec: seconds(end.saturating_sub(since)),
+        }
+    }
 }
 
 fn to_f32<T>(data: &[T]) -> Vec<f32>
@@ -995,6 +1253,9 @@ fn capture_thread(
 }
 
 /// Processing thread: resample, write, VAD, and hand utterances to the decoder.
+/// `untranscribed` is audio from before the recording was picked up again that
+/// isn't in its record log (each part's first sample, and its samples): it goes first.
+#[allow(clippy::too_many_arguments)]
 fn process_thread(
     app: AppHandle,
     engine: SherpaEngine,
@@ -1005,9 +1266,11 @@ fn process_thread(
     backlog: Arc<AtomicUsize>,
     record_backlog: Arc<AtomicUsize>,
     in_pieces: bool,
+    untranscribed: Vec<(usize, Vec<f32>)>,
 ) -> Result<(), String> {
     let vad = engine.vad(VadProfile::LIVE).map_err(|e| e.to_string())?;
     let mut resampler = StreamResampler::new(input.rate, input.channels).map_err(|e| e.to_string())?;
+    let base = file.written();
     let mut p = Processor {
         app,
         file,
@@ -1016,13 +1279,16 @@ fn process_thread(
         jobs,
         backlog,
         record_backlog,
-        base: 0,
+        base,
         since_level: 0,
         level_acc: 0.0,
         silence: SilenceWatch::new(3 * SAMPLE_RATE as usize),
         warnings: Warnings { silent: false, narrowband: input.narrowband },
     };
     p.emit_warnings();
+    for (start, samples) in untranscribed {
+        p.queue_untranscribed(start, &samples)?;
+    }
     // Frames are dropped here while paused, even if the device ignores pause.
     let mut paused = false;
     while let Ok(msg) = audio.recv() {
@@ -1127,6 +1393,21 @@ impl Processor {
         self.send_pieces(last)
     }
 
+    /// Queue audio already in the recording, from `start`, for the record.
+    fn queue_untranscribed(&mut self, start: usize, samples: &[f32]) -> Result<(), String> {
+        self.base = start;
+        if let Some(cutter) = &mut self.pieces {
+            let pieces = cutter.push(samples);
+            self.send_pieces(pieces)?;
+        } else {
+            let closed = self.vad.accept(samples);
+            self.send(closed);
+        }
+        self.close_utterance()?;
+        self.restart_vad();
+        Ok(())
+    }
+
     fn restart_vad(&mut self) {
         self.vad.reset();
         if self.pieces.is_some() {
@@ -1165,10 +1446,9 @@ impl Processor {
                 Level {
                     level: (rms * 4.0).min(1.0),
                     speaking: self.vad.speaking(),
-                    elapsed_s: self.file.written() as f64 / SAMPLE_RATE as f64,
-                    backlog_s: self.backlog.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64,
-                    record_backlog_s: self.record_backlog.load(Ordering::Relaxed) as f64
-                        / SAMPLE_RATE as f64,
+                    elapsed_s: seconds(self.file.written()),
+                    backlog_s: seconds(self.backlog.load(Ordering::Relaxed)),
+                    record_backlog_s: seconds(self.record_backlog.load(Ordering::Relaxed)),
                 },
             );
             self.since_level = 0;
@@ -1181,12 +1461,14 @@ impl Processor {
 /// Decoder thread. Captions are decoded first, in order, and emitted; the
 /// record fills the gaps and becomes the transcript. After Stop, waiting
 /// preview captions are dropped and progress is reported through the rest of
-/// the record. Record audio that can't be read back is counted in `unread`.
+/// the record. Each piece of the record goes into `log` as it is decoded.
+/// Record audio that can't be read back is counted in `unread`.
 ///
 /// It loads the speech model first, while recording has already started, and
 /// works through what queued meanwhile. If the model can't be loaded it says
 /// so (`record-live-failed`), only empties the queue from then on, and returns
-/// why when it ends.
+/// why when it ends. It returns the log too, which holds the recording for
+/// this Folio until its transcript is made.
 #[allow(clippy::too_many_arguments)]
 fn decode_thread(
     app: AppHandle,
@@ -1199,7 +1481,8 @@ fn decode_thread(
     unread: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
-) -> Option<String> {
+    mut log: RecordLogWriter,
+) -> (Option<String>, RecordLogWriter) {
     let (mut recognizer, model_failed) = match engine.recognizer() {
         Ok(recognizer) => {
             let _ = app.emit("record-live-ready", ());
@@ -1255,19 +1538,22 @@ fn decode_thread(
             }
             backlog.fetch_sub(len, Ordering::Relaxed);
         } else if let Some((utt, caption)) = pieces.pop_front() {
-            let len = utt.len();
+            let (start, len) = (utt.start(), utt.len());
             if let Some(recognizer) = recognizer.as_ref().filter(|_| !cancel.load(Ordering::Relaxed)) {
                 match decode(&path, recognizer, utt) {
-                    Ok(Some(seg)) => {
-                        if caption {
-                            let _ = app.emit("record-utterance", &seg);
+                    Ok(segment) => {
+                        log.piece(start, len, segment.as_ref());
+                        if let Some(seg) = segment {
+                            if caption {
+                                let _ = app.emit("record-utterance", &seg);
+                            }
+                            segments.lock().unwrap().push(seg);
                         }
-                        segments.lock().unwrap().push(seg);
                     }
-                    Ok(None) => {}
                     Err(e) => {
                         eprintln!("recording: part of the record couldn't be read: {e}");
                         unread.fetch_add(len, Ordering::Relaxed);
+                        log.end();
                     }
                 }
             }
@@ -1298,25 +1584,82 @@ fn decode_thread(
             built = Instant::now();
         }
     }
-    model_failed
+    (model_failed, log)
 }
 
 fn local_name() -> String {
     chrono::Local::now().format("Recording %Y-%m-%d %H-%M-%S").to_string()
 }
 
+/// What a recording writes to, and what it already holds if it is picked up
+/// again.
+struct Prepared {
+    file: RecordingFile,
+    path: PathBuf,
+    writer: RecordLogWriter,
+    log: RecordLog,
+    resumed: Option<Resumed>,
+    /// Audio from before it was picked up that still has to be transcribed.
+    untranscribed: Vec<(usize, Vec<f32>)>,
+}
+
+fn prepare_new(library: &Path) -> Result<Prepared, String> {
+    let (file, path) = RecordingFile::create_in(library, &local_name())?;
+    let (writer, log) = (RecordLogWriter::new(&path), RecordLog::default());
+    Ok(Prepared { file, path, writer, log, resumed: None, untranscribed: Vec::new() })
+}
+
+/// Open one of Folio's recordings to record on at its end, and note that in its
+/// record log: one Folio closed during, or, with `adding_to`, the recording of
+/// that saved transcript, which gets a new log for the part being added.
+fn prepare_to_continue(
+    library: &Path,
+    path: &Path,
+    adding_to: Option<&str>,
+) -> Result<Prepared, String> {
+    let canonical = own_recording(library, path)?;
+    let mut log = log_to_carry_on(library, &canonical, adding_to)?;
+    let mut writer = RecordLogWriter::resume(&canonical, log.valid_bytes)?;
+    let (file, path) = RecordingFile::append_to(library, &canonical)?;
+    let adding = adding_to.is_some();
+    let resumed = Resumed {
+        at: file.written(),
+        log_bytes: log.valid_bytes,
+        adding,
+        notes: if adding { Vec::new() } else { read_notes(&path)?.unwrap_or_default() },
+    };
+    let parts = if adding { Vec::new() } else { untranscribed_parts(&log, resumed.at) };
+    let untranscribed = parts
+        .into_iter()
+        .map(|(from, len)| Ok((from, read_span(&path, from, len)?)))
+        .collect::<Result<_, String>>()?;
+    let join = Join {
+        joined_at: resumed.at,
+        resumed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        adding_to: adding_to.map(str::to_string),
+    };
+    writer.join(join.clone())?;
+    log.joins.push(join);
+    Ok(Prepared { file, path, writer, log, resumed: Some(resumed), untranscribed })
+}
+
 /// Start recording from the default microphone. Checks the model is there,
 /// opens the device, and returns the path of the new recording as soon as it
 /// records; the model loads meanwhile (`record-live-ready` once it has).
+///
+/// With `continue_from`, one of Folio's own recordings, it records on at the
+/// end of that one, for the saved transcript `add_to` if given: see [`prepare_to_continue`].
 #[tauri::command]
 pub async fn start_recording(
     app: AppHandle,
     model: Option<String>,
+    continue_from: Option<String>,
+    add_to: Option<String>,
 ) -> Result<StartedRecording, String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RecorderState>();
-        if state.0.lock().unwrap().is_some() {
+        if state.active.lock().unwrap().is_some() {
             return Err("A recording is already in progress.".to_string());
         }
         let mut cfg = EngineConfig::new("");
@@ -1337,7 +1680,14 @@ pub async fn start_recording(
             .map_err(|_| "The microphone thread stopped unexpectedly.".to_string())??;
         eprintln!("recording from {:?}", crate::microphone::default_microphone());
 
-        let (file, path) = match RecordingFile::create_in(&library, &local_name()) {
+        let prepared = SherpaEngine::new(&cfg).map_err(|e| e.to_string()).and_then(|engine| {
+            let prepared = match &continue_from {
+                None => prepare_new(&library),
+                Some(path) => prepare_to_continue(&library, Path::new(path), add_to.as_deref()),
+            };
+            Ok((prepared?, engine))
+        });
+        let (prepared, decode_engine) = match prepared {
             Ok(v) => v,
             Err(e) => {
                 let _ = control_tx.send(Control::Stop);
@@ -1345,10 +1695,10 @@ pub async fn start_recording(
                 return Err(e);
             }
         };
+        let Prepared { file, path, writer, log, resumed, untranscribed } = prepared;
 
-        let segments = Arc::new(Mutex::new(Vec::new()));
+        let segments = Arc::new(Mutex::new(log.segments));
         let (job_tx, job_rx) = mpsc::channel();
-        let decode_engine = SherpaEngine::new(&cfg).map_err(|e| e.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
         let backlog = Arc::new(AtomicUsize::new(0));
@@ -1363,7 +1713,7 @@ pub async fn start_recording(
             std::thread::spawn(move || {
                 decode_thread(
                     app, decode_engine, path, job_rx, segments, backlog, record_backlog, unread,
-                    cancel, stopping,
+                    cancel, stopping, writer,
                 )
             })
         };
@@ -1379,6 +1729,7 @@ pub async fn start_recording(
                 backlog,
                 record_backlog,
                 in_pieces,
+                untranscribed,
             );
             if let Err(e) = &result {
                 // Report at once: capture may still be running, but nothing more is saved.
@@ -1392,7 +1743,8 @@ pub async fn start_recording(
             result
         });
 
-        *state.0.lock().unwrap() = Some(Active {
+        let resumed_at_sec = resumed.as_ref().map(|r| seconds(r.at));
+        *state.active.lock().unwrap() = Some(Active {
             path: path.clone(),
             cfg,
             control: control_tx,
@@ -1403,8 +1755,14 @@ pub async fn start_recording(
             unread,
             cancel,
             stopping,
+            resumed,
+            joins: log.joins,
         });
-        Ok(StartedRecording { audio_path: path.to_string_lossy().into_owned(), keeps_awake })
+        Ok(StartedRecording {
+            audio_path: path.to_string_lossy().into_owned(),
+            keeps_awake,
+            resumed_at_sec,
+        })
     })
     .await
     .map_err(|e| format!("recording task failed: {e}"))?
@@ -1412,7 +1770,7 @@ pub async fn start_recording(
 
 fn send_control(app: &AppHandle, msg: Control) -> Result<(), String> {
     let state = app.state::<RecorderState>();
-    let guard = state.0.lock().unwrap();
+    let guard = state.active.lock().unwrap();
     let active = guard.as_ref().ok_or_else(|| "No recording is in progress.".to_string())?;
     active.control.send(msg).map_err(|_| "The recording has stopped.".to_string())
 }
@@ -1438,21 +1796,27 @@ struct Finished {
     slept: Vec<Slept>,
     /// Why the speech model couldn't be loaded, if it couldn't.
     model_failed: Option<String>,
+    resumed: Option<Resumed>,
+    joins: Vec<Join>,
+    /// Holds the recording for this Folio. `None` if the decoder crashed.
+    log: Option<RecordLogWriter>,
 }
 
 /// Stop capture and wait for the worker threads. Always returns the recording
 /// (the WAV stays readable up to its last header update even if writing
 /// failed); a processing failure was already reported to the UI as it
-/// happened. `discarding` skips transcription of any queued utterances.
-fn finish(app: &AppHandle, discarding: bool) -> Result<Finished, String> {
-    let active = app
-        .state::<RecorderState>()
-        .0
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or_else(|| "No recording is in progress.".to_string())?;
-    if discarding {
+/// happened. `quickly` skips transcription of what is still queued: the
+/// recording is being discarded, or Folio is closing (its record log then says
+/// how far it got).
+fn finish(app: &AppHandle, quickly: bool) -> Result<Finished, String> {
+    let state = app.state::<RecorderState>();
+    let (active, writing) = {
+        let mut active = state.active.lock().unwrap();
+        let taken = active.take().ok_or_else(|| "No recording is in progress.".to_string())?;
+        // Taken before anyone can find the recording gone: see `finish_on_exit`.
+        (taken, state.writing.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    if quickly {
         active.cancel.store(true, Ordering::Relaxed);
     } else {
         active.stopping.store(true, Ordering::Relaxed);
@@ -1462,10 +1826,11 @@ fn finish(app: &AppHandle, discarding: bool) -> Result<Finished, String> {
     if let Ok(Err(e)) | Err(e) = active.process.join().map_err(|_| "panicked".to_string()) {
         eprintln!("recording processing failed: {e}");
     }
-    let model_failed = active.decode.join().ok().flatten();
+    drop(writing);
+    let (model_failed, log) = active.decode.join().map_or((None, None), |(e, log)| (e, Some(log)));
     let mut segments = active.segments.lock().unwrap().clone();
     segments.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-    let unread_s = active.unread.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64;
+    let unread_s = seconds(active.unread.load(Ordering::Relaxed));
     Ok(Finished {
         path: active.path,
         num_threads: active.cfg.num_threads,
@@ -1473,19 +1838,45 @@ fn finish(app: &AppHandle, discarding: bool) -> Result<Finished, String> {
         unread_s,
         slept,
         model_failed,
+        resumed: active.resumed,
+        joins: active.joins,
+        log,
     })
+}
+
+/// Says Folio is busy finishing a recording ([`is_recording`]) until dropped.
+struct Finishing<'a>(&'a AtomicBool);
+
+impl<'a> Finishing<'a> {
+    fn begin(state: &'a RecorderState) -> Self {
+        state.finishing.store(true, Ordering::Relaxed);
+        Self(&state.finishing)
+    }
+}
+
+impl Drop for Finishing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Stop recording and build the transcript from the record's pieces, with
 /// speaker labels from diarizing the whole recording if `diarize` is set. If labelling
 /// fails, the transcript is returned without labels and with a note.
+///
+/// For a recording being added to a saved transcript, it is the added part,
+/// and `earlier` is that transcript's speakers, if it has them, so they carry
+/// over ([`crate::commands::carry_speakers`]).
 #[tauri::command]
 pub async fn stop_recording(
     app: AppHandle,
     diarize: Option<bool>,
     num_speakers: Option<u32>,
-) -> Result<NewTranscript, String> {
+    earlier: Option<EarlierTranscript>,
+) -> Result<RecordedTranscript, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<RecorderState>();
+        let _finishing = Finishing::begin(&state);
         let done = finish(&app, false)?;
         // Without the model nothing was transcribed. Leave the recording
         // without a transcript, so Folio offers to transcribe it at next launch.
@@ -1507,38 +1898,110 @@ pub async fn stop_recording(
                 done.unread_s.ceil() as u64
             ));
         }
-        let label =
-            diarize.unwrap_or(false).then_some(|| label_recording(&app, &done, num_speakers));
-        let result = finish_transcript(&app, &done.segments, label, notes);
-        // The notes file stays until the app has saved the transcript with
-        // the notes (`forget_recording_notes`).
-        Ok(result)
+        let label = diarize.unwrap_or(false).then_some(|| {
+            let (path, threads) = (&done.path, done.num_threads);
+            label_recording(&app, path, threads, &done.segments, num_speakers, earlier.as_ref())
+        });
+        let transcript = finish_transcript(&app, &done.segments, label, notes);
+        // The notes file and the record log stay until the app has saved the
+        // transcript (`forget_recording_notes`).
+        Ok(RecordedTranscript::new(transcript, &done.path, done.joins))
     })
     .await
     .map_err(|e| format!("recording task failed: {e}"))?
 }
 
 /// Diarize the whole recording and attach speakers to the record's pieces.
+/// Speakers of the `earlier` part of it keep their labels.
 fn label_recording(
     app: &AppHandle,
-    done: &Finished,
+    recording: &Path,
+    num_threads: i32,
+    segments: &[AsrSegment],
     num_speakers: Option<u32>,
+    earlier: Option<&EarlierTranscript>,
 ) -> anyhow::Result<engine::Transcript> {
     // Resolved at Stop, so a pack added while recording counts, and before
     // reading the recording, which takes about 230 MB per hour.
-    let diarizer = speaker_diarizer(app, done.num_threads)?;
-    let (samples, sr) = load_wav_16k_mono(&done.path)?;
-    label_speakers(&diarizer, &samples, sr, &done.segments, num_speakers)
+    let diarizer = speaker_diarizer(app, num_threads)?;
+    if segments.is_empty() {
+        return Ok(engine::Transcript { segments: Vec::new() });
+    }
+    let (samples, sr) = load_wav_16k_mono(recording)?;
+    label_speakers(&diarizer, &samples, sr, segments, num_speakers, earlier)
 }
 
-/// Remove a finished recording's notes file once the transcript holding the
-/// notes is saved.
+/// The transcript of a recording Folio closed during: what its record log
+/// holds, and only the audio after that transcribed now, with speakers and
+/// `earlier` as [`stop_recording`] has them. For a recording that was being
+/// added to a saved transcript, it is the added part.
+/// [`recover_recording`] comes first: it repairs the file and returns the notes.
+#[tauri::command]
+pub async fn open_interrupted_recording(
+    app: AppHandle,
+    audio_path: String,
+    model: Option<String>,
+    diarize: Option<bool>,
+    num_speakers: Option<u32>,
+    earlier: Option<EarlierTranscript>,
+) -> Result<RecordedTranscript, String> {
+    let library = crate::library::library_dir(&app)?;
+    let active = active_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let recording = own_recording(&library, Path::new(&audio_path))?;
+        not_active(&recording, active.as_deref())?;
+        // So another running Folio can't record into it meanwhile.
+        let _held = hold(&recording)?;
+        let log = read_record_log(&recording)
+            .ok_or_else(|| "This recording's transcript wasn't saved while it was made.".to_string())?;
+        let joins = log.joins.clone();
+        let mut cfg = EngineConfig::new("");
+        cfg.asr_model = crate::commands::parse_asr_model(model.as_deref());
+        let segments = record_from_log(&recording, log, |from, samples| {
+            cfg.models_dir = resolve_models_dir(&app, cfg.asr_model)?;
+            let progress_app = app.clone();
+            let progress = move |p: engine::Progress| {
+                let _ = progress_app.emit("transcribe-progress", p);
+            };
+            let rest = SherpaEngine::new(&cfg)
+                .and_then(|engine| engine.transcribe(&samples, SAMPLE_RATE, &progress))
+                .map_err(|e| e.to_string())?;
+            Ok(later(rest, seconds(from)))
+        })?;
+        let label = diarize.unwrap_or(false).then_some(|| {
+            label_recording(
+                &app, &recording, cfg.num_threads, &segments, num_speakers, earlier.as_ref(),
+            )
+        });
+        let transcript = finish_transcript(&app, &segments, label, Vec::new());
+        Ok(RecordedTranscript::new(transcript, &recording, joins))
+    })
+    .await
+    .map_err(|e| format!("recovery task failed: {e}"))?
+}
+
+/// Segments transcribed from part of a recording, moved to where that part
+/// starts (in seconds).
+fn later(mut segments: Vec<AsrSegment>, by: f64) -> Vec<AsrSegment> {
+    for segment in &mut segments {
+        segment.start += by;
+        segment.end += by;
+        for word in &mut segment.words {
+            word.start += by;
+            word.end += by;
+        }
+    }
+    segments
+}
+
+/// Remove a finished recording's notes file and record log once the transcript
+/// holding them is saved.
 #[tauri::command]
 pub async fn forget_recording_notes(app: AppHandle, audio_path: String) -> Result<(), String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = notes_lock();
-        remove_notes(&library, &own_recording(&library, Path::new(&audio_path))?)
+        remove_files_beside(&library, &own_recording(&library, Path::new(&audio_path))?)
     })
     .await
     .map_err(|e| format!("recording task failed: {e}"))?
@@ -1561,24 +2024,30 @@ pub async fn save_recording_notes(
     .map_err(|e| format!("recording task failed: {e}"))?
 }
 
-/// Stop recording and delete the audio. Nothing is saved.
+/// Stop recording and delete the audio. Nothing is saved. A recording that was
+/// picked up again goes back to what it was before.
 #[tauri::command]
 pub async fn discard_recording(app: AppHandle) -> Result<(), String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let done = finish(&app, true)?;
-        discard_recording_in(&library, &done.path)
+        let mut done = finish(&app, true)?;
+        // Closed first: it is cut back or deleted with the rest.
+        drop(done.log.take());
+        match &done.resumed {
+            Some(resumed) => undo_recording_in(&library, &done.path, resumed),
+            None => discard_recording_in(&library, &done.path),
+        }
     })
     .await
     .map_err(|e| format!("recording task failed: {e}"))?
 }
 
 fn active_path(app: &AppHandle) -> Option<PathBuf> {
-    app.state::<RecorderState>().0.lock().unwrap().as_ref().map(|a| a.path.clone())
+    app.state::<RecorderState>().active.lock().unwrap().as_ref().map(|a| a.path.clone())
 }
 
-/// Recordings no saved transcript uses (left by a crash or by closing the app
-/// while recording), for the app to offer recovery.
+/// Recordings Folio closed or crashed during, for the app to offer to open,
+/// continue or recover.
 #[tauri::command]
 pub async fn list_interrupted_recordings(
     app: AppHandle,
@@ -1619,11 +2088,15 @@ pub async fn delete_interrupted_recording(app: AppHandle, audio_path: String) ->
     .map_err(|e| format!("recovery task failed: {e}"))?
 }
 
-/// On app exit, finish the WAV so the audio is kept intact. No transcript is
-/// created; the recording stays in the recordings folder, and is offered for
-/// recovery at the next launch.
+/// On app exit, finish the WAV so the audio is kept intact, without waiting for
+/// what is still to be transcribed. The recording and its record log stay in
+/// the recordings folder, and the next launch offers to open the transcript or
+/// carry on recording. If Stop is already finishing the recording, this waits
+/// until all its audio is in the WAV.
 pub(crate) fn finish_on_exit(app: &AppHandle) {
-    let _ = finish(app, false);
+    if finish(app, true).is_err() {
+        drop(app.state::<RecorderState>().writing.lock());
+    }
 }
 
 /// Let the asset protocol serve recordings for playback: Folio's recordings
@@ -1826,7 +2299,8 @@ mod tests {
 
         let recovered = recover_recording_in(&library, &path, None).unwrap();
 
-        assert!(recovered.notes.starts_with("Ask about the lease. Caf"), "{:?}", recovered.notes);
+        let notes = recovered.notes.unwrap();
+        assert!(notes.starts_with("Ask about the lease. Caf"), "{notes:?}");
         let _ = std::fs::remove_dir_all(&library);
     }
 
@@ -1843,6 +2317,262 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(recordings_dir(&library)).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(!system::approved_recordings_in(&library).unwrap().contains(&canonical));
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    /// Log pieces of `recording` as the decoder does: each is (start, len, what
+    /// was said), in samples.
+    fn log_pieces(recording: &Path, pieces: &[(usize, usize, &str)]) {
+        let mut log = RecordLogWriter::new(recording);
+        for &(start, len, text) in pieces {
+            log.piece(start, len, Some(&said(start, len, text)));
+        }
+    }
+
+    fn said(start: usize, len: usize, text: &str) -> AsrSegment {
+        let (start, end) = (start as f64 / 16_000.0, (start + len) as f64 / 16_000.0);
+        AsrSegment { start, end, text: text.into(), words: Vec::new() }
+    }
+
+    #[test]
+    fn an_interrupted_recording_says_how_far_its_transcript_was_saved() {
+        let library = unique_tmp("saved-through");
+        let with_log = unfinished_recording(&library, "Recording a");
+        unfinished_recording(&library, "Recording b");
+        log_pieces(
+            &with_log,
+            &[(0, 22_848_000, "I sent an email."), (22_848_000, 240_000, "That would help.")],
+        );
+
+        let found = interrupted_recordings_in(&library, None).unwrap();
+
+        assert_eq!(found[0].name, "Recording a");
+        assert_eq!(found[0].saved_through_sec, Some(1443.0));
+        assert_eq!(found[1].name, "Recording b");
+        assert_eq!(found[1].saved_through_sec, None);
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn opening_from_the_log_transcribes_only_the_audio_after_it() {
+        let library = unique_tmp("open-log");
+        let path = unfinished_recording(&library, "Recording crashed"); // 3 s
+        log_pieces(&path, &[(0, 32_000, "Saved before Folio closed.")]);
+        let log = read_record_log(&path).unwrap();
+        let mut asked = Vec::new();
+
+        let segments = record_from_log(&path, log, |start, samples| {
+            asked.push((start, samples.len()));
+            Ok(vec![said(32_000, 16_000, "The last second.")])
+        })
+        .unwrap();
+
+        assert_eq!(asked, vec![(32_000, 16_000)]);
+        let texts: Vec<_> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Saved before Folio closed.", "The last second."]);
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    /// A finished 2 s recording.
+    fn two_seconds(library: &Path) -> PathBuf {
+        let (mut file, path) = RecordingFile::create_in(library, "Recording test").unwrap();
+        file.append(&tone(32_000)).unwrap();
+        file.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn adding_to_a_recording_puts_the_new_audio_after_what_was_there() {
+        let library = unique_tmp("append");
+        let path = two_seconds(&library);
+        let (before, _) = load_wav_16k_mono(&path).unwrap();
+
+        let (mut file, _) = RecordingFile::append_to(&library, &path).unwrap();
+        file.append(&ramp(16_000)).unwrap();
+        file.finish().unwrap();
+
+        let (after, sr) = load_wav_16k_mono(&path).unwrap();
+        assert_eq!(sr, 16_000);
+        assert_eq!(after.len(), 48_000);
+        assert_eq!(after[..32_000], before[..]);
+        for (a, b) in after[32_000..].iter().zip(&ramp(16_000)) {
+            assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+        }
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn only_folios_own_recordings_can_be_added_to() {
+        let library = unique_tmp("append-refused");
+        let own = two_seconds(&library);
+        let elsewhere = library.join("interview.wav");
+        std::fs::copy(&own, &elsewhere).unwrap();
+
+        assert!(RecordingFile::append_to(&library, &elsewhere).is_err());
+        #[cfg(unix)]
+        {
+            let link = recordings_dir(&library).join("Recording link.wav");
+            std::os::unix::fs::symlink(&own, &link).unwrap();
+            assert!(RecordingFile::append_to(&library, &link).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn discarding_while_adding_puts_the_recording_back_as_it_was() {
+        let library = unique_tmp("discard-adding");
+        let path = two_seconds(&library);
+        let (before, _) = load_wav_16k_mono(&path).unwrap();
+        save_transcript(&library, "s1", &path, "");
+        let mut prepared = prepare_to_continue(&library, &path, Some("s1")).unwrap();
+        prepared.file.append(&ramp(16_000)).unwrap();
+        prepared.file.finish().unwrap();
+        drop(prepared.writer);
+
+        undo_recording_in(&library, &path, &prepared.resumed.unwrap()).unwrap();
+
+        let (after, _) = load_wav_16k_mono(&path).unwrap();
+        assert_eq!(after.len(), 32_000);
+        assert_eq!(after, before);
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn discarding_what_was_recorded_since_folio_closed_puts_its_text_and_notes_back() {
+        let library = unique_tmp("discard-continued");
+        let path = unfinished_recording(&library, "Recording crashed"); // 3 s
+        log_pieces(&path, &[(0, 32_000, "Thank you for coming.")]);
+        save_recording_notes_in(&library, &path, "Ask about the lease.").unwrap();
+        let mut prepared = prepare_to_continue(&library, &path, None).unwrap();
+        prepared.file.append(&ramp(16_000)).unwrap();
+        prepared.file.finish().unwrap();
+        prepared.writer.piece(32_000, 32_000, Some(&said(32_000, 32_000, "Wrong client.")));
+        drop(prepared.writer);
+        save_recording_notes_in(&library, &path, "Wrong client.").unwrap();
+
+        undo_recording_in(&library, &path, &prepared.resumed.unwrap()).unwrap();
+
+        let found = interrupted_recordings_in(&library, None).unwrap();
+        assert_eq!(found[0].duration_sec, 3.0);
+        assert_eq!(found[0].saved_through_sec, Some(2.0));
+        let notes = recover_recording_in(&library, &path, None).unwrap().notes;
+        assert_eq!(notes.as_deref(), Some("Ask about the lease."));
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    /// Save a transcript of `recording`, holding the addition recorded from `last_addition`.
+    fn save_transcript(library: &Path, id: &str, recording: &Path, last_addition: &str) {
+        let session = serde_json::json!({
+            "id": id, "audioPath": recording.to_string_lossy(), "lastAddition": last_addition,
+        });
+        crate::library::save_session_in(library, &session).unwrap();
+    }
+
+    /// Close Folio one second into adding to `session`. Returns when that began.
+    fn close_while_adding(library: &Path, recording: &Path, session: &str) -> String {
+        let mut prepared = prepare_to_continue(library, recording, Some(session)).unwrap();
+        prepared.file.append(&ramp(16_000)).unwrap();
+        prepared.file.finish().unwrap();
+        prepared.log.joins[0].resumed_at.clone()
+    }
+
+    fn unsaved(library: &Path, session: &str) -> bool {
+        crate::library::load_session_in(library, session, &|_| false).unwrap().unsaved_addition
+    }
+
+    #[test]
+    fn an_addition_already_in_its_transcript_is_not_offered_again() {
+        let library = unique_tmp("added-once");
+        let path = two_seconds(&library);
+        save_transcript(&library, "s1", &path, "");
+        let began = close_while_adding(&library, &path, "s1");
+        assert!(unsaved(&library, "s1"));
+        assert_eq!(interrupted_recordings_in(&library, None).unwrap().len(), 1);
+
+        // Saved, but Folio closed before the record log was deleted.
+        save_transcript(&library, "s1", &path, &began);
+
+        assert!(!unsaved(&library, "s1"));
+        assert!(interrupted_recordings_in(&library, None).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn an_addition_belongs_to_the_transcript_it_was_recorded_into() {
+        let library = unique_tmp("added-to");
+        let path = two_seconds(&library);
+        // The recording was imported again, so two transcripts use it.
+        save_transcript(&library, "recorded", &path, "");
+        save_transcript(&library, "reimported", &path, "");
+
+        close_while_adding(&library, &path, "recorded");
+
+        assert!(unsaved(&library, "recorded"));
+        assert!(!unsaved(&library, "reimported"));
+        let found = interrupted_recordings_in(&library, None).unwrap();
+        assert_eq!(found[0].session_id.as_deref(), Some("recorded"));
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn a_recording_another_folio_is_recording_is_left_alone() {
+        let library = unique_tmp("two-folios");
+        let path = unfinished_recording(&library, "Recording elsewhere");
+        log_pieces(&path, &[(0, 32_000, "Thank you for coming.")]);
+        // Its log is open in the Folio that records it.
+        let elsewhere = RecordLogWriter::resume(&path, read_record_log(&path).unwrap().valid_bytes).unwrap();
+
+        assert!(interrupted_recordings_in(&library, None).unwrap().is_empty());
+        assert!(prepare_to_continue(&library, &path, None).is_err());
+        assert!(recover_recording_in(&library, &path, None).is_err());
+        assert!(delete_interrupted_recording_in(&library, &path, None).is_err());
+        assert!(path.exists());
+
+        drop(elsewhere);
+        assert_eq!(interrupted_recordings_in(&library, None).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn notes_cleared_while_recording_are_told_apart_from_none_typed() {
+        let library = unique_tmp("cleared-notes");
+        let path = unfinished_recording(&library, "Recording crashed");
+        assert_eq!(recover_recording_in(&library, &path, None).unwrap().notes, None);
+
+        save_recording_notes_in(&library, &path, "Ask about the lease.").unwrap();
+        save_recording_notes_in(&library, &path, "").unwrap();
+
+        assert_eq!(recover_recording_in(&library, &path, None).unwrap().notes.as_deref(), Some(""));
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn deleting_an_interrupted_recording_deletes_its_record_log() {
+        let library = unique_tmp("delete-log");
+        let path = unfinished_recording(&library, "Recording crashed");
+        log_pieces(&path, &[(0, 32_000, "Client agreed to mediation.")]);
+        assert!(recordings_dir(&library).join("Recording crashed.record.jsonl").exists());
+
+        delete_interrupted_recording_in(&library, &path, None).unwrap();
+
+        let left: Vec<_> = std::fs::read_dir(recordings_dir(&library)).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn delete_transcript_and_audio_deletes_a_record_log_left_beside_the_recording() {
+        let library = unique_tmp("delete-transcript-log");
+        let path = two_seconds(&library);
+        log_pieces(&path, &[(0, 32_000, "Client agreed to mediation.")]);
+        assert!(recordings_dir(&library).join("Recording test.record.jsonl").exists());
+        save_transcript(&library, "s1", &path, "");
+
+        let report = system::delete_transcript_authorized_in(&library, "s1", |_, _| true).unwrap();
+
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let left: Vec<_> = std::fs::read_dir(recordings_dir(&library)).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&library);
     }
 

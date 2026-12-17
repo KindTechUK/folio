@@ -1,6 +1,8 @@
 // View-model for the progress bar: maps the latest Rust `transcribe-progress`
 // event + elapsed time to a clamped fraction, label and ETA.
 
+import { listen } from "@tauri-apps/api/event";
+
 export interface Progress {
   stage: string;
   done: number;
@@ -57,4 +59,22 @@ export function progressView(p: Progress, elapsedSec: number): ProgressView {
   }
 
   return view;
+}
+
+/** Run a command that makes a transcript, reporting its progress. */
+export async function withProgress<T>(
+  run: () => Promise<T>,
+  onProgress: (progress: ProgressView) => void,
+): Promise<T> {
+  // Unlisten in `finally` so the progress listener never leaks.
+  let unlisten = () => {};
+  const startedAt = Date.now();
+  try {
+    unlisten = await listen<Progress>("transcribe-progress", (event) => {
+      onProgress(progressView(event.payload, (Date.now() - startedAt) / 1000));
+    });
+    return await run();
+  } finally {
+    unlisten();
+  }
 }

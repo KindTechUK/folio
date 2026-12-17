@@ -14,7 +14,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tauri::Manager;
 
@@ -86,6 +87,11 @@ pub struct LoadedSession {
     pub session: Value,
     pub audio_available: bool,
     pub audio_exists: bool,
+    /// Folio made the recording itself, so more can be recorded into it.
+    pub own_recording: bool,
+    /// Folio closed while adding to this transcript's recording, and what was
+    /// added isn't in the transcript yet.
+    pub unsaved_addition: bool,
 }
 
 /// Read a top-level string field, defaulting to `""` when missing/non-string.
@@ -201,18 +207,44 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
     Ok(out)
 }
 
-/// The `audioPath` of every saved session in `dir` (non-empty ones only).
-pub(crate) fn session_audio_paths_in(dir: &Path) -> Vec<String> {
-    stored_sessions(dir)
-        .map(|value| str_field(&value, "audioPath"))
-        .filter(|path| !path.is_empty())
+/// What a saved session says about its recording. Reading only this skips its
+/// text, which can be over a megabyte.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct SessionRecording {
+    #[serde(rename = "id", deserialize_with = "string_or_empty")]
+    pub(crate) session_id: String,
+    #[serde(deserialize_with = "string_or_empty")]
+    pub(crate) audio_path: String,
+    /// When recording was last picked up again to add to this session, of the
+    /// additions it holds. Empty when it holds none.
+    #[serde(deserialize_with = "string_or_empty")]
+    pub(crate) last_addition: String,
+}
+
+/// As [`str_field`]: anything but a string reads as empty.
+fn string_or_empty<'de, D: Deserializer<'de>>(field: D) -> Result<String, D::Error> {
+    Value::deserialize(field).map(|value| value.as_str().unwrap_or("").to_string())
+}
+
+/// The recording of every saved session in `dir` that has one.
+pub(crate) fn session_recordings_in(dir: &Path) -> Vec<SessionRecording> {
+    stored(dir)
+        .filter(|session: &SessionRecording| {
+            !session.session_id.is_empty() && !session.audio_path.is_empty()
+        })
         .collect()
 }
 
-/// Every readable session in `dir`: `*.json` files (not in-flight `*.tmp`)
-/// that parse and have a non-empty string `id`. Others are skipped. Read one
-/// at a time, so only one transcript is held in memory.
+/// Every readable session in `dir` that has a non-empty string `id`. Others are
+/// skipped.
 fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
+    stored(dir).filter(|session| !str_field(session, "id").is_empty())
+}
+
+/// Every `*.json` file in `dir` (not in-flight `*.tmp`) that reads as a `T`.
+/// Read one at a time, so only one transcript is held in memory.
+fn stored<T: DeserializeOwned>(dir: &Path) -> impl Iterator<Item = T> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -220,13 +252,21 @@ fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
         .filter_map(|path| std::fs::read(&path).ok())
-        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(|value| value.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
+        .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
 /// Read the full session `<dir>/<id>.json`: the EXACT stored body, untouched.
 /// Rejects unsafe ids, and errors if the file is absent or unparseable.
 pub fn read_session_in(dir: &Path, id: &str) -> Result<Value, String> {
+    read_stored(dir, id)
+}
+
+/// What session `id` says about its recording.
+pub(crate) fn session_recording_in(dir: &Path, id: &str) -> Result<SessionRecording, String> {
+    read_stored(dir, id)
+}
+
+fn read_stored<T: DeserializeOwned>(dir: &Path, id: &str) -> Result<T, String> {
     if !is_safe_id(id) {
         return Err(format!("unsafe session id: {id:?}"));
     }
@@ -249,11 +289,15 @@ fn load_with_recording(
     served: Served,
 ) -> Result<(LoadedSession, Option<PathBuf>), String> {
     let value = read_session_in(dir, id)?;
-    let audio_path = str_field(&value, "audioPath");
-    let audio = Playback::of(dir, served).status(&audio_path);
+    let recording = SessionRecording::deserialize(&value).unwrap_or_default();
+    let audio = Playback::of(dir, served).status(&recording.audio_path);
+    let own = crate::recorder::own_recording(dir, Path::new(&recording.audio_path)).ok();
     let loaded = LoadedSession {
         audio_available: audio.playable.is_some(),
         audio_exists: audio.exists,
+        own_recording: own.is_some(),
+        unsaved_addition: own
+            .is_some_and(|path| crate::recorder::unsaved_addition(&path, &recording).is_some()),
         session: value,
     };
     Ok((loaded, audio.playable))
