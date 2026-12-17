@@ -5,7 +5,10 @@ import {
   editParagraph,
   joinSentences,
   splitSentence,
+  splitParagraph,
+  groupParagraphs,
 } from "../src/editor.js";
+import type { EditorState } from "../src/editor.js";
 
 /**
  * Three sentences:
@@ -228,4 +231,39 @@ describe("splitSentence", () => {
     expect(JSON.stringify(splitSentence(state, "nope", 1))).toBe(before);
   });
 
+});
+
+/** Each paragraph's words, joined with spaces. */
+function paragraphTexts(state: EditorState): string[] {
+  return groupParagraphs(state.sentences).map((p) =>
+    p.flatMap((s) => s.words.map((w) => w.text)).join(" "),
+  );
+}
+
+describe("splitParagraph", () => {
+  // The fixture's three sentences have no pauses, so they read as one paragraph.
+  it("starts a new paragraph where the user splits, with no pause there", () => {
+    const state = loadTranscript(makeTranscript());
+    expect(paragraphTexts(state)).toEqual(["Hello world. How are you? I am fine."]);
+
+    const next = splitParagraph(state, "sent-1", 0);
+
+    expect(paragraphTexts(next)).toEqual(["Hello world.", "How are you? I am fine."]);
+  });
+
+  it("joining across the break makes one paragraph again", () => {
+    const split = splitParagraph(loadTranscript(makeTranscript()), "sent-1", 0);
+
+    const joined = joinSentences(split, ["sent-0", "sent-1", "sent-2"]);
+
+    expect(paragraphTexts(joined)).toEqual(["Hello world. How are you? I am fine."]);
+  });
+
+  it("editing the paragraph after the break keeps it a paragraph of its own", () => {
+    const split = splitParagraph(loadTranscript(makeTranscript()), "sent-1", 0);
+
+    const edited = editParagraph(split, ["sent-1", "sent-2"], "How are you doing? I am fine.");
+
+    expect(paragraphTexts(edited)).toEqual(["Hello world.", "How are you doing? I am fine."]);
+  });
 });

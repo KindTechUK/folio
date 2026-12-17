@@ -24,6 +24,7 @@ export {
   editParagraph,
   joinSentences,
   splitSentence,
+  splitParagraph,
   renameSpeaker,
   reassignSentenceSpeaker,
   exportJSON,
