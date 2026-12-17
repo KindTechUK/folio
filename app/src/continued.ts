@@ -36,23 +36,30 @@ export interface Continuing {
   endsAtSec: number;
   lastLines: Line[];
   notes: string;
-  /** With `transcript`: label the new part's speakers, as the rest has them. */
-  diarized: boolean;
-  /** With `diarized`: the transcript's words, so its speakers carry over. */
-  earlier: SpokenWord[];
+  /** With `transcript`: the saved transcript that is being added to. */
+  sessionId?: string;
+  /**
+   * With `transcript`, when it has speakers: what it says, so the new part gets
+   * speakers too and the transcript's carry over.
+   */
+  earlier?: EarlierTranscript;
 }
 
-interface SpokenWord {
-  start: number;
-  end: number;
-  speaker: SpeakerId;
+/** A transcript's speakers, as the backend needs them to label what is added to it. */
+export interface EarlierTranscript {
+  /** When each word was said, and by whom. */
+  words: { start: number; end: number; speaker: SpeakerId }[];
+  /** Speakers with a name of their own, even if no word is theirs any more. */
+  named: SpeakerId[];
 }
 
-/** When each word of a transcript was said, and by whom. */
-export function spokenWords(state: EditorState): SpokenWord[] {
-  return state.sentences.flatMap((s) =>
-    s.words.map(({ start, end, speaker }) => ({ start, end, speaker })),
-  );
+export function earlierTranscript(state: EditorState): EarlierTranscript {
+  return {
+    words: state.sentences.flatMap((s) =>
+      s.words.map(({ start, end, speaker }) => ({ start, end, speaker })),
+    ),
+    named: Object.keys(state.renameMap),
+  };
 }
 
 /** The last two things said. */

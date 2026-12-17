@@ -9,12 +9,15 @@
 //!   with no speech has a `null` segment, so the log says how far decoding got.
 //! - a join, `{"joinedAt":…,"resumedAt":…}`: from that sample on, the recording
 //!   was picked up again at that time. A log that starts with a join holds what
-//!   was being added to a saved transcript.
+//!   was being added to a saved transcript, whose id is the join's `addingTo`.
+//!
+//! The log is also how running Folios stay off each other's recordings: the one
+//! recording holds a lock on it ([`hold`]).
 //!
 //! The log is transcript text at rest. It is deleted with the recording, and
 //! once the transcript holding it is saved (docs/assurance/data-at-rest.md).
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +41,9 @@ pub(crate) struct Join {
     pub(crate) joined_at: usize,
     /// When, in ISO-8601 (UTC).
     pub(crate) resumed_at: String,
+    /// The saved transcript being added to, if that is why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) adding_to: Option<String>,
 }
 
 /// One line of the log.
@@ -55,9 +61,9 @@ pub(crate) struct RecordLog {
     /// The sample the record is complete up to: the end of the last piece.
     pub(crate) decoded_through: usize,
     pub(crate) joins: Vec<Join>,
-    /// Where in the recording the part that was being added to a saved
-    /// transcript starts, if that is what this log holds.
-    pub(crate) added_from: Option<usize>,
+    /// Where the part that was being added to a saved transcript starts, if that
+    /// is what this log holds.
+    pub(crate) added: Option<Join>,
     /// Bytes of the file that are whole lines (for [`cut_back`]).
     pub(crate) valid_bytes: u64,
 }
@@ -88,7 +94,7 @@ pub(crate) fn read_record_log(recording: &Path) -> Option<RecordLog> {
             }
             Ok(Line::Join(join)) => {
                 if log.valid_bytes == 0 {
-                    log.added_from = Some(join.joined_at);
+                    log.added = Some(join.clone());
                     log.decoded_through = join.joined_at;
                 }
                 log.joins.push(join);
@@ -100,9 +106,29 @@ pub(crate) fn read_record_log(recording: &Path) -> Option<RecordLog> {
     (log.valid_bytes > 0).then_some(log)
 }
 
-/// Writes a recording's log while it is recorded. The file appears with the
-/// first line. Anything that can't be written ends the log there rather
-/// than leaving a hole: what follows is transcribed from the audio instead.
+/// What to say about a recording another running Folio is recording into.
+const IN_USE: &str =
+    "Folio is open more than once, and the other one is using this recording. Finish there first, then try again.";
+
+/// Whether a lock was refused because another Folio has it. A file that can't
+/// be locked at all (some network drives) counts as free.
+fn taken(locked: Result<(), TryLockError>) -> bool {
+    matches!(locked, Err(TryLockError::WouldBlock))
+}
+
+/// Keep other running Folios from recording into `recording` until the result
+/// is dropped. `Err` if one is recording into it now.
+pub(crate) fn hold(recording: &Path) -> Result<Option<File>, String> {
+    let Ok(file) = File::open(record_log_path(recording)) else { return Ok(None) };
+    if taken(file.try_lock_shared()) {
+        return Err(IN_USE.into());
+    }
+    Ok(Some(file))
+}
+
+/// Writes a recording's log while it is recorded, and holds the recording for
+/// this Folio until dropped. Anything that can't be written ends the log there
+/// rather than leaving a hole: what follows is transcribed from the audio instead.
 pub(crate) struct RecordLogWriter {
     path: PathBuf,
     file: Option<File>,
@@ -111,39 +137,37 @@ pub(crate) struct RecordLogWriter {
 }
 
 impl RecordLogWriter {
-    /// A new log for `recording`, in place of any there is.
+    /// The log of a new `recording`. Recording goes on without one if it can't
+    /// be opened.
     pub(crate) fn new(recording: &Path) -> Self {
-        Self { path: record_log_path(recording), file: None, ended: false, since_sync: 0 }
+        Self::resume(recording, 0).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            Self { path: record_log_path(recording), file: None, ended: true, since_sync: 0 }
+        })
     }
 
-    /// Carry on `log`, the one `recording` already has: from the end of its
-    /// last whole line, so a line a crash cut off is replaced.
-    pub(crate) fn resume(recording: &Path, log: &RecordLog) -> Result<Self, String> {
-        let mut writer = Self::new(recording);
-        writer.open(log.valid_bytes)?;
-        Ok(writer)
-    }
-
-    /// Open the file to carry on after its first `keep` bytes.
-    fn open(&mut self, keep: u64) -> Result<(), String> {
-        let open = || -> std::io::Result<File> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&self.path)?;
-            file.set_len(keep)?;
-            file.seek(SeekFrom::End(0))?;
-            Ok(file)
-        };
-        self.file = Some(open().map_err(|e| format!("cannot open {}: {e}", self.path.display()))?);
-        Ok(())
+    /// Carry on `recording`'s log after its first `keep` bytes
+    /// ([`RecordLog::valid_bytes`]), so a line a crash cut off is replaced.
+    /// Refuses a recording another running Folio is using.
+    pub(crate) fn resume(recording: &Path, keep: u64) -> Result<Self, String> {
+        let path = record_log_path(recording);
+        let fail = |e: std::io::Error| format!("cannot open {}: {e}", path.display());
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(fail)?;
+        if taken(file.try_lock()) {
+            return Err(IN_USE.into());
+        }
+        file.set_len(keep).map_err(fail)?;
+        file.seek(SeekFrom::End(0)).map_err(fail)?;
+        Ok(Self { path, file: Some(file), ended: false, since_sync: 0 })
     }
 
     fn write(&mut self, line: &Line) -> Result<(), String> {
-        if self.file.is_none() {
-            self.open(0)?;
-        }
         let Some(file) = &mut self.file else { return Ok(()) };
         let mut bytes = serde_json::to_vec(line).map_err(|e| e.to_string())?;
         bytes.push(b'\n');

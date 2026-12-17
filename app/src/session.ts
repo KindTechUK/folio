@@ -15,6 +15,12 @@ export interface SessionJson {
   editorState: EditorState;
   /** The user's private notes ("Your notes"). Absent in sessions saved before notes existed. */
   notes?: string;
+  /**
+   * When recording was last picked up again to add to this transcript (as the
+   * backend gave it): that addition is in `editorState`, so a copy of it left
+   * on disk is never added twice.
+   */
+  lastAddition?: string;
 }
 
 /** Library list-row metadata returned by the Rust `list_sessions` command. */
@@ -54,6 +60,7 @@ export function buildSession(input: {
   diarized: boolean;
   state: EditorState;
   notes: string;
+  lastAddition?: string;
 }): SessionJson {
   return {
     id: input.id,
@@ -65,5 +72,6 @@ export function buildSession(input: {
     segments: input.state.sentences.length,
     editorState: input.state,
     notes: input.notes,
+    ...(input.lastAddition ? { lastAddition: input.lastAddition } : {}),
   };
 }

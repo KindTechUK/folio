@@ -190,6 +190,8 @@ export default function Record({
   const notesRef = useRef("");
   const [notesError, setNotesError] = useState<string | null>(null);
   const notesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The last save of this recording's notes file, done or not; null when there was none.
+  const notesSave = useRef<Promise<void> | null>(null);
   const audioPathRef = useRef<string | null>(null);
   const unlistenRef = useRef<UnlistenFn[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -287,6 +289,7 @@ export default function Record({
     setProgress(null);
     setTab("transcript");
     notesRef.current = "";
+    notesSave.current = null;
     setNotes("");
     setNotesError(null);
     setOpeningSlow(false);
@@ -318,7 +321,7 @@ export default function Record({
     notesTimer.current = null;
     const audioPath = audioPathRef.current;
     if (!audioPath) return;
-    invoke("save_recording_notes", { audioPath, text: notesRef.current }).then(
+    notesSave.current = invoke("save_recording_notes", { audioPath, text: notesRef.current }).then(
       () => setNotesError(null),
       (e) => setNotesError(String(e)),
     );
@@ -347,6 +350,7 @@ export default function Record({
       const started = await invoke<StartedRecording>("start_recording", {
         model: asrModel,
         continueFrom: continuing?.audioPath,
+        addTo: continuing?.sessionId,
       });
       audioPathRef.current = started.audioPath;
       if (continuing) {
@@ -397,7 +401,7 @@ export default function Record({
         // What goes on the end of a transcript has speakers if the rest does.
         continuing?.kind === "transcript"
           ? {
-              diarize: continuing.diarized,
+              diarize: continuing.earlier !== undefined,
               sinceSec: join?.atSec,
               earlier: continuing.earlier,
             }
@@ -426,10 +430,12 @@ export default function Record({
     notesTimer.current = null;
     focusNext.current = startButtonRef;
     const { current: audioPath } = audioPathRef;
-    const notesChanged = notesRef.current !== continuing?.notes;
+    const notesSaved = notesSave.current;
     try {
+      // A save still on its way would bring the discarded notes back.
+      if (notesSaved) await notesSaved;
       await invoke("discard_recording");
-      if (continuing?.kind === "interrupted" && audioPath && notesChanged) {
+      if (continuing?.kind === "interrupted" && audioPath && notesSaved) {
         // Its notes go back to what they were too.
         await invoke("save_recording_notes", { audioPath, text: continuing.notes });
       }

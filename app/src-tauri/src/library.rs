@@ -206,11 +206,31 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
     Ok(out)
 }
 
-/// The id and `audioPath` of every saved session in `dir` that has one.
-pub(crate) fn session_audio_paths_in(dir: &Path) -> Vec<(String, String)> {
+/// What a saved session says about its recording.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionRecording {
+    pub(crate) session_id: String,
+    pub(crate) audio_path: String,
+    /// When recording was last picked up again to add to this session, of the
+    /// additions it holds (`lastAddition`). Empty when it holds none.
+    pub(crate) last_addition: String,
+}
+
+impl SessionRecording {
+    fn of(session: &Value) -> Self {
+        Self {
+            session_id: str_field(session, "id"),
+            audio_path: str_field(session, "audioPath"),
+            last_addition: str_field(session, "lastAddition"),
+        }
+    }
+}
+
+/// The recording of every saved session in `dir` that has one.
+pub(crate) fn session_recordings_in(dir: &Path) -> Vec<SessionRecording> {
     stored_sessions(dir)
-        .map(|value| (str_field(&value, "id"), str_field(&value, "audioPath")))
-        .filter(|(_, path)| !path.is_empty())
+        .map(|session| SessionRecording::of(&session))
+        .filter(|recording| !recording.audio_path.is_empty())
         .collect()
 }
 
@@ -254,15 +274,15 @@ fn load_with_recording(
     served: Served,
 ) -> Result<(LoadedSession, Option<PathBuf>), String> {
     let value = read_session_in(dir, id)?;
-    let audio_path = str_field(&value, "audioPath");
-    let audio = Playback::of(dir, served).status(&audio_path);
-    let own = crate::recorder::own_recording(dir, Path::new(&audio_path)).ok();
+    let recording = SessionRecording::of(&value);
+    let audio = Playback::of(dir, served).status(&recording.audio_path);
+    let own = crate::recorder::own_recording(dir, Path::new(&recording.audio_path)).ok();
     let loaded = LoadedSession {
         audio_available: audio.playable.is_some(),
         audio_exists: audio.exists,
         own_recording: own.is_some(),
         unsaved_addition: own
-            .is_some_and(|recording| crate::recorder::unsaved_addition(&recording).is_some()),
+            .is_some_and(|path| crate::recorder::unsaved_addition(&path, &recording).is_some()),
         session: value,
     };
     Ok((loaded, audio.playable))

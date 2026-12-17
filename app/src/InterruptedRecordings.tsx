@@ -34,6 +34,23 @@ export interface RecoveryError {
 export const RECOVERED_NOTE =
   "Recovered from a recording that had no transcript. The last moment of audio may be missing.";
 
+/**
+ * Text trails the sound by up to half a minute (a piece is about 15 s, and the
+ * one before it may still be being transcribed). Past that, say so.
+ */
+const TRAILING_TEXT_S = 30;
+
+/** How much of a recording's transcript was saved, and its notes. */
+function savedLabel({ durationSec, savedThroughSec, hasNotes }: InterruptedRecording): string {
+  if (durationSec - (savedThroughSec ?? 0) <= TRAILING_TEXT_S) {
+    return `Its transcript ${hasNotes ? "and your notes are" : "is"} saved up to there.`;
+  }
+  return (
+    `Its transcript is saved up to ${mmss(savedThroughSec ?? 0)}, and Folio transcribes the ` +
+    `rest from the recording.${hasNotes ? " Your notes are saved too." : ""}`
+  );
+}
+
 function durationLabel(sec: number): string {
   return sec < 60 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
 }
@@ -77,8 +94,7 @@ export default function InterruptedRecordings({
               {hasSavedTranscript(r) ? (
                 <>
                   <strong>{recordingLabel(r.name)}</strong> stopped at {mmss(r.durationSec)} when
-                  Folio closed. Its transcript {r.hasNotes ? "and your notes are" : "is"} saved up to
-                  there.
+                  Folio closed. {savedLabel(r)}
                 </>
               ) : (
                 <>
