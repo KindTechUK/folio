@@ -6,7 +6,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, RefCallback } from "react";
 import {
-  editSentence,
   editParagraph,
   joinSentences,
   splitSentence,
@@ -119,6 +118,12 @@ interface GridCell {
   col: number;
 }
 
+/** A cell from its `data-cell`, "row:col". */
+function parseCell(key: string): GridCell {
+  const [row, col] = key.split(":").map(Number) as [number, number];
+  return { row, col };
+}
+
 function download(content: string, name: string, type: string): void {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([content], { type }));
@@ -183,10 +188,10 @@ export default function Editor({
   // What the screen reader is told after an edit (a polite live region).
   const [announcement, setAnnouncement] = useState("");
   // Each cell's focus target, by "row:col", and a cell to focus once the next
-  // render is on screen (after an edit changes the rows).
+  // render is on screen (after an edit changes the rows), unless `kept` still is.
   const cellEls = useRef(new Map<string, HTMLElement>());
   const cellRefs = useRef(new Map<string, RefCallback<HTMLElement>>());
-  const focusWanted = useRef<GridCell | null>(null);
+  const focusWanted = useRef<(GridCell & { kept?: HTMLElement }) | null>(null);
   // With speaker labels: the row whose speaker menu is open, and the row
   // showing the rename box.
   const [menuRow, setMenuRow] = useState<number | null>(null);
@@ -281,7 +286,10 @@ export default function Editor({
     if (want === null || lastRow < 0) return;
     focusWanted.current = null;
     const row = Math.min(want.row, lastRow);
-    cellEls.current.get(`${row}:${Math.min(want.col, maxCol(row))}`)?.focus();
+    const cell = want.kept?.isConnected
+      ? want.kept
+      : cellEls.current.get(`${row}:${Math.min(want.col, maxCol(row))}`);
+    if (cell !== document.activeElement) cell?.focus();
   });
 
   // Live match count without building the replaced state; the real replace runs on
@@ -326,7 +334,8 @@ export default function Editor({
   // Global shortcuts: Cmd/Ctrl-Z undo, Cmd/Ctrl-Shift-Z or Ctrl-Y redo, Space
   // play/pause. Ignored while editing or when a text field is focused (native
   // editing wins); Space is also ignored on a focused BUTTON so keyboard
-  // activation still works.
+  // activation still works, except a speaker in the grid: Enter opens its menu,
+  // and Space plays as on every other cell.
   useEffect(() => {
     function isTextTarget(el: Element | null, includeButton: boolean): boolean {
       if (!el) return false;
@@ -346,7 +355,7 @@ export default function Editor({
         if (isTextTarget(active, false)) return; // native text undo wins
         if (canUndo) {
           e.preventDefault();
-          onUndo?.();
+          stepHistory(onUndo);
         }
         return;
       }
@@ -354,19 +363,20 @@ export default function Editor({
         if (isTextTarget(active, false)) return; // native text redo wins
         if (canRedo) {
           e.preventDefault();
-          onRedo?.();
+          stepHistory(onRedo);
         }
         return;
       }
       if (e.key === " ") {
-        if (isTextTarget(active, true)) return;
+        const inCell = active instanceof HTMLElement && active.dataset.cell !== undefined;
+        if (!inCell && isTextTarget(active, true)) return;
         e.preventDefault();
         togglePlay();
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [editingId, canUndo, canRedo, onUndo, onRedo, unavailable, audioSrc]);
+  }, [editingId, menuRow, canUndo, canRedo, onUndo, onRedo, unavailable, audioSrc]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -438,6 +448,22 @@ export default function Editor({
     return `${diarized ? "Sentence" : "Paragraph"} ${row + 1}`;
   }
 
+  /**
+   * Undo or redo. Rows can come and go, so an open speaker menu closes (its row
+   * may now be another sentence), and focus stays in the grid: on its cell, or,
+   * if that row went back into the one before it, on that row.
+   */
+  function stepHistory(step: (() => void) | undefined): void {
+    const active = document.activeElement as HTMLElement | null;
+    const at = active?.closest(".speaker-menu") ? `${menuRow}:1` : active?.dataset.cell;
+    if (at) {
+      const { row, col } = parseCell(at);
+      focusWanted.current = { row: Math.max(0, row - 1), col, kept: cellEls.current.get(at) };
+    }
+    setMenuRow(null);
+    step?.();
+  }
+
   /** A cell's focus target: in the grid's Tab order only if it holds the Tab stop. */
   function cellProps(row: number, col: number) {
     const key = `${row}:${col}`;
@@ -467,7 +493,7 @@ export default function Editor({
   function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>): void {
     const at = (e.target as HTMLElement).dataset.cell;
     if (!at) return; // a key in an editor or a menu is theirs
-    const [row, col] = at.split(":").map(Number) as [number, number];
+    const { row, col } = parseCell(at);
     const mod = e.metaKey || e.ctrlKey;
     let r = row;
     let c = col;
@@ -547,12 +573,20 @@ export default function Editor({
   /** Keep a row's edited text and split it before word `wordIndex`, as one undo step. */
   function splitEdit(row: number, text: string, wordIndex: number): void {
     const run = rows[row]!;
-    const id = run[0]!.id;
-    setState(
-      diarized
-        ? splitSentence(editSentence(state, id, text), id, wordIndex)
-        : splitParagraph(editParagraph(state, run.map((s) => s.id), text), id, wordIndex),
-    );
+    const old = run.flatMap((s) => s.words.map((w) => w.text));
+    const typed = wordsOf(text);
+    let base = state;
+    let id = run[0]!.id;
+    let at = wordIndex;
+    if (typed.length === old.length && typed.every((word, i) => word === old[i])) {
+      // Only split: an edit would make the row one sentence said by one person.
+      let i = 0;
+      while (at >= run[i]!.words.length) at -= run[i++]!.words.length;
+      id = run[i]!.id;
+    } else {
+      base = editParagraph(state, run.map((s) => s.id), text);
+    }
+    setState(diarized ? splitSentence(base, id, at) : splitParagraph(base, id, at));
     setEditingId(null);
     focusWanted.current = { row: row + 1, col: textCol };
     announce(`Split into ${diarized ? "sentences" : "paragraphs"} ${row + 1} and ${row + 2}`);
@@ -577,7 +611,8 @@ export default function Editor({
     const sent = rows[row]![0]!;
     setMenuRow(null);
     focusWanted.current = { row, col: 1 };
-    if (speaker === speakerOf(sent)) return;
+    // Its words can be labelled with more than one speaker; the menu shows the first.
+    if (sent.words.every((w) => w.speaker === speaker)) return;
     setState(reassignSentenceSpeaker(state, sent.id, speaker));
     announce(`Sentence ${row + 1} is now ${displayName(state, speaker)}`);
   }
@@ -706,10 +741,10 @@ export default function Editor({
 
       <Toolbar sticky style={{ justifyContent: "flex-end", padding: "8px 0" }}>
         <ToolbarGroup>
-          <Button size="sm" data-testid="undo" onClick={() => onUndo?.()} disabled={!canUndo}>
+          <Button size="sm" data-testid="undo" onClick={() => stepHistory(onUndo)} disabled={!canUndo}>
             Undo
           </Button>
-          <Button size="sm" data-testid="redo" onClick={() => onRedo?.()} disabled={!canRedo}>
+          <Button size="sm" data-testid="redo" onClick={() => stepHistory(onRedo)} disabled={!canRedo}>
             Redo
           </Button>
         </ToolbarGroup>

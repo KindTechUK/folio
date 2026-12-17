@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import Editor from "./Editor";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
 import type { Transcript } from "@core/types";
+import { canUndo, initHistory, pushHistory, undo } from "./history";
 
 // Two speakers, two turns. SPEAKER_00 says one sentence, SPEAKER_01 another.
 const FIXTURE: Transcript = {
@@ -64,6 +66,46 @@ const PARAS: Transcript = {
   ],
 };
 
+// Twelve one-word sentences with no pause between them: two paragraphs of six.
+const NO_PAUSES: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 12,
+      text: "One. Two. Three. Four. Five. Six. Seven. Eight. Nine. Ten. Eleven. Twelve.",
+      words: [
+        w("One.", 0, 1), w("Two.", 1, 2), w("Three.", 2, 3), w("Four.", 3, 4),
+        w("Five.", 4, 5), w("Six.", 5, 6), w("Seven.", 6, 7), w("Eight.", 7, 8),
+        w("Nine.", 8, 9), w("Ten.", 9, 10), w("Eleven.", 10, 11), w("Twelve.", 11, 12),
+      ],
+    },
+  ],
+};
+
+// One sentence, as the engine can label it: SPEAKER_01 answers before the full stop.
+const said = (word: string, start: number, speaker: string) => ({
+  word,
+  start,
+  end: start + 1,
+  speaker,
+});
+const TWO_VOICES: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 4,
+      text: "You signed yes did.",
+      speaker: "SPEAKER_00",
+      words: [
+        said("You", 0, "SPEAKER_00"),
+        said("signed", 1, "SPEAKER_00"),
+        said("yes", 2, "SPEAKER_01"),
+        said("did.", 3, "SPEAKER_01"),
+      ],
+    },
+  ],
+};
+
 /** The words shown in each paragraph, as text. */
 function paragraphTexts(): string[] {
   return screen.getAllByTestId("paragraph").map((p) =>
@@ -75,7 +117,7 @@ function paragraphTexts(): string[] {
   );
 }
 
-/** Test harness owning EditorState, exposing it via a ref-like callback. */
+/** Test harness owning EditorState and its undo, exposing it via a ref-like callback. */
 function Harness({
   onState,
   diarized = true,
@@ -87,9 +129,8 @@ function Harness({
   transcript?: Transcript;
   audioSrc?: string;
 }) {
-  const [state, setState] = useState<EditorState>(() =>
-    loadTranscript(transcript),
-  );
+  const [history, setHistory] = useState(() => initHistory(loadTranscript(transcript)));
+  const state = history.present;
   onState(state);
   return (
     <Editor
@@ -98,8 +139,10 @@ function Harness({
       audioSrc={audioSrc}
       setState={(s) => {
         onState(s);
-        setState(s);
+        setHistory((h) => pushHistory(h, s));
       }}
+      onUndo={() => setHistory(undo)}
+      canUndo={canUndo(history)}
     />
   );
 }
@@ -520,6 +563,40 @@ describe("Editor paragraphs", () => {
     expect(announced()).toBe("Split into paragraphs 2 and 3");
   });
 
+  it("splitting a paragraph without changing its words keeps its sentences", () => {
+    render(<Harness onState={capture} diarized={false} transcript={NO_PAUSES} />);
+    screen.getAllByTestId("paragraph")[0]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 1" }) as HTMLTextAreaElement;
+    const beforeFour = box.value.indexOf("Four.");
+    box.setSelectionRange(beforeFour, beforeFour);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+
+    // As Shift-clicking "Four." does: six sentences at most in a paragraph.
+    expect(paragraphTexts()).toEqual([
+      "One. Two. Three.",
+      "Four. Five. Six. Seven. Eight. Nine.",
+      "Ten. Eleven. Twelve.",
+    ]);
+  });
+
+  it("undoing a split puts focus on the paragraph that was split", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    const beforeSo = box.value.indexOf("So the");
+    box.setSelectionRange(beforeSo, beforeSo);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+
+    press("z", { ctrlKey: true });
+
+    expect(screen.getAllByTestId("paragraph")).toHaveLength(3);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+  });
+
   it("Shift+Enter with the cursor before the first word splits nothing and says why", () => {
     const setState = vi.fn();
     render(<Editor state={loadTranscript(PARAS)} setState={setState} />);
@@ -620,6 +697,65 @@ describe("Editor speaker labels", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(setState).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(speaker);
+  });
+
+  it("splitting a sentence where the speaker changes keeps who said each half", () => {
+    render(<Harness onState={capture} transcript={TWO_VOICES} />);
+    screen.getByTestId("sentence-sent-0").focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit sentence 1" }) as HTMLTextAreaElement;
+    const beforeYes = box.value.indexOf("yes");
+    box.setSelectionRange(beforeYes, beforeYes);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+
+    expect(latest.sentences.map((s) => s.words.map((x) => [x.text, x.speaker]))).toEqual([
+      [["You", "SPEAKER_00"], ["signed", "SPEAKER_00"]],
+      [["yes", "SPEAKER_01"], ["did.", "SPEAKER_01"]],
+    ]);
+  });
+
+  it("choosing a speaker gives them every word of a sentence two people were labelled in", () => {
+    render(<Harness onState={capture} transcript={TWO_VOICES} />);
+    screen.getByRole("button", { name: "SPEAKER_00" }).focus();
+    press("Enter");
+    // The sentence already shows SPEAKER_00, who was given its first words only.
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "SPEAKER_00" }));
+
+    expect(latest.sentences.map((s) => s.words.map((x) => x.speaker))).toEqual([
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+    ]);
+  });
+
+  it("undo closes an open speaker menu, so it can't act on another sentence", () => {
+    render(<Harness onState={capture} />);
+    screen.getByTestId("sentence-sent-0").focus();
+    press("Enter");
+    const box = screen.getByRole("textbox", { name: "Edit sentence 1" }) as HTMLTextAreaElement;
+    const beforeArrived = box.value.indexOf("arrived");
+    box.setSelectionRange(beforeArrived, beforeArrived);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    // The menu of the sentence the split made, which undo takes away.
+    press("ArrowLeft");
+    press("Enter");
+    expect(screen.getByRole("menu", { name: "Speaker for this sentence" })).toBeInTheDocument();
+
+    press("z", { ctrlKey: true });
+
+    expect(latest.sentences).toHaveLength(2);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "SPEAKER_00" }));
+  });
+
+  it("Space on a speaker plays, as on every other cell, and leaves the menu closed", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    render(<Harness onState={capture} audioSrc="clip.wav" />);
+    screen.getByRole("button", { name: "SPEAKER_01" }).focus();
+
+    await userEvent.keyboard(" ");
+
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("Rename… in the speaker menu renames that speaker everywhere", () => {
