@@ -181,12 +181,6 @@ td {
     color 120ms ease;
 }
 
-.btn--xs {
-  min-height: 24px;
-  font-size: var(--text-xs);
-  padding: 3px 8px;
-}
-
 .btn--sm {
   font-size: var(--text-xs);
   padding: 5px 10px;
@@ -1287,11 +1281,6 @@ td {
 
 /* The transcript as a grid: one Tab stop, arrow keys between cells. Without
    speaker labels a row is a paragraph (time, text, Join). */
-.transcript-grid {
-  display: flex;
-  flex-direction: column;
-}
-
 .grid-row {
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr) 128px;
@@ -1450,26 +1439,20 @@ td {
   font-weight: 700;
 }
 
-.speaker-menu {
+/* Menus that open under a button: a speaker's and Export. */
+.speaker-menu,
+.export-menu-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
   z-index: 20;
-  width: 248px;
   padding: 4px;
-  border: 1px solid var(--slate-300);
   border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: 0 8px 24px rgba(28, 34, 48, 0.14);
 }
 
-.speaker-menu button {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
+.speaker-menu button,
+.export-menu-popover button {
   width: 100%;
-  min-height: 30px;
-  padding: 6px 10px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1478,6 +1461,21 @@ td {
   font: inherit;
   font-size: var(--text-sm);
   text-align: left;
+}
+
+.speaker-menu {
+  left: 0;
+  width: 248px;
+  border: 1px solid var(--slate-300);
+  box-shadow: 0 8px 24px rgba(28, 34, 48, 0.14);
+}
+
+.speaker-menu button {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 30px;
+  padding: 6px 10px;
 }
 
 .speaker-menu button:hover,
@@ -1739,29 +1737,14 @@ td {
 }
 
 .export-menu-popover {
-  position: absolute;
-  top: calc(100% + 6px);
   right: 0;
-  z-index: 20;
   min-width: 210px;
-  padding: 4px;
   border: 1px solid var(--slate-200);
-  border-radius: var(--radius);
-  background: var(--surface);
   box-shadow: 0 8px 24px rgba(28, 34, 48, 0.12);
 }
 
 .export-menu-popover button {
-  width: 100%;
   padding: 8px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--slate-700);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
 }
 
 .export-menu-popover button:hover {

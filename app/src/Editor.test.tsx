@@ -147,6 +147,19 @@ function Harness({
   );
 }
 
+/** Make the player's position readable and settable, as jsdom has no playback. */
+function stubPosition(audio: HTMLAudioElement, start: number): { position: number } {
+  const at = { position: start };
+  Object.defineProperty(audio, "currentTime", {
+    configurable: true,
+    get: () => at.position,
+    set: (v: number) => {
+      at.position = v;
+    },
+  });
+  return at;
+}
+
 describe("Editor (jsdom)", () => {
   let latest: EditorState;
   const capture = (s: EditorState) => {
@@ -355,21 +368,14 @@ describe("Editor (jsdom)", () => {
   it("−5s / +5s move playback by five seconds and never before the start", () => {
     render(<Harness onState={capture} audioSrc="clip.wav" />);
     const audio = screen.getByTestId("audio") as HTMLAudioElement;
-    let position = 3;
-    Object.defineProperty(audio, "currentTime", {
-      configurable: true,
-      get: () => position,
-      set: (v: number) => {
-        position = v;
-      },
-    });
+    const at = stubPosition(audio, 3);
 
     fireEvent.click(screen.getByRole("button", { name: "Forward 5 seconds" }));
-    expect(position).toBe(8);
+    expect(at.position).toBe(8);
 
-    position = 2;
+    at.position = 2;
     fireEvent.click(screen.getByRole("button", { name: "Back 5 seconds" }));
-    expect(position).toBe(0);
+    expect(at.position).toBe(0);
   });
 
   it("says when the audio fails to load, and turns playback off", () => {
@@ -451,6 +457,14 @@ function announced(): string {
 /** Press a key on whatever has focus. */
 function press(key: string, init: { shiftKey?: boolean; ctrlKey?: boolean } = {}): void {
   fireEvent.keyDown(document.activeElement!, { key, ...init });
+}
+
+/** In the open editor named `label`, put the cursor before `text` and press Shift+Enter. */
+function splitBefore(label: string, text: string): void {
+  const box = screen.getByRole("textbox", { name: label }) as HTMLTextAreaElement;
+  const at = box.value.indexOf(text);
+  box.setSelectionRange(at, at);
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
 }
 
 describe("Editor paragraphs", () => {
@@ -548,10 +562,7 @@ describe("Editor paragraphs", () => {
     screen.getAllByTestId("paragraph")[1]!.focus();
     press("Enter");
 
-    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
-    const beforeSo = box.value.indexOf("So the");
-    box.setSelectionRange(beforeSo, beforeSo);
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    splitBefore("Edit paragraph 2", "So the");
 
     expect(paragraphTexts()).toEqual([
       "The witness arrived late.",
@@ -568,10 +579,7 @@ describe("Editor paragraphs", () => {
     screen.getAllByTestId("paragraph")[0]!.focus();
     press("Enter");
 
-    const box = screen.getByRole("textbox", { name: "Edit paragraph 1" }) as HTMLTextAreaElement;
-    const beforeFour = box.value.indexOf("Four.");
-    box.setSelectionRange(beforeFour, beforeFour);
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    splitBefore("Edit paragraph 1", "Four.");
 
     // As Shift-clicking "Four." does: six sentences at most in a paragraph.
     expect(paragraphTexts()).toEqual([
@@ -585,10 +593,7 @@ describe("Editor paragraphs", () => {
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
     screen.getAllByTestId("paragraph")[1]!.focus();
     press("Enter");
-    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
-    const beforeSo = box.value.indexOf("So the");
-    box.setSelectionRange(beforeSo, beforeSo);
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    splitBefore("Edit paragraph 2", "So the");
     expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
 
     press("z", { ctrlKey: true });
@@ -630,20 +635,13 @@ describe("Editor paragraphs", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     render(<Harness onState={capture} diarized={false} transcript={PARAS} audioSrc="clip.wav" />);
     const audio = screen.getByTestId("audio") as HTMLAudioElement;
-    let position = 0;
-    Object.defineProperty(audio, "currentTime", {
-      configurable: true,
-      get: () => position,
-      set: (v: number) => {
-        position = v;
-      },
-    });
+    const at = stubPosition(audio, 0);
 
     const rows = within(screen.getByRole("grid")).getAllByRole("row");
     within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }).focus();
     press("Enter");
 
-    expect(position).toBe(2.6);
+    expect(at.position).toBe(2.6);
     expect(play).toHaveBeenCalledTimes(1);
   });
 });
@@ -704,10 +702,7 @@ describe("Editor speaker labels", () => {
     screen.getByTestId("sentence-sent-0").focus();
     press("Enter");
 
-    const box = screen.getByRole("textbox", { name: "Edit sentence 1" }) as HTMLTextAreaElement;
-    const beforeYes = box.value.indexOf("yes");
-    box.setSelectionRange(beforeYes, beforeYes);
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    splitBefore("Edit sentence 1", "yes");
 
     expect(latest.sentences.map((s) => s.words.map((x) => [x.text, x.speaker]))).toEqual([
       [["You", "SPEAKER_00"], ["signed", "SPEAKER_00"]],
@@ -731,10 +726,7 @@ describe("Editor speaker labels", () => {
     render(<Harness onState={capture} />);
     screen.getByTestId("sentence-sent-0").focus();
     press("Enter");
-    const box = screen.getByRole("textbox", { name: "Edit sentence 1" }) as HTMLTextAreaElement;
-    const beforeArrived = box.value.indexOf("arrived");
-    box.setSelectionRange(beforeArrived, beforeArrived);
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    splitBefore("Edit sentence 1", "arrived");
     // The menu of the sentence the split made, which undo takes away.
     press("ArrowLeft");
     press("Enter");
