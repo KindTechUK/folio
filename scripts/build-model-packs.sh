@@ -122,6 +122,8 @@ build_asr small
 build_asr medium
 
 echo "==> Diarization pack: pyannote segmentation-3.0 + 3D-Speaker CAM++"
+# Needs the app that moved to sherpa-onnx 2.0.4: earlier ones group voices at a
+# distance of 0.5, which splits one person into many with this CAM++ export (#54).
 stage="$work/stage-diar"
 mkdir -p "$stage/sherpa-onnx-pyannote-segmentation-3-0"
 dl "$PYANNOTE_HF/model.onnx" "$stage/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" "pyannote-segmentation-3-0/model.onnx"
@@ -129,7 +131,7 @@ dl "$CAMPPLUS_HF/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx" "$stage/3dsp
 "${SIGN[@]}" pack \
   --model-dir "$stage" --out "$OUT/diarization-pyannote-campplus" --key "$KEY" \
   --id "diarization-pyannote-campplus" --version "$VERSION" \
-  --engine "$ENGINE" --engine-min-version "$ENGINE_MIN" \
+  --engine "$ENGINE" --engine-min-version "2.0.4" \
   --task diarization --license "MIT AND Apache-2.0" \
   --attribution "pyannote segmentation-3.0 (MIT) + 3D-Speaker CAM++ (Apache-2.0); packaged by k2-fsa/sherpa-onnx"
 

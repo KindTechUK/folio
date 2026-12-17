@@ -21,11 +21,13 @@ use modelpack::{Manifest, PublicKey};
 
 /// Engine versions this build's self-check pretends to bundle. Used only for the
 /// post-pack self-verification (the producer must prove the pack it just wrote
-/// passes the real verifier).
+/// passes the real verifier). Keep `sherpa-onnx` in step with the app's
+/// (`engine_versions` in `app/src-tauri/src/models.rs`): a pack that needs a
+/// newer one than this can't be signed.
 pub fn self_check_engine_versions() -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     m.insert("whisper.cpp".to_string(), "1.7.0".to_string());
-    m.insert("sherpa-onnx".to_string(), "1.13.2".to_string());
+    m.insert("sherpa-onnx".to_string(), "2.0.4".to_string());
     // llama.cpp v0.6.0 (commit d812350), as vendored by llama-cpp-sys-2 =0.1.161.
     m.insert("llama.cpp".to_string(), "0.6.0".to_string());
     m
