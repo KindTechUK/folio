@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 // Button primitive; looks live in theme.css (`.btn`, `.btn--<variant>`, `.btn--<size>`).
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
-type Size = "xs" | "sm" | "md";
+type Size = "sm" | "md";
 
 export interface ButtonProps extends ComponentProps<"button"> {
   variant?: Variant;

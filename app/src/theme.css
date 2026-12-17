@@ -181,12 +181,6 @@ td {
     color 120ms ease;
 }
 
-.btn--xs {
-  min-height: 24px;
-  font-size: var(--text-xs);
-  padding: 3px 8px;
-}
-
 .btn--sm {
   font-size: var(--text-xs);
   padding: 5px 10px;
@@ -1026,6 +1020,11 @@ td {
   background: var(--slate-200);
 }
 
+/* Between two rows of the transcript. */
+.join-line[role="gridcell"] {
+  margin-block: var(--space-4) var(--space-2);
+}
+
 /* Continue recording, and Record more: where the recording has got to. */
 .earlier-lines {
   margin-bottom: var(--space-4);
@@ -1380,7 +1379,7 @@ td {
 
 .doc .paragraph {
   font-size: var(--text-reading);
-  line-height: 1.75 !important;
+  line-height: 1.75;
 }
 
 /* One transcript word: click to replay. Played words stay readable (5.5:1). */
@@ -1398,15 +1397,226 @@ td {
   color: var(--highlight-active-text);
 }
 
-.join-button {
-  margin-left: 6px;
-  vertical-align: baseline;
+/* The transcript as a grid: one Tab stop, arrow keys between cells. Without
+   speaker labels a row is a paragraph (time, text, Join). */
+.grid-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 128px;
+  gap: var(--space-3);
+  align-items: start;
+  padding: 10px var(--space-2);
+  border-bottom: 1px solid var(--slate-100);
+  border-radius: var(--radius-sm);
 }
 
-.reassign-select {
-  min-height: 28px;
-  padding: 2px 6px;
+.grid-row:last-child {
+  border-bottom: 0;
+}
+
+.grid-row:focus-within {
+  background: var(--slate-50);
+}
+
+.grid-cell {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.grid-time {
+  padding: 5px 4px 0 0;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+  text-align: right;
+  cursor: pointer;
+}
+
+.grid-join {
+  padding-top: 2px;
+  text-align: right;
+  cursor: pointer;
+}
+
+/* Quiet until its row is pointed at or focused. */
+.join-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-sm);
+  color: var(--slate-500);
   font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.grid-row:hover .join-chip,
+.grid-row:focus-within .join-chip {
+  border-color: var(--slate-400);
+  color: var(--accent);
+}
+
+/* A narrow window: Join goes under the text. */
+@media (max-width: 40em) {
+  .grid-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  .grid-join {
+    grid-column: 2;
+    text-align: left;
+  }
+}
+
+.cell-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cell-editor-box {
+  display: block;
+  width: 100%;
+  padding: 6px var(--space-2);
+  border-radius: 6px;
+  box-shadow: var(--ring);
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.cell-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.correction-hint kbd {
+  padding: 0 5px;
+  border: 1px solid var(--slate-300);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--slate-900);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.correction-hint-mouse {
+  margin-top: 2px;
+}
+
+/* With speaker labels: one row per sentence (time, speaker, text). */
+.speaker-row {
+  grid-template-columns: 48px 120px minmax(0, 1fr);
+  padding-block: var(--space-2);
+}
+
+.grid-speaker {
+  position: relative;
+  padding-top: 2px;
+}
+
+/* The speaker's name where their turn starts; white on its colour. */
+.spk {
+  max-width: 100%;
+  min-height: 24px;
+  overflow: hidden;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The same speaker again: a quiet mark, named for screen readers. */
+.spk-same {
+  background: transparent;
+  color: var(--slate-500);
+  font-weight: 400;
+}
+
+.spk-same:hover {
+  background: var(--slate-100);
+}
+
+.speaker-rename {
+  width: 100%;
+  padding: 1px 6px;
+  border-radius: 6px;
+  box-shadow: var(--ring);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+/* Menus that open under a button: a speaker's and Export. */
+.speaker-menu,
+.export-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 20;
+  padding: 4px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.speaker-menu button,
+.export-menu-popover button {
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--slate-700);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.speaker-menu {
+  left: 0;
+  width: 248px;
+  border: 1px solid var(--slate-300);
+  box-shadow: 0 8px 24px rgba(28, 34, 48, 0.14);
+}
+
+.speaker-menu button {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 30px;
+  padding: 6px 10px;
+}
+
+.speaker-menu button:hover,
+.speaker-menu button:focus {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.speaker-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--slate-200);
+}
+
+.speaker-menu-label {
+  padding: 6px 10px 2px;
+  color: var(--slate-500);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.speaker-menu-check {
+  width: 14px;
 }
 
 .find-replace {
@@ -1450,7 +1660,8 @@ td {
   }
 
   .banner,
-  .chip {
+  .chip,
+  .join-chip {
     border-color: CanvasText;
   }
 }
@@ -1644,29 +1855,14 @@ td {
 }
 
 .export-menu-popover {
-  position: absolute;
-  top: calc(100% + 6px);
   right: 0;
-  z-index: 20;
   min-width: 210px;
-  padding: 4px;
   border: 1px solid var(--slate-200);
-  border-radius: var(--radius);
-  background: var(--surface);
   box-shadow: 0 8px 24px rgba(28, 34, 48, 0.12);
 }
 
 .export-menu-popover button {
-  width: 100%;
   padding: 8px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--slate-700);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
 }
 
 .export-menu-popover button:hover {
@@ -1687,8 +1883,10 @@ td {
   }
 }
 
-/* Keep the followed word clear of the sticky toolbar and playback bar. */
-.doc [data-flat-index] {
+/* Keep the followed word and the focused cell clear of the sticky toolbar and
+   playback bar. */
+.doc [data-flat-index],
+.doc [data-cell] {
   scroll-margin-top: 72px;
   scroll-margin-bottom: 128px;
 }

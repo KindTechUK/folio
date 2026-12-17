@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import Editor from "./Editor";
 import { loadTranscript } from "@core/editor";
 import type { EditorState } from "@core/editor";
 import type { Transcript } from "@core/types";
+import { canUndo, initHistory, pushHistory, undo } from "./history";
 
 // Two speakers, two turns. SPEAKER_00 says one sentence, SPEAKER_01 another.
 const FIXTURE: Transcript = {
@@ -34,7 +36,88 @@ const FIXTURE: Transcript = {
   ],
 };
 
-/** Test harness owning EditorState, exposing it via a ref-like callback. */
+// Three paragraphs, a second's pause between each. The middle one holds two sentences.
+const w = (word: string, start: number, end: number) => ({ word, start, end });
+const PARAS: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 1.6,
+      text: "The witness arrived late.",
+      words: [w("The", 0, 0.3), w("witness", 0.3, 0.8), w("arrived", 0.8, 1.2), w("late.", 1.2, 1.6)],
+    },
+    {
+      start: 2.6,
+      end: 6,
+      text: "She paid the deposit in March. So the next step is a letter.",
+      words: [
+        w("She", 2.6, 2.9), w("paid", 2.9, 3.2), w("the", 3.2, 3.4), w("deposit", 3.4, 3.9),
+        w("in", 3.9, 4), w("March.", 4, 4.5), w("So", 4.5, 4.7), w("the", 4.7, 4.8),
+        w("next", 4.8, 5), w("step", 5, 5.3), w("is", 5.3, 5.4), w("a", 5.4, 5.5),
+        w("letter.", 5.5, 6),
+      ],
+    },
+    {
+      start: 7,
+      end: 8.2,
+      text: "We will write today.",
+      words: [w("We", 7, 7.2), w("will", 7.2, 7.4), w("write", 7.4, 7.7), w("today.", 7.7, 8.2)],
+    },
+  ],
+};
+
+// Twelve one-word sentences with no pause between them: two paragraphs of six.
+const NO_PAUSES: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 12,
+      text: "One. Two. Three. Four. Five. Six. Seven. Eight. Nine. Ten. Eleven. Twelve.",
+      words: [
+        w("One.", 0, 1), w("Two.", 1, 2), w("Three.", 2, 3), w("Four.", 3, 4),
+        w("Five.", 4, 5), w("Six.", 5, 6), w("Seven.", 6, 7), w("Eight.", 7, 8),
+        w("Nine.", 8, 9), w("Ten.", 9, 10), w("Eleven.", 10, 11), w("Twelve.", 11, 12),
+      ],
+    },
+  ],
+};
+
+// One sentence, as the engine can label it: SPEAKER_01 answers before the full stop.
+const said = (word: string, start: number, speaker: string) => ({
+  word,
+  start,
+  end: start + 1,
+  speaker,
+});
+const TWO_VOICES: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 4,
+      text: "You signed yes did.",
+      speaker: "SPEAKER_00",
+      words: [
+        said("You", 0, "SPEAKER_00"),
+        said("signed", 1, "SPEAKER_00"),
+        said("yes", 2, "SPEAKER_01"),
+        said("did.", 3, "SPEAKER_01"),
+      ],
+    },
+  ],
+};
+
+/** The words shown in each paragraph, as text. */
+function paragraphTexts(): string[] {
+  return screen.getAllByTestId("paragraph").map((p) =>
+    within(p)
+      .getAllByTestId("word")
+      .map((el) => el.textContent ?? "")
+      .join("")
+      .trim(),
+  );
+}
+
+/** Test harness owning EditorState and its undo, exposing it via a ref-like callback. */
 function Harness({
   onState,
   diarized = true,
@@ -46,9 +129,8 @@ function Harness({
   transcript?: Transcript;
   audioSrc?: string;
 }) {
-  const [state, setState] = useState<EditorState>(() =>
-    loadTranscript(transcript),
-  );
+  const [history, setHistory] = useState(() => initHistory(loadTranscript(transcript)));
+  const state = history.present;
   onState(state);
   return (
     <Editor
@@ -57,10 +139,25 @@ function Harness({
       audioSrc={audioSrc}
       setState={(s) => {
         onState(s);
-        setState(s);
+        setHistory((h) => pushHistory(h, s));
       }}
+      onUndo={() => setHistory(undo)}
+      canUndo={canUndo(history)}
     />
   );
+}
+
+/** Make the player's position readable and settable, as jsdom has no playback. */
+function stubPosition(audio: HTMLAudioElement, start: number): { position: number } {
+  const at = { position: start };
+  Object.defineProperty(audio, "currentTime", {
+    configurable: true,
+    get: () => at.position,
+    set: (v: number) => {
+      at.position = v;
+    },
+  });
+  return at;
 }
 
 describe("Editor (jsdom)", () => {
@@ -88,80 +185,6 @@ describe("Editor (jsdom)", () => {
     const text = edited.words.map((w) => w.text).join(" ");
     expect(text).toBe("the deponent showed up here.");
     expect(screen.getByTestId("sentence-sent-0")).toHaveTextContent("deponent");
-  });
-
-  it("click a speaker chip -> inline rename -> ALL that speaker's chips show new name", () => {
-    // Build a fixture where the same speaker appears in two non-adjacent turns.
-    const t: Transcript = {
-      segments: [
-        ...FIXTURE.segments,
-        {
-          start: 4,
-          end: 5,
-          text: "And again.",
-          speaker: "SPEAKER_00",
-          words: [
-            { word: "And", start: 4, end: 4.4, speaker: "SPEAKER_00" },
-            { word: "again.", start: 4.4, end: 5, speaker: "SPEAKER_00" },
-          ],
-        },
-      ],
-    };
-    function H() {
-      const [state, setState] = useState<EditorState>(() => loadTranscript(t));
-      capture(state);
-      return (
-        <Editor
-          state={state}
-          diarized
-          setState={(s) => {
-            capture(s);
-            setState(s);
-          }}
-        />
-      );
-    }
-    render(<H />);
-
-    const chips = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_00");
-    expect(chips.length).toBe(2); // two SPEAKER_00 turns
-
-    // Clicking the chip swaps it for a seeded inline input.
-    fireEvent.click(chips[0]!);
-    const input = screen.getByTestId("speaker-rename-input") as HTMLInputElement;
-    expect(input.value).toBe("SPEAKER_00"); // seeded with current display name
-    fireEvent.change(input, { target: { value: "Counsel" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    const renamed = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_00");
-    for (const c of renamed) expect(c).toHaveTextContent("Counsel");
-    // the other speaker is untouched
-    const other = screen
-      .getAllByTestId("speaker-chip")
-      .filter((c) => c.getAttribute("data-speaker") === "SPEAKER_01");
-    for (const c of other) expect(c).toHaveTextContent("SPEAKER_01");
-  });
-
-  it("reassign one sentence -> only that sentence's speaker changes", () => {
-    render(<Harness onState={capture} />);
-    const before = latest.sentences.map((s) => s.words[0]!.speaker);
-    expect(before).toEqual(["SPEAKER_00", "SPEAKER_01"]);
-
-    // The first turn's reassign select targets sent-0; reassign it to SPEAKER_01.
-    const select = screen.getByTestId("reassign-sent-0") as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "SPEAKER_01" } });
-
-    expect(latest.sentences.find((s) => s.id === "sent-0")!.words.every(
-      (w) => w.speaker === "SPEAKER_01",
-    )).toBe(true);
-    // sent-1 unchanged
-    expect(latest.sentences.find((s) => s.id === "sent-1")!.words[0]!.speaker).toBe(
-      "SPEAKER_01",
-    );
   });
 
   it("renders the persistent draft disclaimer banner", () => {
@@ -345,21 +368,14 @@ describe("Editor (jsdom)", () => {
   it("−5s / +5s move playback by five seconds and never before the start", () => {
     render(<Harness onState={capture} audioSrc="clip.wav" />);
     const audio = screen.getByTestId("audio") as HTMLAudioElement;
-    let position = 3;
-    Object.defineProperty(audio, "currentTime", {
-      configurable: true,
-      get: () => position,
-      set: (v: number) => {
-        position = v;
-      },
-    });
+    const at = stubPosition(audio, 3);
 
     fireEvent.click(screen.getByRole("button", { name: "Forward 5 seconds" }));
-    expect(position).toBe(8);
+    expect(at.position).toBe(8);
 
-    position = 2;
+    at.position = 2;
     fireEvent.click(screen.getByRole("button", { name: "Back 5 seconds" }));
-    expect(position).toBe(0);
+    expect(at.position).toBe(0);
   });
 
   it("says when the audio fails to load, and turns playback off", () => {
@@ -431,4 +447,340 @@ describe("Editor (jsdom)", () => {
   // pause, and the Follow auto-scroll are NOT jsdom-testable (no real <audio> /
   // layout / scroll). They are verified manually via `npm run tauri dev`. Undo/
   // redo stack correctness is covered by history.test.ts.
+});
+
+/** What the editor last told the screen reader. */
+function announced(): string {
+  return screen.getByTestId("editor-announcer").textContent ?? "";
+}
+
+/** Press a key on whatever has focus. */
+function press(key: string, init: { shiftKey?: boolean; ctrlKey?: boolean } = {}): void {
+  fireEvent.keyDown(document.activeElement!, { key, ...init });
+}
+
+/** In the open editor named `label`, put the cursor before `text` and press Shift+Enter. */
+function splitBefore(label: string, text: string): void {
+  const box = screen.getByRole("textbox", { name: label }) as HTMLTextAreaElement;
+  const at = box.value.indexOf(text);
+  box.setSelectionRange(at, at);
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+}
+
+describe("Editor paragraphs", () => {
+  const capture = () => {};
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("Shift-clicking a word in the middle of a paragraph starts a new paragraph there", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+
+    const deposit = within(screen.getAllByTestId("paragraph")[1]!).getByText("deposit");
+    fireEvent.click(deposit, { shiftKey: true });
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the",
+      "deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+  });
+
+  it("the transcript is one Tab stop; arrows, Home and End move between its cells", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    const grid = screen.getByRole("grid", { name: "Transcript, 3 paragraphs" });
+    const tabStops = () =>
+      Array.from(grid.querySelectorAll<HTMLElement>("*")).filter((el) => el.tabIndex >= 0);
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(screen.getAllByTestId("paragraph")[0]);
+
+    tabStops()[0]!.focus();
+    press("ArrowDown");
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+    expect(tabStops()).toEqual([document.activeElement]);
+
+    const rows = within(grid).getAllByRole("row");
+    press("ArrowRight");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "Join with the next paragraph" }),
+    );
+    press("Home");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }),
+    );
+    press("End", { ctrlKey: true });
+    expect(document.activeElement).toBe(
+      within(rows[2]!).getByRole("gridcell", { name: "0:07, play from here" }),
+    );
+  });
+
+  it("Enter on a paragraph's text edits it; Enter saves, returns focus and says so", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    expect(box.value).toBe("She paid the deposit in March. So the next step is a letter.");
+    fireEvent.change(box, {
+      target: { value: "She paid the deposit in April. So the next step is a letter." },
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in April. So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+    expect(announced()).toBe("Paragraph 2 updated");
+  });
+
+  it("Esc closes the editor without changing anything and returns focus to the text", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(PARAS)} setState={setState} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" });
+    fireEvent.change(box, { target: { value: "Something else entirely." } });
+    fireEvent.keyDown(box, { key: "Escape" });
+
+    expect(screen.queryByRole("textbox", { name: "Edit paragraph 2" })).toBeNull();
+    expect(setState).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+  });
+
+  it("Shift+Enter splits the paragraph before the word at the cursor", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    splitBefore("Edit paragraph 2", "So the");
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late.",
+      "She paid the deposit in March.",
+      "So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+    expect(announced()).toBe("Split into paragraphs 2 and 3");
+  });
+
+  it("splitting a paragraph without changing its words keeps its sentences", () => {
+    render(<Harness onState={capture} diarized={false} transcript={NO_PAUSES} />);
+    screen.getAllByTestId("paragraph")[0]!.focus();
+    press("Enter");
+
+    splitBefore("Edit paragraph 1", "Four.");
+
+    // As Shift-clicking "Four." does: six sentences at most in a paragraph.
+    expect(paragraphTexts()).toEqual([
+      "One. Two. Three.",
+      "Four. Five. Six. Seven. Eight. Nine.",
+      "Ten. Eleven. Twelve.",
+    ]);
+  });
+
+  it("undoing a split puts focus on the paragraph that was split", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+    splitBefore("Edit paragraph 2", "So the");
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+
+    press("z", { ctrlKey: true });
+
+    expect(screen.getAllByTestId("paragraph")).toHaveLength(3);
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+  });
+
+  it("Shift+Enter with the cursor before the first word splits nothing and says why", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(PARAS)} setState={setState} />);
+    screen.getAllByTestId("paragraph")[1]!.focus();
+    press("Enter");
+
+    const box = screen.getByRole("textbox", { name: "Edit paragraph 2" }) as HTMLTextAreaElement;
+    box.setSelectionRange(0, 0);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+
+    expect(setState).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Edit paragraph 2" })).toBe(box);
+    expect(announced()).toBe("Put the cursor between two words to split");
+  });
+
+  it("Enter on Join joins a paragraph with the next and keeps focus on its text", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[0]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
+    press("Enter");
+
+    expect(paragraphTexts()).toEqual([
+      "The witness arrived late. She paid the deposit in March. So the next step is a letter.",
+      "We will write today.",
+    ]);
+    expect(announced()).toBe("Joined paragraphs 1 and 2");
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[0]);
+  });
+
+  it("Enter on a paragraph's time plays from its first word", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} audioSrc="clip.wav" />);
+    const audio = screen.getByTestId("audio") as HTMLAudioElement;
+    const at = stubPosition(audio, 0);
+
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }).focus();
+    press("Enter");
+
+    expect(at.position).toBe(2.6);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Editor speaker labels", () => {
+  let latest: EditorState;
+  const capture = (s: EditorState) => {
+    latest = s;
+  };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("the speaker menu gives one sentence to another speaker and says so", () => {
+    render(<Harness onState={capture} />);
+    const rows = within(screen.getByRole("grid", { name: "Transcript, 2 sentences" })).getAllByRole(
+      "row",
+    );
+    const speaker = within(rows[1]!).getByRole("button", { name: "SPEAKER_01" });
+    expect(speaker).toHaveAttribute("aria-haspopup", "menu");
+
+    speaker.focus();
+    press("Enter");
+    const menu = screen.getByRole("menu", { name: "Speaker for this sentence" });
+    const first = within(menu).getByRole("menuitemradio", { name: "SPEAKER_00" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.click(first);
+
+    expect(latest.sentences.map((s) => s.words.map((w) => w.speaker))).toEqual([
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+    ]);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(announced()).toBe("Sentence 2 is now SPEAKER_00");
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("button", { name: "SPEAKER_00" }),
+    );
+  });
+
+  it("Esc closes the speaker menu without a change and returns focus to the speaker", () => {
+    const setState = vi.fn();
+    render(<Editor state={loadTranscript(FIXTURE)} setState={setState} diarized />);
+    const speaker = screen.getByRole("button", { name: "SPEAKER_01" });
+    speaker.focus();
+    press("Enter");
+    expect(screen.getByRole("menu", { name: "Speaker for this sentence" })).toBeInTheDocument();
+
+    press("Escape");
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(setState).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(speaker);
+  });
+
+  it("splitting a sentence where the speaker changes keeps who said each half", () => {
+    render(<Harness onState={capture} transcript={TWO_VOICES} />);
+    screen.getByTestId("sentence-sent-0").focus();
+    press("Enter");
+
+    splitBefore("Edit sentence 1", "yes");
+
+    expect(latest.sentences.map((s) => s.words.map((x) => [x.text, x.speaker]))).toEqual([
+      [["You", "SPEAKER_00"], ["signed", "SPEAKER_00"]],
+      [["yes", "SPEAKER_01"], ["did.", "SPEAKER_01"]],
+    ]);
+  });
+
+  it("choosing a speaker gives them every word of a sentence two people were labelled in", () => {
+    render(<Harness onState={capture} transcript={TWO_VOICES} />);
+    screen.getByRole("button", { name: "SPEAKER_00" }).focus();
+    press("Enter");
+    // The sentence already shows SPEAKER_00, who was given its first words only.
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "SPEAKER_00" }));
+
+    expect(latest.sentences.map((s) => s.words.map((x) => x.speaker))).toEqual([
+      ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
+    ]);
+  });
+
+  it("undo closes an open speaker menu, so it can't act on another sentence", () => {
+    render(<Harness onState={capture} />);
+    screen.getByTestId("sentence-sent-0").focus();
+    press("Enter");
+    splitBefore("Edit sentence 1", "arrived");
+    // The menu of the sentence the split made, which undo takes away.
+    press("ArrowLeft");
+    press("Enter");
+    expect(screen.getByRole("menu", { name: "Speaker for this sentence" })).toBeInTheDocument();
+
+    press("z", { ctrlKey: true });
+
+    expect(latest.sentences).toHaveLength(2);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "SPEAKER_00" }));
+  });
+
+  it("Space on a speaker plays, as on every other cell, and leaves the menu closed", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    render(<Harness onState={capture} audioSrc="clip.wav" />);
+    screen.getByRole("button", { name: "SPEAKER_01" }).focus();
+
+    await userEvent.keyboard(" ");
+
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("Rename… in the speaker menu renames that speaker everywhere", () => {
+    // SPEAKER_00 speaks, then SPEAKER_01, then SPEAKER_00 again.
+    const t: Transcript = {
+      segments: [
+        ...FIXTURE.segments,
+        {
+          start: 4,
+          end: 5,
+          text: "And again.",
+          speaker: "SPEAKER_00",
+          words: [
+            { word: "And", start: 4, end: 4.4, speaker: "SPEAKER_00" },
+            { word: "again.", start: 4.4, end: 5, speaker: "SPEAKER_00" },
+          ],
+        },
+      ],
+    };
+    render(<Harness onState={capture} transcript={t} />);
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[0]!).getByRole("button", { name: "SPEAKER_00" }).focus();
+    press("Enter");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename SPEAKER_00…" }));
+
+    const input = screen.getByRole("textbox", { name: "Rename SPEAKER_00" }) as HTMLInputElement;
+    expect(input.value).toBe("SPEAKER_00");
+    fireEvent.change(input, { target: { value: "Counsel" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getAllByRole("button", { name: "Counsel" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "SPEAKER_01" })).toHaveLength(1);
+    expect(announced()).toBe("Renamed to Counsel");
+    expect(document.activeElement).toBe(within(rows[0]!).getByRole("button", { name: "Counsel" }));
+  });
 });

@@ -18,13 +18,16 @@ export interface EditorWord {
 }
 
 /**
- * A sentence: a stable id plus its document-ordered words. All words in a sentence
- * share one speaker (sentence-granular diarization). `id` is positional/stable across
- * reloads of the same transcript (`sent-<index>`).
+ * A sentence: a stable id plus its document-ordered words. Each word keeps the speaker
+ * the engine gave it, so a sentence can hold more than one; `editParagraph` and
+ * `reassignSentenceSpeaker` make it one. `id` is positional/stable across reloads of the
+ * same transcript (`sent-<index>`).
  */
 export interface EditorSentence {
   id: string;
   words: EditorWord[];
+  /** The user started a new paragraph here (`splitParagraph`), pause or not. */
+  breakBefore?: true;
   /** Recording was picked up again just before this sentence, at this time (ISO-8601). */
   resumedAt?: string;
   /**
@@ -106,7 +109,7 @@ export function appendRecording(
 }
 
 /** Tokenize free text into words: collapse whitespace, trim, drop empties. */
-function tokenize(text: string): string[] {
+export function tokenize(text: string): string[] {
   return text
     .replace(/\s+/g, " ")
     .trim()
@@ -444,10 +447,7 @@ export function splitSentence(
   const sentence = next.sentences[idx]!;
   if (wordIndex <= 0 || wordIndex >= sentence.words.length) return next;
 
-  const head: EditorSentence = {
-    ...sentence,
-    words: sentence.words.slice(0, wordIndex),
-  };
+  const head: EditorSentence = { ...sentence, words: sentence.words.slice(0, wordIndex) };
   const taken = new Set(next.sentences.map((s) => s.id));
   let tailId = `${sentence.id}-b`;
   for (let n = 2; taken.has(tailId); n++) tailId = `${sentence.id}-b${n}`;
@@ -456,6 +456,29 @@ export function splitSentence(
     words: sentence.words.slice(wordIndex),
   };
   next.sentences.splice(idx, 1, head, tail);
+  return next;
+}
+
+/**
+ * Start a new paragraph at word `wordIndex` of a sentence, whether or not there is a
+ * pause there. Mid-sentence, the sentence splits as in `splitSentence` and the second
+ * half starts the paragraph; at index 0 the sentence itself does. Joining or editing
+ * across the break (`joinSentences`, `editParagraph`) removes it. The first sentence,
+ * an out-of-range index or an unknown id returns the state unchanged.
+ */
+export function splitParagraph(
+  state: EditorState,
+  sentenceId: string,
+  wordIndex: number,
+): EditorState {
+  const idx = state.sentences.findIndex((s) => s.id === sentenceId);
+  if (idx === -1) return cloneState(state);
+  const length = state.sentences[idx]!.words.length;
+  if (wordIndex < 0 || wordIndex >= length || (wordIndex === 0 && idx === 0)) {
+    return cloneState(state);
+  }
+  const next = splitSentence(state, sentenceId, wordIndex); // at 0, an unchanged copy
+  next.sentences[wordIndex === 0 ? idx : idx + 1]!.breakBefore = true;
   return next;
 }
 
@@ -521,11 +544,13 @@ export function exportJSON(state: EditorState): {
  * Group sentences into pause-based paragraphs for plain (no-speaker) QA reading.
  *
  * Starts a new paragraph when the gap between the previous sentence's last-word
- * `end` and the current sentence's first-word `start` exceeds `gapSeconds`,
- * where recording was picked up again (`resumedAt`), OR once the current paragraph already holds `maxSentences` sentences (a readable
- * cap for audio with no clear pauses). Pure: returns an array of sentence groups
- * in document order; empty input → `[]`. Sentences with no words never start a
- * gap break on their own (treated as gap 0) but still count toward the cap.
+ * `end` and the current sentence's first-word `start` exceeds `gapSeconds`, when
+ * the current paragraph already holds `maxSentences` sentences (a readable cap for
+ * audio with no clear pauses), where the user split one (`breakBefore`), or where
+ * recording was picked up again (`resumedAt`).
+ * Pure: returns an array of sentence groups in document order; empty input → `[]`.
+ * Sentences with no words never start a gap break on their own (treated as gap 0)
+ * but still count toward the cap.
  */
 export function groupParagraphs(
   sentences: EditorSentence[],
@@ -541,7 +566,8 @@ export function groupParagraphs(
     const gap =
       prevEnd !== null && firstStart !== undefined ? firstStart - prevEnd : 0;
     const tooLong = current.length >= maxSentences;
-    if (current.length > 0 && (gap > gapSeconds || tooLong || s.resumedAt !== undefined)) {
+    const marked = s.breakBefore || s.resumedAt !== undefined;
+    if (current.length > 0 && (gap > gapSeconds || tooLong || marked)) {
       paragraphs.push(current);
       current = [];
     }
