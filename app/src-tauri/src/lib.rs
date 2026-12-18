@@ -14,6 +14,7 @@ mod keep_awake;
 mod microphone;
 mod library;
 mod models;
+mod preferences;
 mod quit;
 mod record_log;
 mod recorder;
@@ -89,6 +90,8 @@ pub fn run() {
             system::pick_recordings,
             system::recording_duration,
             device::device_profile,
+            microphone::list_microphones,
+            microphone::set_microphone,
             system::delete_transcript,
             recorder::start_recording,
             recorder::pause_recording,

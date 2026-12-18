@@ -27,6 +27,7 @@ let modelPacks: unknown[];
 let deviceProfile: () => Promise<unknown>;
 let recordingDuration: () => Promise<unknown>;
 let encryptionStatus: { state: string; detail: string };
+let microphones: unknown;
 // Event handlers registered through `listen`, so tests can emit backend events.
 let handlers: Record<string, (event: { payload: unknown }) => void>;
 
@@ -97,6 +98,9 @@ const STANDARD = {
   microphone: { name: "Microphone Array (Realtek(R) Audio)", processing: "bypassable" },
 };
 
+const BUILT_IN_MIC = { id: "coreaudio:BuiltInMicrophoneDevice", name: "MacBook Pro Microphone" };
+const JABRA = { id: "coreaudio:00-11-22:input", name: "Jabra Speak 510" };
+
 beforeEach(() => {
   invokeMock.mockReset();
   openMock.mockReset();
@@ -130,6 +134,7 @@ beforeEach(() => {
   deviceProfile = () => Promise.resolve(STANDARD);
   recordingDuration = () => Promise.resolve(2892);
   encryptionStatus = { state: "encrypted", detail: "test volume" };
+  microphones = { defaultName: "MacBook Pro Microphone", connected: [BUILT_IN_MIC, JABRA], chosen: null };
   modelPacks = [
     {
       dir: "asr-small-en",
@@ -192,6 +197,10 @@ beforeEach(() => {
         return deviceProfile();
       case "recording_duration":
         return recordingDuration();
+      case "list_microphones":
+        return Promise.resolve(microphones);
+      case "set_microphone":
+        return Promise.resolve();
       default:
         throw new Error(`unexpected command ${command}`);
     }
@@ -973,6 +982,40 @@ describe("Record", () => {
 
     expect(await screen.findByRole("button", { name: "Start recording" })).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("discard_recording");
+  });
+
+  it("offers the system default first, then each microphone, and saves the one chosen", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Record/ }));
+
+    const list = await screen.findByRole("combobox", { name: "Microphone" });
+    expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "System default (MacBook Pro Microphone)",
+      "MacBook Pro Microphone",
+      "Jabra Speak 510",
+    ]);
+    fireEvent.change(list, { target: { value: "coreaudio:00-11-22:input" } });
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_microphone", {
+        microphone: { id: "coreaudio:00-11-22:input", name: "Jabra Speak 510" },
+      }),
+    );
+    expect(list).toHaveDisplayValue("Jabra Speak 510");
+  });
+
+  it("says when the chosen microphone isn't connected", async () => {
+    microphones = { defaultName: "MacBook Pro Microphone", connected: [BUILT_IN_MIC], chosen: JABRA };
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Record/ }));
+
+    const list = await screen.findByRole("combobox", { name: "Microphone" });
+    expect(list).toHaveDisplayValue("Jabra Speak 510 (not connected)");
+    expect(
+      screen.getByText(
+        "Jabra Speak 510 isn't connected. Folio will record with the system default, MacBook Pro Microphone. Plug it in to use it again; Folio keeps your choice.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows why recording could not start", async () => {

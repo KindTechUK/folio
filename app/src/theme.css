@@ -1204,6 +1204,42 @@ td {
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
 }
 
+/* Which microphone recording uses. */
+.microphone-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+
+.microphone-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.microphone-row label {
+  min-width: 96px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.microphone-row select {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+.microphone-hint {
+  margin: 0;
+  color: var(--slate-500);
+  font-size: var(--text-xs);
+}
+
 /* What Stop will do about speakers, with the controls to change it. */
 .speaker-bar {
   display: flex;

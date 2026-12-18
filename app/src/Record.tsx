@@ -9,6 +9,7 @@ import type { Continuing, Join, Line, RecordedTranscript } from "./continued";
 import { mmss } from "./format";
 import { withProgress } from "./progress";
 import type { ProgressView } from "./progress";
+import MicrophoneChoice from "./MicrophoneChoice";
 import SpeakerBar from "./SpeakerBar";
 import { requestedSpeakers } from "./SpeakerOptions";
 import { Banner, Button } from "./ui";
@@ -587,6 +588,7 @@ export default function Record({
                 </div>
               </div>
             )}
+            <MicrophoneChoice disabled={starting} />
             <SpeakerBar
               labelSpeakers={detectSpeakers}
               onLabelSpeakers={onDetectSpeakers}
