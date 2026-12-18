@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
@@ -400,7 +400,9 @@ export default function App() {
   useEffect(refreshInterrupted, []);
 
   // A transcript opens at its top, not where the page before it was scrolled to.
-  useEffect(() => {
+  // A layout effect, so it runs before the editor's effects: one opened from a
+  // search then focuses the row with the words, scrolling down to it.
+  useLayoutEffect(() => {
     if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
   }, [view, currentSessionMeta?.id]);
 
@@ -1499,6 +1501,7 @@ export default function App() {
                       canUndo={history ? canUndo(history) : false}
                       canRedo={history ? canRedo(history) : false}
                       openFind={openFind}
+                      onFindOpened={() => setOpenFind(null)}
                     />
                   </div>
                 </>

@@ -351,4 +351,49 @@ describe("Deleting recordings", () => {
     });
     expect(onRecordingsDeleted).toHaveBeenCalled();
   });
+
+  it("takes no other choice while it counts the older recordings", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(null);
+      if (cmd === "get_recording_cleanup") return Promise.resolve(null);
+      if (cmd === "count_old_recordings") return new Promise(() => {});
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<Models />);
+
+    const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
+    fireEvent.change(limit, { target: { value: "30" } });
+
+    await waitFor(() => expect(limit).toBeDisabled());
+  });
+
+  it("shows the limit as saved when only deleting the older recordings failed", async () => {
+    let savedDays: number | null = null;
+    invokeMock.mockImplementation((cmd: string, args?: { days: number | null }) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(null);
+      if (cmd === "get_recording_cleanup") return Promise.resolve(savedDays);
+      if (cmd === "count_old_recordings") return Promise.resolve(0);
+      if (cmd === "set_recording_cleanup") {
+        savedDays = args!.days;
+        return Promise.reject("cannot save the list of deleted recordings: disk full");
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<Models />);
+
+    const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
+    fireEvent.change(limit, { target: { value: "30" } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved, but Folio couldn't delete the older recordings just now. It tries again when it next starts. Details: cannot save the list of deleted recordings: disk full",
+    );
+    expect(limit).toHaveDisplayValue("Older than 30 days");
+    expect(
+      screen.getByText(
+        "On. Recordings older than 30 days are deleted when Folio starts, and once a day while it runs.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

@@ -68,7 +68,18 @@ export default function DeletingRecordings({
       setDeletedNow(next === null ? null : deleted);
       if (deleted > 0) onDeleted();
     } catch (e) {
-      setError(`Couldn't save this setting. Details: ${String(e)}`);
+      // The limit is saved before the older recordings are deleted, so it may
+      // have been saved even though deleting failed: show what's saved.
+      const saved = await invoke<number | null>("get_recording_cleanup").catch(() => undefined);
+      if (saved !== undefined && (saved ?? null) === next) {
+        setDays(next);
+        setDeletedNow(null);
+        setError(
+          `Saved, but Folio couldn't delete the older recordings just now. It tries again when it next starts. Details: ${String(e)}`,
+        );
+      } else {
+        setError(`Couldn't save this setting. Details: ${String(e)}`);
+      }
     } finally {
       setAsking(null);
       setBusy(false);
@@ -79,12 +90,17 @@ export default function DeletingRecordings({
     if (value === NEVER) return save(null);
     const next = Number(value);
     setError(null);
+    // No other choice while counting: a count answered late must not save a
+    // limit the person has since changed.
+    setBusy(true);
     try {
       const count = await invoke<number>("count_old_recordings", { days: next, keep });
       if (count === 0) await save(next);
       else setAsking({ days: next, count });
     } catch (e) {
       setError(`Couldn't check which recordings are older. Details: ${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   }
 

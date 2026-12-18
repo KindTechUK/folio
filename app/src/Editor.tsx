@@ -188,6 +188,11 @@ export interface EditorProps {
    * was opened from a search. A new `seq` asks again.
    */
   openFind?: { text: string; seq: number } | null;
+  /**
+   * `openFind` was done. The request is for one opening, so drop it: the
+   * editor mounts again for the next transcript, and must not repeat it there.
+   */
+  onFindOpened?: () => void;
 }
 
 export default function Editor({
@@ -204,6 +209,7 @@ export default function Editor({
   canUndo = false,
   canRedo = false,
   openFind = null,
+  onFindOpened,
 }: EditorProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -335,6 +341,7 @@ export default function Editor({
       setTabStop({ row, col: textCol });
       focusWanted.current = { row, col: textCol };
     }
+    onFindOpened?.();
     // Only a new request: not every edit to the transcript.
   }, [openFind?.seq]);
 

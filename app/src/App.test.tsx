@@ -1314,6 +1314,43 @@ describe("Opening a transcript", () => {
 
     expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav");
   });
+
+  it("holds a search's words in Find for the transcript opened from it, not the next one", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
+    const commands = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => {
+      if (command === "search_sessions") {
+        return Promise.resolve([
+          {
+            id: "second",
+            count: 1,
+            notesCount: 0,
+            first: { at: 0, before: "", hit: "Second", after: " recording." },
+          },
+        ]);
+      }
+      return commands(command, args);
+    });
+    render(<App />);
+
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search transcripts" }), {
+      target: { value: "second" },
+    });
+    await screen.findByText("1 match");
+    fireEvent.click(screen.getByTestId("open-second"));
+    expect(await screen.findByTestId("find-input")).toHaveValue("second");
+
+    fireEvent.click(screen.getByRole("button", { name: "Import another" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("paragraph")).toHaveTextContent("The local transcript is ready."),
+    );
+    // Let the new transcript's editor run its effects before looking.
+    await act(async () => {});
+    expect(screen.queryByTestId("find-input")).not.toBeInTheDocument();
+  });
 });
 
 describe("Playing the recording", () => {
