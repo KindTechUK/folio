@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import Editor from "./Editor";
@@ -454,8 +454,22 @@ function announced(): string {
   return screen.getByTestId("editor-announcer").textContent ?? "";
 }
 
+/** Let a second pass, as an announcement waits for the focus move (fake timers). */
+function aSecondLater(): void {
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 /** Press a key on whatever has focus. */
-function press(key: string, init: { shiftKey?: boolean; ctrlKey?: boolean } = {}): void {
+function press(
+  key: string,
+  init: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
+): void {
   fireEvent.keyDown(document.activeElement!, { key, ...init });
 }
 
@@ -465,6 +479,13 @@ function splitBefore(label: string, text: string): void {
   const at = box.value.indexOf(text);
   box.setSelectionRange(at, at);
   fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+}
+
+/** Press Enter on the Join cell of paragraph row `row` (counted from 0). */
+function joinRow(row: number): void {
+  const rows = within(screen.getByRole("grid")).getAllByRole("row");
+  within(rows[row]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
+  press("Enter");
 }
 
 describe("Editor paragraphs", () => {
@@ -521,7 +542,33 @@ describe("Editor paragraphs", () => {
     );
   });
 
+  it("Cmd+← and Cmd+→ go to the first and last cell in a row, as on a Mac", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    const rows = within(screen.getByRole("grid")).getAllByRole("row");
+    within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }).focus();
+
+    press("ArrowRight", { metaKey: true });
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "Join with the next paragraph" }),
+    );
+    press("ArrowLeft", { metaKey: true });
+    expect(document.activeElement).toBe(
+      within(rows[1]!).getByRole("gridcell", { name: "0:02, play from here" }),
+    );
+  });
+
+  it("Cmd+↓ and Cmd+↑ go to the last and first paragraph, as on a Mac", () => {
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+    screen.getAllByTestId("paragraph")[0]!.focus();
+
+    press("ArrowDown", { metaKey: true });
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+    press("ArrowUp", { metaKey: true });
+    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[0]);
+  });
+
   it("Enter on a paragraph's text edits it; Enter saves, returns focus and says so", () => {
+    vi.useFakeTimers();
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
     screen.getAllByTestId("paragraph")[1]!.focus();
     press("Enter");
@@ -539,6 +586,7 @@ describe("Editor paragraphs", () => {
       "We will write today.",
     ]);
     expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[1]);
+    aSecondLater();
     expect(announced()).toBe("Paragraph 2 updated");
   });
 
@@ -558,6 +606,7 @@ describe("Editor paragraphs", () => {
   });
 
   it("Shift+Enter splits the paragraph before the word at the cursor", () => {
+    vi.useFakeTimers();
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
     screen.getAllByTestId("paragraph")[1]!.focus();
     press("Enter");
@@ -571,7 +620,52 @@ describe("Editor paragraphs", () => {
       "We will write today.",
     ]);
     expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+    // Not yet: VoiceOver would drop it, reading the newly focused paragraph instead.
+    expect(announced()).toBe("");
+    aSecondLater();
     expect(announced()).toBe("Split into paragraphs 2 and 3");
+  });
+
+  it("waits again if focus moves before it has spoken", () => {
+    vi.useFakeTimers();
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+
+    joinRow(1);
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    press("ArrowUp");
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+
+    expect(announced()).toBe("");
+    aSecondLater();
+    expect(announced()).toBe("Joined paragraphs 2 and 3");
+  });
+
+  it("says every change made before it could speak, not only the last", () => {
+    vi.useFakeTimers();
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+
+    joinRow(1);
+    joinRow(0);
+
+    aSecondLater();
+    expect(announced()).toBe("Joined paragraphs 2 and 3. Joined paragraphs 1 and 2");
+  });
+
+  it("doesn't say a change undone before it could, but still says the one before it", () => {
+    vi.useFakeTimers();
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+
+    joinRow(1);
+    joinRow(0);
+    press("z", { ctrlKey: true });
+
+    expect(paragraphTexts()).toHaveLength(2);
+    aSecondLater();
+    expect(announced()).toBe("Joined paragraphs 2 and 3");
   });
 
   it("splitting a paragraph without changing its words keeps its sentences", () => {
@@ -618,15 +712,15 @@ describe("Editor paragraphs", () => {
   });
 
   it("Enter on Join joins a paragraph with the next and keeps focus on its text", () => {
+    vi.useFakeTimers();
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
-    const rows = within(screen.getByRole("grid")).getAllByRole("row");
-    within(rows[0]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
-    press("Enter");
+    joinRow(0);
 
     expect(paragraphTexts()).toEqual([
       "The witness arrived late. She paid the deposit in March. So the next step is a letter.",
       "We will write today.",
     ]);
+    aSecondLater();
     expect(announced()).toBe("Joined paragraphs 1 and 2");
     expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[0]);
   });
@@ -657,6 +751,7 @@ describe("Editor speaker labels", () => {
   });
 
   it("the speaker menu gives one sentence to another speaker and says so", () => {
+    vi.useFakeTimers();
     render(<Harness onState={capture} />);
     const rows = within(screen.getByRole("grid", { name: "Transcript, 2 sentences" })).getAllByRole(
       "row",
@@ -676,6 +771,7 @@ describe("Editor speaker labels", () => {
       ["SPEAKER_00", "SPEAKER_00", "SPEAKER_00"],
     ]);
     expect(screen.queryByRole("menu")).toBeNull();
+    aSecondLater();
     expect(announced()).toBe("Sentence 2 is now SPEAKER_00");
     expect(document.activeElement).toBe(
       within(rows[1]!).getByRole("button", { name: "SPEAKER_00" }),
@@ -751,6 +847,7 @@ describe("Editor speaker labels", () => {
   });
 
   it("Rename… in the speaker menu renames that speaker everywhere", () => {
+    vi.useFakeTimers();
     // SPEAKER_00 speaks, then SPEAKER_01, then SPEAKER_00 again.
     const t: Transcript = {
       segments: [
@@ -780,6 +877,7 @@ describe("Editor speaker labels", () => {
 
     expect(screen.getAllByRole("button", { name: "Counsel" })).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "SPEAKER_01" })).toHaveLength(1);
+    aSecondLater();
     expect(announced()).toBe("Renamed to Counsel");
     expect(document.activeElement).toBe(within(rows[0]!).getByRole("button", { name: "Counsel" }));
   });

@@ -33,6 +33,12 @@ import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
+// VoiceOver drops a polite announcement that comes in the same moment as a
+// focus move: it reads the newly focused cell instead. Said this much later, it
+// is read once that cell has been. Checked with VoiceOver on macOS: 250 ms was
+// enough after a save, but not after a split, a join or a change of speaker.
+const ANNOUNCE_AFTER_FOCUS_MS = 900;
+
 /**
  * Why a transcript's recording can't be played, known before trying to load it.
  * `missing`: nothing is at the saved path any more. `notApproved`: the file is
@@ -187,6 +193,16 @@ export default function Editor({
   const [gridFocused, setGridFocused] = useState(false);
   // What the screen reader is told after an edit (a polite live region).
   const [announcement, setAnnouncement] = useState("");
+  // Changes not yet said, each with the state it was made from.
+  const unsaid = useRef<{ text: string; from: EditorState }[]>([]);
+  const announceTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(announceTimer.current), []);
+  // An undo back to the state a change was made from takes back the change, so
+  // it (and any made after it) isn't news any more.
+  useEffect(() => {
+    const i = unsaid.current.findIndex((c) => c.from === state);
+    if (i >= 0) unsaid.current.splice(i);
+  }, [state]);
   const grid = useRef<HTMLDivElement | null>(null);
   // A cell to focus once the next render is on screen (after an edit changes
   // the rows), or `kept` if that is still there.
@@ -434,7 +450,24 @@ export default function Editor({
     if (audioRef.current?.paused) togglePlay();
   }
 
+  /** Tell the screen reader about a change that moves focus, once focus has moved. */
   function announce(text: string): void {
+    unsaid.current.push({ text, from: state });
+    sayUnsaidLater();
+  }
+
+  /** Say every change not yet said, once the last focus move has been read. */
+  function sayUnsaidLater(): void {
+    window.clearTimeout(announceTimer.current);
+    announceTimer.current = window.setTimeout(() => {
+      const texts = unsaid.current.map((c) => c.text);
+      unsaid.current = [];
+      if (texts.length > 0) announceNow(texts.join(". "));
+    }, ANNOUNCE_AFTER_FOCUS_MS);
+  }
+
+  /** Tell the screen reader now: for news that leaves focus where it is. */
+  function announceNow(text: string): void {
     // The same words twice running are still a change, so they are read again.
     setAnnouncement((prev) => (prev === text ? `${text}\u00a0` : text));
   }
@@ -464,7 +497,8 @@ export default function Editor({
   }
 
   // Arrow keys, Home and End move between cells; Enter acts on the cell; Space
-  // plays or pauses on every cell, a speaker's button included.
+  // plays or pauses on every cell, a speaker's button included. Cmd with an
+  // arrow goes all the way, as on a Mac, like Home and End (Ctrl with them).
   function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>): void {
     const at = (e.target as HTMLElement).dataset.cell;
     if (!at) return; // a key in an editor or a menu is theirs
@@ -474,16 +508,16 @@ export default function Editor({
     let c = col;
     switch (e.key) {
       case "ArrowDown":
-        r = row + 1;
+        r = e.metaKey ? lastRow : row + 1;
         break;
       case "ArrowUp":
-        r = row - 1;
+        r = e.metaKey ? 0 : row - 1;
         break;
       case "ArrowRight":
-        c = col + 1;
+        c = e.metaKey ? maxCol(row) : col + 1;
         break;
       case "ArrowLeft":
-        c = col - 1;
+        c = e.metaKey ? 0 : col - 1;
         break;
       case "Home":
         if (mod) r = 0;
@@ -660,7 +694,7 @@ export default function Editor({
         rows={diarized ? 2 : 4}
         onSave={(text, byKey) => saveEdit(row, text, byKey)}
         onSplit={(text, wordIndex) => splitEdit(row, text, wordIndex)}
-        onCannotSplit={() => announce("Put the cursor between two words to split")}
+        onCannotSplit={() => announceNow("Put the cursor between two words to split")}
         onCancel={() => cancelEdit(row)}
       />
     );
@@ -731,16 +765,18 @@ export default function Editor({
         role="gridcell"
         className="grid-cell grid-join"
         data-testid={`join-${rows[row]![0]!.id}`}
-        aria-label="Join with the next paragraph"
         {...cellProps(row, 2)}
         onClick={(ev) => {
           ev.stopPropagation();
           joinWithNext(row);
         }}
       >
+        {/* Named by its text, not aria-label: VoiceOver calls a cell whose
+            text is all hidden "blank". */}
         <span className="join-chip" aria-hidden="true">
           Join with next
         </span>
+        <span className="sr-only">Join with the next paragraph</span>
       </div>
     );
   }
@@ -986,6 +1022,8 @@ export default function Editor({
           onKeyDown={onGridKeyDown}
           onFocus={(e) => {
             setGridFocused(true);
+            // Whatever moved focus, what is still unsaid waits for it to be read.
+            if (unsaid.current.length > 0) sayUnsaidLater();
             // An open editor's focus counts as its cell's.
             const at = e.target.closest<HTMLElement>("[data-cell]")?.dataset.cell;
             if (at) setTabStop(parseCell(at));
@@ -1016,10 +1054,11 @@ export default function Editor({
                 className={diarized ? "grid-row speaker-row" : "grid-row"}
                 aria-rowindex={row + 1}
               >
+                {/* Named by its text, not aria-label: VoiceOver reads both, so the
+                    time twice. */}
                 <div
                   role="gridcell"
                   className="grid-cell grid-time tabular"
-                  aria-label={`${mmss(start)}, play from here`}
                   {...cellProps(row, 0)}
                   onClick={(ev) => {
                     ev.stopPropagation();
@@ -1027,6 +1066,7 @@ export default function Editor({
                   }}
                 >
                   {mmss(start)}
+                  <span className="sr-only">, play from here</span>
                 </div>
                 {diarized && renderSpeakerCell(row)}
                 <div
