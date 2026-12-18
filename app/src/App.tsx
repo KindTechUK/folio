@@ -1178,11 +1178,15 @@ export default function App() {
                 failures from SaveAnnouncer. */}
             <div className="save-status" data-testid="save-status">
               <span className={`save-badge save-badge-${saveStatus}`}>
-                {saveStatus === "saved" && <CheckIcon />}
-                <span>{saveStatus === "error" ? "Not saved" : SAVE_LABELS[saveStatus]}</span>
-                {saveStatus === "saved" && savedAt && savedAt.id === currentSessionMeta?.id && (
-                  <span className="tabular"> · {clockTime(savedAt.at)}</span>
-                )}
+                <span className="save-badge-label">
+                  {saveStatus === "saved" && <CheckIcon />}
+                  <span>
+                    {saveStatus === "error" ? "Not saved" : SAVE_LABELS[saveStatus]}
+                    {saveStatus === "saved" && savedAt && savedAt.id === currentSessionMeta?.id && (
+                      <span className="tabular"> · {clockTime(savedAt.at)}</span>
+                    )}
+                  </span>
+                </span>
               </span>
               {saveStatus === "error" && <p className="save-error">{SAVE_LABELS.error}</p>}
             </div>

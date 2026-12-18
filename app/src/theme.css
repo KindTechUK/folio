@@ -745,10 +745,12 @@ td {
   display: contents;
 }
 
+/* As wide as its widest routine state, under an invisible copy of it, so the
+   header's buttons don't wrap and unwrap as each autosave comes and goes. */
 .save-badge {
-  display: inline-flex;
+  display: inline-grid;
   align-items: center;
-  gap: 6px;
+  justify-items: center;
   min-height: 32px;
   padding: 4px 12px;
   border: 1px solid var(--slate-200);
@@ -758,6 +760,22 @@ td {
   font-size: var(--text-sm);
   font-weight: 600;
   white-space: nowrap;
+}
+
+.save-badge-label {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The check and its gap, then the saved label with the widest time. */
+.save-badge::after {
+  content: "Saved locally · 00:00";
+  grid-area: 1 / 1;
+  padding-left: 20px;
+  font-variant-numeric: tabular-nums;
+  visibility: hidden;
 }
 
 .save-badge-saved {
@@ -1586,6 +1604,12 @@ td {
 
 .spk-rail-start {
   top: 30px;
+}
+
+/* The chip and its menu, laid over the rail. The cell runs the row's full
+   height, so the menu is placed from here to open under the chip. */
+.spk-anchor {
+  position: relative;
 }
 
 .spk-rail-end {

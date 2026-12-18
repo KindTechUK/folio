@@ -748,45 +748,49 @@ export default function Editor({
             style={colour ? { borderColor: colour } : undefined}
           />
         )}
-        {renamingRow === row ? (
-          <SpeakerRenameInput
-            initial={name}
-            onCommit={(value, byKey) => commitRename(row, value, byKey)}
-            onCancel={() => cancelRename(row)}
-          />
-        ) : (
-          <button
-            type="button"
-            className={turnStart ? chipClass : "spk-cont"}
-            data-testid="speaker-chip"
-            aria-haspopup="menu"
-            aria-expanded={menuRow === row}
-            style={colour ? (turnStart ? { background: colour } : { color: colour }) : undefined}
-            {...cellProps(row, 1)}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              setMenuRow((open) => (open === row ? null : row));
-            }}
-          >
-            {name}
-          </button>
-        )}
-        {menuRow === row && (
-          <SpeakerMenu
-            current={speaker}
-            speakers={speakers}
-            nameOf={(id) => displayName(state, id)}
-            onRename={() => {
-              setMenuRow(null);
-              setRenamingRow(row);
-            }}
-            onChoose={(id) => chooseSpeaker(row, id)}
-            onClose={(refocus) => {
-              setMenuRow(null);
-              if (refocus) focusWanted.current = { row, col: 1 };
-            }}
-          />
-        )}
+        {/* The chip's height, not the row's: its menu opens under the chip, and
+            a rename box covers the rail. */}
+        <div className="spk-anchor">
+          {renamingRow === row ? (
+            <SpeakerRenameInput
+              initial={name}
+              onCommit={(value, byKey) => commitRename(row, value, byKey)}
+              onCancel={() => cancelRename(row)}
+            />
+          ) : (
+            <button
+              type="button"
+              className={turnStart ? chipClass : "spk-cont"}
+              data-testid="speaker-chip"
+              aria-haspopup="menu"
+              aria-expanded={menuRow === row}
+              style={colour ? (turnStart ? { background: colour } : { color: colour }) : undefined}
+              {...cellProps(row, 1)}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setMenuRow((open) => (open === row ? null : row));
+              }}
+            >
+              {name}
+            </button>
+          )}
+          {menuRow === row && (
+            <SpeakerMenu
+              current={speaker}
+              speakers={speakers}
+              nameOf={(id) => displayName(state, id)}
+              onRename={() => {
+                setMenuRow(null);
+                setRenamingRow(row);
+              }}
+              onChoose={(id) => chooseSpeaker(row, id)}
+              onClose={(refocus) => {
+                setMenuRow(null);
+                if (refocus) focusWanted.current = { row, col: 1 };
+              }}
+            />
+          )}
+        </div>
       </div>
     );
   }

@@ -468,11 +468,15 @@ describe("App import flow", () => {
 
   it("shows when an edit was saved, in 24-hour time", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 11, 18, 16, 7));
+    vi.setSystemTime(new Date(2026, 11, 18, 9, 41));
     render(<App />);
     await importAndCreate();
-    await screen.findByText("Saved locally");
+    await waitFor(() =>
+      expect(screen.getByTestId("save-status")).toHaveTextContent("Saved locally · 09:41"),
+    );
 
+    // Later, so the time shown can only come from the edit's save.
+    vi.setSystemTime(new Date(2026, 11, 18, 16, 7));
     fireEvent.doubleClick(screen.getByTestId("paragraph"));
     const editor = screen.getByTestId("edit-sent-0");
     fireEvent.change(editor, { target: { value: "The corrected transcript." } });
