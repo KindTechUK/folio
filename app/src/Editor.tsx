@@ -165,6 +165,11 @@ export interface EditorProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  /**
+   * Open Find holding `text`, and focus the first row with it: the transcript
+   * was opened from a search. A new `seq` asks again.
+   */
+  openFind?: { text: string; seq: number } | null;
 }
 
 export default function Editor({
@@ -180,6 +185,7 @@ export default function Editor({
   onRedo,
   canUndo = false,
   canRedo = false,
+  openFind = null,
 }: EditorProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -296,6 +302,23 @@ export default function Editor({
     playing && !gridFocused && activeIdx >= 0
       ? { row: activeWordIndex(rowStarts, activeIdx), col: textCol }
       : clampCell(tabStop);
+
+  // Opened from a search: Find holds the words, and the first row with them
+  // takes focus, which brings it on screen.
+  useEffect(() => {
+    if (!openFind) return;
+    setFindOpen(true);
+    setFindText(openFind.text);
+    const words = openFind.text.toLowerCase();
+    const row = rows.findIndex((r) =>
+      r.some((s) => s.words.map((w) => w.text).join(" ").toLowerCase().includes(words)),
+    );
+    if (row >= 0) {
+      setTabStop({ row, col: textCol });
+      focusWanted.current = { row, col: textCol };
+    }
+    // Only a new request: not every edit to the transcript.
+  }, [openFind?.seq]);
 
   // Focus a cell an edit asked for, once its row is on screen.
   useEffect(() => {

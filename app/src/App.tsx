@@ -14,7 +14,7 @@ import {
 } from "./history";
 import type { History } from "./history";
 import { basename, buildSession, newId } from "./session";
-import type { SessionJson } from "./session";
+import type { FoundIn, SessionJson } from "./session";
 import Editor from "./Editor";
 import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
@@ -283,6 +283,8 @@ export default function App() {
   // the screen.
   const additionRef = useRef<{ id: string } | null>(null);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
+  // Find holding the words a search found, for a transcript opened from it.
+  const [openFind, setOpenFind] = useState<{ text: string; seq: number } | null>(null);
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
   const notesFileRef = useRef<string | null>(null);
@@ -586,8 +588,9 @@ export default function App() {
   // played (moved or deleted, or saved by an older version without approval),
   // the player says so and offers "Find the file…". `note` is shown above it,
   // as when a transcript has just been created: a queue opens its transcripts
-  // with why they have no speakers.
-  async function openSession(id: string, note: string | null = null) {
+  // with why they have no speakers. `found`: it was opened from a search, so
+  // Find holds the words, or the notes open when they hold every match.
+  async function openSession(id: string, note: string | null = null, found?: FoundIn) {
     const opening = ++openingRef.current;
     setContinuing(null);
     if (additionRef.current?.id === id && metaRef.current?.id === id) {
@@ -607,7 +610,8 @@ export default function App() {
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
       setNotes(savedNotesRef.current);
-      setReviewTab("transcript");
+      setReviewTab(found?.notesOnly ? "notes" : "transcript");
+      setOpenFind(found && !found.notesOnly ? { text: found.text, seq: Date.now() } : null);
       setTranscriptNote(note);
       setTranscriptNews(null);
       setHistory(initHistory(res.session.editorState));
@@ -1471,6 +1475,7 @@ export default function App() {
                       onRedo={onRedo}
                       canUndo={history ? canUndo(history) : false}
                       canRedo={history ? canRedo(history) : false}
+                      openFind={openFind}
                     />
                   </div>
                 </>
@@ -1507,7 +1512,7 @@ export default function App() {
             <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
           ) : (
             <Library
-              onOpen={(id) => void openSession(id)}
+              onOpen={(id, found) => void openSession(id, null, found)}
               onImport={() => void startImport()}
               onRemove={removeTranscript}
               changes={librarySaves}

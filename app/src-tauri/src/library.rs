@@ -223,7 +223,7 @@ pub(crate) struct SessionRecording {
 }
 
 /// As [`str_field`]: anything but a string reads as empty.
-fn string_or_empty<'de, D: Deserializer<'de>>(field: D) -> Result<String, D::Error> {
+pub(crate) fn string_or_empty<'de, D: Deserializer<'de>>(field: D) -> Result<String, D::Error> {
     Value::deserialize(field).map(|value| value.as_str().unwrap_or("").to_string())
 }
 
@@ -244,7 +244,7 @@ fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
 
 /// Every `*.json` file in `dir` (not in-flight `*.tmp`) that reads as a `T`.
 /// Read one at a time, so only one transcript is held in memory.
-fn stored<T: DeserializeOwned>(dir: &Path) -> impl Iterator<Item = T> {
+pub(crate) fn stored<T: DeserializeOwned>(dir: &Path) -> impl Iterator<Item = T> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()

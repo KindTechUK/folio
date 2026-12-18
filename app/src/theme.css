@@ -761,8 +761,46 @@ td {
   max-width: 420px;
 }
 
+.library-search-hint {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--slate-500);
+}
+
 .transcript-list {
   overflow-x: auto;
+}
+
+/* Where a search found its words, under the transcript's name. */
+.found-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-1);
+  font-weight: 400;
+}
+
+.found-snippet {
+  font-size: var(--text-sm);
+  color: var(--slate-600);
+  line-height: 1.45;
+}
+
+.found-snippet strong {
+  color: var(--slate-700);
+}
+
+.found-snippet mark {
+  background: var(--highlight-active);
+  color: var(--highlight-active-text);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.found-count {
+  font-size: var(--text-xs);
+  color: var(--slate-500);
 }
 
 .transcript-list tbody tr {

@@ -37,6 +37,30 @@ export interface SessionMeta {
   audioExists: boolean;
 }
 
+/** A saved transcript the Rust `search_sessions` command found words in. */
+export interface SearchHit {
+  id: string;
+  /** Matches in the words said and the notes together, as Find counts them. */
+  count: number;
+  /** Of `count`, the matches in the notes. */
+  notesCount: number;
+  /** The first match, with words either side ("…" where cut). */
+  first: {
+    /** When it was said, in seconds; null when it's in the notes. */
+    at: number | null;
+    before: string;
+    hit: string;
+    after: string;
+  };
+}
+
+/** What a transcript opened from a search should show: Find holding `text`. */
+export interface FoundIn {
+  text: string;
+  /** Every match is in the notes, so open the notes. */
+  notesOnly: boolean;
+}
+
 /** A new transcript's id. */
 export function newId(): string {
   return (

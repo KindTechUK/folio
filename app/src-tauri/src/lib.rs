@@ -17,6 +17,7 @@ mod models;
 mod quit;
 mod record_log;
 mod recorder;
+mod search;
 mod settings;
 mod system;
 mod vocab;
@@ -79,6 +80,7 @@ pub fn run() {
             models::import_model_pack,
             library::save_session,
             library::list_sessions,
+            search::search_sessions,
             library::load_session,
             library::delete_session,
             library::relink_recording,
