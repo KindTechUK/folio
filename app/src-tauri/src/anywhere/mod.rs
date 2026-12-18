@@ -197,7 +197,7 @@ pub fn finish_failed(app: &AppHandle) {
 /// news: editing a transcript saves it again each time.
 pub fn transcript_saved(app: &AppHandle, audio_path: &str, saved: bool) {
     let current = status(app);
-    if current.phase != Phase::Finishing || current.audio_path != audio_path {
+    if current.phase != Phase::Finishing || !same_recording(&current.audio_path, audio_path) {
         return;
     }
     if !saved {
@@ -208,6 +208,13 @@ pub fn transcript_saved(app: &AppHandle, audio_path: &str, saved: bool) {
     if !seen {
         desktop::notify(app, desktop::Notice::Saved);
     }
+}
+
+/// Recording more into a transcript opens its recording by its resolved path,
+/// which isn't always how the transcript has it: on Windows it gains `\\?\`.
+fn same_recording(a: &str, b: &str) -> bool {
+    let resolved = |path: &str| std::path::Path::new(path).canonicalize().ok();
+    a == b || resolved(a).is_some_and(|path| resolved(b) == Some(path))
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +352,19 @@ fn quit(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_is_recognised_by_its_resolved_path_too() {
+        // Resolving a path changes it: on Windows it gains `\\?\`, and this
+        // folder's becomes `/private/var/…` on a Mac.
+        let file = std::env::temp_dir().join(format!("folio-same-recording-{}.wav", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let (as_saved, resolved) = (file.to_str().unwrap(), file.canonicalize().unwrap());
+        let same = same_recording(resolved.to_str().unwrap(), as_saved);
+        std::fs::remove_file(&file).unwrap();
+        assert!(same);
+        assert!(!same_recording(as_saved, "Recording 2026-12-17 15-10-00.wav"));
+    }
 
     #[test]
     fn closing_the_window_while_recording_hides_it() {
