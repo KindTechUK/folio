@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Builder, Emitter, Manager, Wry};
+use tauri::{AppHandle, Builder, Emitter, Listener, Manager, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use super::{menu::MenuState, Phase, StartedWith};
@@ -21,6 +21,16 @@ struct Desktop {
     shortcut: Mutex<shortcut::State>,
     tray: Mutex<tray::State>,
     tab: Mutex<edge_tab::State>,
+    page: Mutex<Page>,
+}
+
+/// The app's page, which takes a moment to load: the icon and the shortcut work
+/// before it does, and an event sent before it listens is lost.
+#[derive(Default)]
+struct Page {
+    listening: bool,
+    /// What was chosen before it listened, sent once it does.
+    missed: Option<String>,
 }
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
@@ -48,6 +58,18 @@ pub fn start(app: &AppHandle) -> bool {
     let settings =
         crate::library::data_dir(app).map(|dir| load_settings_in(&dir)).unwrap_or_default();
     app.manage(Desktop { settings: Mutex::new(settings.clone()), ..Desktop::default() });
+    let handle = app.clone();
+    app.listen("page-ready", move |_| {
+        let missed = {
+            let desktop = handle.state::<Desktop>();
+            let mut page = desktop.page.lock().unwrap();
+            page.listening = true;
+            page.missed.take()
+        };
+        if let Some(command) = missed {
+            let _ = handle.emit("tray-command", command);
+        }
+    });
     shortcut::set(app, &settings.shortcut);
     let icon = tray::create(app).inspect_err(|e| eprintln!("no Folio icon: {e}")).is_ok();
     edge_tab::start(app);
@@ -111,6 +133,15 @@ fn ask_to_start(app: &AppHandle, with: StartedWith) {
 }
 
 fn send(app: &AppHandle, command: &str) {
+    {
+        let desktop = app.state::<Desktop>();
+        let mut page = desktop.page.lock().unwrap();
+        // "open" and "quit" are handled here, not by the page.
+        if !page.listening && !matches!(command, "open" | "quit") {
+            page.missed = Some(command.into());
+            return;
+        }
+    }
     let _ = app.emit("tray-command", command);
 }
 
@@ -123,21 +154,39 @@ pub fn settings_view(app: &AppHandle) -> Option<SettingsView> {
     Some(SettingsView { settings: settings(app), shortcut_taken })
 }
 
+/// The page is waiting for the keys of a new shortcut.
+pub fn choosing_shortcut(app: &AppHandle, choosing: bool) {
+    app.state::<Desktop>().shortcut.lock().unwrap().choosing = choosing;
+}
+
 pub fn apply_settings(app: &AppHandle, mut wanted: Settings) -> Result<SettingsView, String> {
     let before = settings(app);
-    if wanted.open_at_login != before.open_at_login {
-        let login = app.autolaunch();
-        if wanted.open_at_login { login.enable() } else { login.disable() }
-            .map_err(|e| format!("Folio couldn't change whether it opens by itself: {e}"))?;
+    let login_changed = wanted.open_at_login != before.open_at_login;
+    if login_changed {
+        open_at_login(app, wanted.open_at_login)?;
     }
     // One that another app uses isn't taken: the one before it stays.
     if !shortcut::set(app, &wanted.shortcut) {
-        wanted.shortcut = before.shortcut;
+        wanted.shortcut.clone_from(&before.shortcut);
     }
-    save_settings_in(&crate::library::data_dir(app)?, &wanted)?;
+    let saved = crate::library::data_dir(app).and_then(|dir| save_settings_in(&dir, &wanted));
+    if let Err(e) = saved {
+        // Put back what changed, so what is in force is what the card shows.
+        shortcut::set(app, &before.shortcut);
+        if login_changed {
+            let _ = open_at_login(app, before.open_at_login);
+        }
+        return Err(e);
+    }
     *app.state::<Desktop>().settings.lock().unwrap() = wanted;
     refresh(app);
     Ok(settings_view(app).expect("these settings exist here"))
+}
+
+fn open_at_login(app: &AppHandle, on: bool) -> Result<(), String> {
+    let login = app.autolaunch();
+    if on { login.enable() } else { login.disable() }
+        .map_err(|e| format!("Folio couldn't change whether it opens by itself: {e}"))
 }
 
 /// What the edge tab shows (`recording-status`).

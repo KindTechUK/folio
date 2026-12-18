@@ -83,6 +83,13 @@ pub async fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings
         .map_err(|e| format!("settings task failed: {e}"))?
 }
 
+/// The card is waiting for the keys of a new shortcut (`choosing`), or has
+/// stopped. Meanwhile, pressing the one Folio has in its window doesn't record.
+#[tauri::command]
+pub fn choose_shortcut(app: AppHandle, choosing: bool) {
+    crate::anywhere::choosing_shortcut(&app, choosing);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

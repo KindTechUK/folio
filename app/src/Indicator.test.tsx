@@ -58,6 +58,21 @@ describe("The tab on the edge of the screen", () => {
     expect(emitMock).toHaveBeenLastCalledWith("tray-command", "stop");
   });
 
+  it("says the recording is finishing, then where its transcript is, after Stop", async () => {
+    render(<Indicator />);
+    await tell("recording");
+    await tell("finishing");
+    fireEvent.click(screen.getByRole("button", { name: "Hide controls" }));
+
+    expect(
+      screen.getByRole("button", { name: "Folio, finishing 24:03. Show controls" }),
+    ).toBeInTheDocument();
+
+    await tell("saved");
+
+    expect(screen.getByText("Recording 17 Dec 15:10 is in Transcripts.")).toBeInTheDocument();
+  });
+
   it("starts small again for the next recording", async () => {
     render(<Indicator />);
     await tell("recording");

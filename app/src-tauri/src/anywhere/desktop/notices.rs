@@ -10,7 +10,7 @@ pub enum Notice {
     Started(StartedWith),
     /// Its window was closed while recording.
     StillRecording,
-    Saved,
+    Saved { session: String },
 }
 
 struct Words {
@@ -57,7 +57,7 @@ fn words(app: &AppHandle, notice: &Notice) -> Words {
                 button: Some("Open Folio"),
             }
         }
-        Notice::Saved => {
+        Notice::Saved { .. } => {
             let status = status(app);
             let minutes = ((status.elapsed_s as f64 / 60.0).round() as u64).max(1);
             Words {
@@ -70,13 +70,18 @@ fn words(app: &AppHandle, notice: &Notice) -> Words {
 }
 
 pub fn notify(app: &AppHandle, notice: Notice) {
-    if let Err(e) = post(app, words(app, &notice)) {
+    let words = words(app, &notice);
+    let transcript = match notice {
+        Notice::Saved { session } => Some(session),
+        _ => None,
+    };
+    if let Err(e) = post(app, words, transcript) {
         eprintln!("no notification: {e}");
     }
 }
 
 #[cfg(target_os = "macos")]
-fn post(app: &AppHandle, words: Words) -> Result<(), String> {
+fn post(app: &AppHandle, words: Words, _transcript: Option<String>) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
     app.notification()
         .builder()
@@ -86,8 +91,10 @@ fn post(app: &AppHandle, words: Words) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// `transcript`: the saved transcript it's about, which selecting it opens.
 #[cfg(windows)]
-fn post(app: &AppHandle, words: Words) -> Result<(), String> {
+fn post(app: &AppHandle, words: Words, transcript: Option<String>) -> Result<(), String> {
+    use tauri::Emitter;
     use tauri_winrt_notification::Toast;
     // Windows shows notifications only from an app in the Start menu, which a
     // development build isn't: that borrows PowerShell's name.
@@ -102,6 +109,10 @@ fn post(app: &AppHandle, words: Words) -> Result<(), String> {
         .on_activated(move |chosen| {
             if chosen.as_deref() != Some("dismiss") {
                 crate::anywhere::open_main(&app);
+                // Folio may show another one by now.
+                if let Some(session) = &transcript {
+                    let _ = app.emit_to("main", "open-transcript", session);
+                }
             }
             Ok(())
         })

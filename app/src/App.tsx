@@ -401,15 +401,36 @@ export default function App() {
     if (command === "start") {
       if (!recordingActive) setStartWanted(true);
     } else if (command === "pause" || command === "resume" || command === "stop") {
+      if (command === "stop") {
+        // A start asked for a moment ago that hasn't reached Record: it won't now.
+        setStartWanted(false);
+        startsRef.current += 1;
+        // Stopped there rather than in the quit dialog: don't quit as well.
+        if (quittingRef.current === "asking") setQuitting(null);
+      }
       // Record decides whether there is anything to do. It knows before this
       // page does: `recordingActive` follows a moment after a recording starts.
-      // Stopped there rather than in the quit dialog: don't quit as well.
-      if (command === "stop" && quittingRef.current === "asking") setQuitting(null);
       requestRecord(command);
     }
   };
   useEffect(() => {
     const listening = listen<string>("tray-command", (e) => trayCommandRef.current(e.payload));
+    // The backend sends now what was chosen before this listened.
+    void listening.then(() => emit("page-ready"));
+    return () => void listening.then((off) => off());
+  }, []);
+
+  // "Open transcript" in a notification about one saved while Folio's window
+  // was closed (Windows). Folio may show another one by now.
+  const openTranscriptRef = useRef<(id: string) => void>(() => {});
+  openTranscriptRef.current = (id) => {
+    if (recordingActive || transcribing || recovering) return;
+    // Already open: keep its undo history.
+    if (metaRef.current?.id === id) setView("transcribe");
+    else void openSession(id);
+  };
+  useEffect(() => {
+    const listening = listen<string>("open-transcript", (e) => openTranscriptRef.current(e.payload));
     return () => void listening.then((off) => off());
   }, []);
 
@@ -421,13 +442,19 @@ export default function App() {
     void startFromElsewhere();
   }, [startWanted, modelsChecked]);
 
+  // Counts starts from elsewhere, and Stops: a start goes ahead only if no Stop
+  // came after it.
+  const startsRef = useRef(0);
+
   /** Always a new recording, even with "Record more" open. */
   async function startFromElsewhere() {
+    const start = ++startsRef.current;
     openingRef.current += 1;
     setContinuing(null);
     const ready = await startRecordView();
-    // It can't start yet. Folio's window says why, so bring it up.
-    if (!ready || !asrModel || transcribing || recovering) void emit("tray-command", "open");
+    if (startsRef.current !== start) return;
+    // It can't start yet. Folio's window says why, and the backend brings it up.
+    if (!ready || !asrModel || transcribing || recovering) void emit("start-declined");
     else requestRecord("start");
   }
 

@@ -60,9 +60,9 @@ export default function Indicator() {
     const ended = lastPhase.current === "finishing" || lastPhase.current === "saved";
     lastPhase.current = phase;
     if (phase === "idle" || (phase === "recording" && ended)) setOpen(false);
-    if (phase !== "finishing") return;
-    setProgress(0);
-    setOpen(true);
+    if (phase === "finishing") setProgress(0);
+    // Open again for where it is, if it was made small while being saved.
+    if (phase === "finishing" || phase === "saved") setOpen(true);
   }, [phase]);
 
   /** Show or hide the controls, keeping the keyboard on the button that does it. */
@@ -95,10 +95,13 @@ export default function Indicator() {
   );
 
   if (!open) {
-    const label =
-      phase === "paused"
-        ? `Folio, paused at ${time}. Show controls`
-        : `Folio, recording ${time}. Show controls`;
+    const doing = {
+      recording: `recording ${time}`,
+      paused: `paused at ${time}`,
+      finishing: `finishing ${time}`,
+      saved: "transcript saved",
+    }[phase];
+    const label = `Folio, ${doing}. Show controls`;
     return (
       <div className="indicator" ref={tabRef}>
         <button

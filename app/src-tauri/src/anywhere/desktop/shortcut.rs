@@ -3,8 +3,8 @@
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use super::{ask_to_start, send, Desktop};
-use crate::anywhere::{status, Phase, StartedWith};
+use super::{send, Desktop};
+use crate::anywhere::{in_front, Anywhere, Phase, StartedWith};
 
 #[derive(Default)]
 pub struct State {
@@ -12,6 +12,8 @@ pub struct State {
     pub active: Option<String>,
     /// The last one it was refused.
     pub taken: Option<String>,
+    /// Folio's window is waiting for the keys of a new one.
+    pub choosing: bool,
 }
 
 /// Use `wanted` from now on. Returns false, keeping the shortcut Folio already
@@ -29,30 +31,49 @@ pub fn set(app: &AppHandle, wanted: &str) -> bool {
             pressed(app);
         }
     });
-    let mut now = State { active: before, taken: None };
+    let mut active = before;
+    let mut taken = None;
     match registered {
         Ok(()) => {
-            if let Some(old) = now.active.replace(wanted.into()) {
+            if let Some(old) = active.replace(wanted.into()) {
                 let _ = shortcuts.unregister(old.as_str());
             }
         }
         Err(e) => {
             eprintln!("the shortcut {wanted} can't be used: {e}");
-            now.taken = Some(wanted.into());
+            taken = Some(wanted.into());
         }
     }
-    let used = now.taken.is_none();
-    *state.shortcut.lock().unwrap() = now;
+    let used = taken.is_none();
+    let mut state = state.shortcut.lock().unwrap();
+    (state.active, state.taken) = (active, taken);
     used
 }
 
 fn pressed(app: &AppHandle) {
-    match status(app).phase {
-        Phase::Idle | Phase::Saved => ask_to_start(app, StartedWith::Shortcut),
-        Phase::Recording | Phase::Paused => send(app, "stop"),
-        // The transcript is still being made: too soon for another recording.
-        Phase::Finishing => {}
+    // Pressed to be the new shortcut: not to record.
+    if app.state::<Desktop>().shortcut.lock().unwrap().choosing && in_front(app) {
+        return;
     }
+    let command = {
+        let anywhere = app.state::<Anywhere>();
+        let mut status = anywhere.status.lock().unwrap();
+        match status.phase {
+            Phase::Idle | Phase::Saved => match status.started_with.take() {
+                // Asked for a moment ago and still starting (the microphone
+                // takes a moment to open): this press stops it.
+                Some(_) => "stop",
+                None => {
+                    status.started_with = Some(StartedWith::Shortcut);
+                    "start"
+                }
+            },
+            Phase::Recording | Phase::Paused => "stop",
+            // The transcript is still being made: too soon for another recording.
+            Phase::Finishing => return,
+        }
+    };
+    send(app, command);
 }
 
 /// A shortcut as people on this system write it: "Ctrl+Alt+R", or "⌃⌥R" on a

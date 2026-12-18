@@ -9,7 +9,8 @@
 //! Recording itself is always run by the app's page, which also saves the
 //! transcript. Whatever someone chooses here is sent to it as a `tray-command`
 //! event: "start", "pause", "resume" or "stop". "open" and "quit" are handled
-//! here.
+//! here. The page says `page-ready` once it listens, and `start-declined` when
+//! it can't start a recording asked for from here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -28,7 +29,7 @@ mod desktop;
 #[path = "none.rs"]
 mod desktop;
 
-pub use desktop::{apply_settings, plugins, settings_view};
+pub use desktop::{apply_settings, choosing_shortcut, plugins, settings_view};
 
 /// Sent to Folio when it's opened at login: start with no window.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -122,6 +123,22 @@ pub fn start(app: &AppHandle) {
             _ => {}
         }
     });
+    // No speech model yet, or a transcript is being made: Folio's window says why.
+    let handle = app.clone();
+    app.listen("start-declined", move |_| {
+        change(&handle, |s| s.started_with = None);
+        open_main(&handle);
+    });
+    // The microphone went, or the audio stopped being saved. Only Folio's window
+    // says so, and the icon and the tab still say Recording: bring it up.
+    let handle = app.clone();
+    app.listen("record-error", move |_| {
+        if !in_front(&handle) {
+            // Never from the recorder's threads (see `desktop::refresh`).
+            let main = handle.clone();
+            let _ = handle.run_on_main_thread(move || open_main(&main));
+        }
+    });
     let handle = app.clone();
     app.listen("record-level", move |event| {
         #[derive(serde::Deserialize)]
@@ -193,9 +210,9 @@ pub fn finish_failed(app: &AppHandle) {
     }
 }
 
-/// A transcript was saved (or couldn't be). Only the first save after Stop is
-/// news: editing a transcript saves it again each time.
-pub fn transcript_saved(app: &AppHandle, audio_path: &str, saved: bool) {
+/// The transcript `session` was saved (or couldn't be). Only the first save
+/// after Stop is news: editing a transcript saves it again each time.
+pub fn transcript_saved(app: &AppHandle, session: &str, audio_path: &str, saved: bool) {
     let current = status(app);
     if current.phase != Phase::Finishing || !same_recording(&current.audio_path, audio_path) {
         return;
@@ -206,7 +223,7 @@ pub fn transcript_saved(app: &AppHandle, audio_path: &str, saved: bool) {
     let seen = in_front(app);
     change(app, |s| s.phase = if seen { Phase::Idle } else { Phase::Saved });
     if !seen {
-        desktop::notify(app, desktop::Notice::Saved);
+        desktop::notify(app, desktop::Notice::Saved { session: session.into() });
     }
 }
 

@@ -72,6 +72,7 @@ pub fn run() {
         .invoke_handler(anywhere::main_window_only(tauri::generate_handler![
             settings::get_settings,
             settings::set_settings,
+            settings::choose_shortcut,
             commands::transcribe,
             commands::debug_asr_model_override,
             models::list_model_packs,

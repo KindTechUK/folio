@@ -220,6 +220,7 @@ describe("Recording from anywhere", () => {
         saved = { ...args!.settings, shortcutTaken: null };
         return Promise.resolve(saved);
       }
+      if (cmd === "choose_shortcut") return Promise.resolve();
       throw new Error(`unexpected command ${cmd}`);
     });
   }
@@ -245,6 +246,48 @@ describe("Recording from anywhere", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("set_settings", {
       settings: { ...settings, keepInTray: true, openAtLogin: true },
     });
+  });
+
+  it("keeps both of two choices made in quick succession", async () => {
+    holdsSettings();
+    const commands = invokeMock.getMockImplementation()!;
+    // The first save takes a while.
+    const first: { finish?: () => void } = {};
+    invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd !== "set_settings" || first.finish) return commands(cmd, args);
+      return new Promise((resolve) => {
+        first.finish = () => resolve(commands(cmd, args));
+      });
+    });
+    render(<Models />);
+    const keep = await screen.findByRole("checkbox", {
+      name: "Keep Folio in the tray when I close its window",
+    });
+    const login = screen.getByRole("checkbox", { name: "Start Folio when I sign in to Windows" });
+
+    fireEvent.click(keep);
+    fireEvent.click(login);
+    await waitFor(() => expect(first.finish).toBeDefined());
+    first.finish!();
+
+    await waitFor(() => {
+      expect(keep).toBeChecked();
+      expect(login).toBeChecked();
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("set_settings", {
+      settings: { ...settings, keepInTray: true, openAtLogin: true },
+    });
+  });
+
+  it("doesn't record when the current shortcut is pressed as the new one", async () => {
+    holdsSettings();
+    render(<Models />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change…" }));
+    expect(invokeMock).toHaveBeenLastCalledWith("choose_shortcut", { choosing: true });
+
+    fireEvent.keyDown(window, { code: "Escape", key: "Escape" });
+    expect(invokeMock).toHaveBeenLastCalledWith("choose_shortcut", { choosing: false });
   });
 
   it("says when another app already uses the shortcut", async () => {

@@ -9,7 +9,7 @@ use crate::settings::{Settings, SettingsView};
 pub enum Notice {
     Started(StartedWith),
     StillRecording,
-    Saved,
+    Saved { session: String },
 }
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
@@ -30,6 +30,8 @@ pub fn notify(_app: &AppHandle, _notice: Notice) {}
 pub fn keep_in_tray(_app: &AppHandle) -> bool {
     false
 }
+
+pub fn choosing_shortcut(_app: &AppHandle, _choosing: bool) {}
 
 pub fn settings_view(_app: &AppHandle) -> Option<SettingsView> {
     None

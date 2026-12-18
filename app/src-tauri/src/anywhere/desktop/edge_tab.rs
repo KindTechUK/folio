@@ -28,6 +28,7 @@ const LARGEST: (f64, f64) = (400.0, 400.0);
 pub struct State {
     /// The size its page asked for; `None` until the page has drawn itself.
     size: Option<(f64, f64)>,
+    /// Being made, or it couldn't be: then it isn't tried again.
     making: bool,
     /// The screen Folio's window was last on. A hidden window is on none.
     screen: Option<Monitor>,
@@ -147,7 +148,9 @@ fn make(app: &AppHandle) {
         #[cfg(windows)]
         let tab = tab.transparent(true).shadow(false);
         if let Err(e) = tab.build() {
+            // It would fail again, and again, for as long as Folio records.
             eprintln!("no recording tab: {e}");
+            return;
         }
         state(&app).tab.lock().unwrap().making = false;
         // The recording may have ended while the window was being made.

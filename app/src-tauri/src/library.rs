@@ -362,8 +362,9 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
 pub fn save_session(app: tauri::AppHandle, session: Value) -> Result<(), String> {
     let dir = library_dir(&app)?;
     let saved = save_session_in(&dir, &session);
-    if let Some(audio) = session.get("audioPath").and_then(Value::as_str) {
-        crate::anywhere::transcript_saved(&app, audio, saved.is_ok());
+    let field = |name| session.get(name).and_then(Value::as_str);
+    if let (Some(id), Some(audio)) = (field("id"), field("audioPath")) {
+        crate::anywhere::transcript_saved(&app, id, audio, saved.is_ok());
     }
     saved
 }

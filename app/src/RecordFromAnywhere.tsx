@@ -1,7 +1,14 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { macShortcutName, shortcutFrom, shortcutKeys, shortcutText } from "./shortcut";
+import type { KeyboardLayout } from "./shortcut";
+import {
+  keyboardLayout,
+  macShortcutName,
+  shortcutFrom,
+  shortcutKeys,
+  shortcutText,
+} from "./shortcut";
 import { isWindows } from "./TitleBar";
 import { Button } from "./ui";
 
@@ -50,7 +57,14 @@ function Option({
 
 /** "Recording from anywhere" on Models & settings. Not shown where Folio can't (Linux). */
 export default function RecordFromAnywhere() {
-  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [settings, setSettingsState] = useState<SettingsView | null>(null);
+  // The settings as last saved, and the change being saved now.
+  const latest = useRef<SettingsView | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const setSettings = (view: SettingsView) => {
+    latest.current = view;
+    setSettingsState(view);
+  };
   const [error, setError] = useState("");
   // Waiting for the keys of a new shortcut.
   const [choosing, setChoosing] = useState(false);
@@ -72,19 +86,27 @@ export default function RecordFromAnywhere() {
     };
   }, []);
 
-  async function change(changed: Partial<Settings>) {
-    if (!settings) return;
-    const { shortcutTaken: _, ...current } = settings;
+  /** One change at a time, each on top of the last, so a quick second one keeps the first. */
+  function change(changed: Partial<Settings>) {
     setError("");
-    try {
-      setSettings(await invoke<SettingsView>("set_settings", { settings: { ...current, ...changed } }));
-    } catch (e) {
-      setError(String(e));
-    }
+    saving.current = saving.current.then(async () => {
+      if (!latest.current) return;
+      const { shortcutTaken: _, ...current } = latest.current;
+      try {
+        setSettings(await invoke<SettingsView>("set_settings", { settings: { ...current, ...changed } }));
+      } catch (e) {
+        setError(String(e));
+      }
+    });
   }
 
   useEffect(() => {
     if (!choosing) return;
+    // Pressing the shortcut Folio has would start a recording.
+    void invoke("choose_shortcut", { choosing: true });
+    // Which letter each key makes, where the keyboard isn't laid out as in the US.
+    let layout: KeyboardLayout | undefined;
+    void keyboardLayout().then((map) => (layout = map));
     const stop = () => setChoosing(false);
     const press = (event: KeyboardEvent) => {
       // Tab still moves on, so the keyboard is never caught here.
@@ -92,7 +114,7 @@ export default function RecordFromAnywhere() {
       event.preventDefault();
       event.stopPropagation();
       if (event.code === "Escape") return stop();
-      const shortcut = shortcutFrom(event);
+      const shortcut = shortcutFrom(event, layout);
       setUnusable(shortcut === null);
       if (shortcut && shortcut !== "incomplete") {
         stop();
@@ -104,6 +126,7 @@ export default function RecordFromAnywhere() {
     return () => {
       window.removeEventListener("keydown", press, true);
       window.removeEventListener("blur", stop);
+      void invoke("choose_shortcut", { choosing: false });
     };
   }, [choosing]);
 
