@@ -36,6 +36,36 @@ const FIXTURE: Transcript = {
   ],
 };
 
+// SPEAKER_00 says two sentences in one turn, then SPEAKER_01 answers.
+const TURN: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 3,
+      text: "The witness arrived. She sat down.",
+      speaker: "SPEAKER_00",
+      words: [
+        { word: "The", start: 0, end: 0.4, speaker: "SPEAKER_00" },
+        { word: "witness", start: 0.4, end: 1, speaker: "SPEAKER_00" },
+        { word: "arrived.", start: 1, end: 1.6, speaker: "SPEAKER_00" },
+        { word: "She", start: 1.6, end: 2, speaker: "SPEAKER_00" },
+        { word: "sat", start: 2, end: 2.4, speaker: "SPEAKER_00" },
+        { word: "down.", start: 2.4, end: 3, speaker: "SPEAKER_00" },
+      ],
+    },
+    {
+      start: 3,
+      end: 4,
+      text: "I object.",
+      speaker: "SPEAKER_01",
+      words: [
+        { word: "I", start: 3, end: 3.3, speaker: "SPEAKER_01" },
+        { word: "object.", start: 3.3, end: 4, speaker: "SPEAKER_01" },
+      ],
+    },
+  ],
+};
+
 // Three paragraphs, a second's pause between each. The middle one holds two sentences.
 const w = (word: string, start: number, end: number) => ({ word, start, end });
 const PARAS: Transcript = {
@@ -748,6 +778,24 @@ describe("Editor speaker labels", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("gives speakers their colours in order: blue first, then ochre", () => {
+    render(<Harness onState={capture} />);
+
+    expect(screen.getByRole("button", { name: "SPEAKER_00" })).toHaveStyle({
+      backgroundColor: "#2B5C9E",
+    });
+    expect(screen.getByRole("button", { name: "SPEAKER_01" })).toHaveStyle({
+      backgroundColor: "#8A6300",
+    });
+  });
+
+  it("names a turn's later sentence after its speaker, with no ditto mark", () => {
+    render(<Harness onState={capture} transcript={TURN} />);
+
+    expect(screen.getAllByRole("button", { name: "SPEAKER_00" })).toHaveLength(2);
+    expect(screen.queryByText("″")).toBeNull();
   });
 
   it("the speaker menu gives one sentence to another speaker and says so", () => {

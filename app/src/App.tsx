@@ -252,6 +252,8 @@ export default function App() {
   const [modelsChecked, setModelsChecked] = useState(false);
   const asrModel = debugAsrModel ?? installedAsrModel;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  // When a transcript was last saved from this window, for the header's badge.
+  const [savedAt, setSavedAt] = useState<{ id: string; at: string } | null>(null);
   // Metadata for the currently loaded library session (null = unsaved/none).
   // Drives debounced auto-save and ties a loaded transcript to its saved entry.
   const [currentSessionMeta, setSessionMetaState] = useState<OpenSessionMeta | null>(null);
@@ -531,6 +533,7 @@ export default function App() {
             await invoke("forget_recording_notes", { audioPath: meta.audioPath }).catch(() => {});
           }
           setSaveCount((n) => n + 1);
+          setSavedAt({ id: meta.id, at: new Date().toISOString() });
         }
         return true;
       } catch {
@@ -1168,14 +1171,20 @@ export default function App() {
               <h1 title={transcriptTitle}>{transcriptTitle}</h1>
               <div className="draft-meta">
                 <span>Draft transcript</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  data-testid="save-status"
-                  className={saveStatus === "error" ? "save-error" : undefined}
-                >
-                  {SAVE_LABELS[saveStatus]}
-                </span>
               </div>
+            </div>
+            {/* Beside the header's actions, where you look before leaving. A failure
+                says what happens next on a line of its own. Screen readers hear
+                failures from SaveAnnouncer. */}
+            <div className="save-status" data-testid="save-status">
+              <span className={`save-badge save-badge-${saveStatus}`}>
+                {saveStatus === "saved" && <CheckIcon />}
+                <span>{saveStatus === "error" ? "Not saved" : SAVE_LABELS[saveStatus]}</span>
+                {saveStatus === "saved" && savedAt && savedAt.id === currentSessionMeta?.id && (
+                  <span className="tabular"> · {clockTime(savedAt.at)}</span>
+                )}
+              </span>
+              {saveStatus === "error" && <p className="save-error">{SAVE_LABELS.error}</p>}
             </div>
             <div className="draft-header-actions">
               {currentSessionMeta?.ownRecording && !audioProblem && (
@@ -1530,6 +1539,24 @@ export default function App() {
       />
     )}
     </>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 8.5l3.2 3L13 4.5" />
+    </svg>
   );
 }
 

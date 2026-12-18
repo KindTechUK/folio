@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Transcript } from "@core/types";
 import { loadTranscript } from "@core/editor";
@@ -263,6 +263,10 @@ function emit(name: string, payload: unknown = null): void {
   act(() => handlers[name]!({ payload }));
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("App import flow", () => {
   it("opens a recording, transcribes it with the installed model, and renders the editor", async () => {
     render(<App />);
@@ -459,6 +463,24 @@ describe("App import flow", () => {
           }),
         }),
       ),
+    );
+  });
+
+  it("shows when an edit was saved, in 24-hour time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 18, 16, 7));
+    render(<App />);
+    await importAndCreate();
+    await screen.findByText("Saved locally");
+
+    fireEvent.doubleClick(screen.getByTestId("paragraph"));
+    const editor = screen.getByTestId("edit-sent-0");
+    fireEvent.change(editor, { target: { value: "The corrected transcript." } });
+    fireEvent.blur(editor);
+
+    await waitFor(
+      () => expect(screen.getByTestId("save-status")).toHaveTextContent("Saved locally · 16:07"),
+      { timeout: 3000 },
     );
   });
 

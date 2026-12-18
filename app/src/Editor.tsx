@@ -103,11 +103,25 @@ function PlayIcon({ playing }: { playing: boolean }) {
   );
 }
 
-/** Deterministic per-speaker colour. */
-function speakerColor(id: string): string {
-  let h = 0;
-  for (const c of id || "") h = (h * 31 + c.charCodeAt(0)) % 360;
-  return `hsl(${h} 45% 38%)`;
+/**
+ * Speaker colours, in speaker order. Each carries white text at 5:1 or better,
+ * and each differs from the ones before it in lightness or between blue and
+ * yellow, so they stay apart for colour-blind eyes too (the closest of the
+ * first three is ΔE 16 in the worst of four kinds of vision).
+ */
+const SPEAKER_COLOURS = ["#2B5C9E", "#8A6300", "#881848", "#504810", "#C04060", "#804870"];
+
+/**
+ * A speaker's colour, from the number in its positional id (SPEAKER_00 is the
+ * first), so renaming or reassigning never changes it. None for an unknown
+ * speaker, whose chip is outlined instead.
+ */
+function speakerColour(id: string): string | null {
+  if (id === UNKNOWN_SPEAKER) return null;
+  const n = /(\d+)$/.exec(id);
+  let i = n ? Number(n[1]) : 0;
+  if (!n) for (const c of id) i += c.charCodeAt(0);
+  return SPEAKER_COLOURS[i % SPEAKER_COLOURS.length]!;
 }
 
 /** Who a sentence is shown under (positional id): its first word's speaker. */
@@ -701,18 +715,39 @@ export default function Editor({
   }
 
   /** With speaker labels: who said the row's sentence, and the menu to change it. */
+  /** Whether a row starts a turn: a new speaker, or recording picked up again. */
+  function turnStartsAt(row: number): boolean {
+    return (
+      row === 0 ||
+      rows[row]![0]!.resumedAt !== undefined ||
+      speakerOf(rows[row - 1]![0]!) !== speakerOf(rows[row]![0]!)
+    );
+  }
+
+  /** Whether a row is the last of its turn. */
+  function turnEndsAt(row: number): boolean {
+    return row === lastRow || turnStartsAt(row + 1);
+  }
+
   function renderSpeakerCell(row: number): JSX.Element {
     const speaker = speakerOf(rows[row]![0]!);
     const name = displayName(state, speaker);
-    // The name shows where a turn starts, and where recording was picked up
-    // again; the turn's later sentences show a quiet mark, named for screen
-    // readers.
-    const turnStart =
-      row === 0 ||
-      rows[row]![0]!.resumedAt !== undefined ||
-      speakerOf(rows[row - 1]![0]!) !== speaker;
+    const colour = speakerColour(speaker);
+    // The name shows as a chip where a turn starts, and where recording was
+    // picked up again. A rail in the speaker's colour runs down the turn's
+    // later sentences, whose names show when their row is pointed at or focused.
+    const turnStart = turnStartsAt(row);
+    const turnEnd = turnEndsAt(row);
+    const chipClass = colour ? "spk" : "spk spk-unknown";
     return (
       <div role="gridcell" className="grid-cell grid-speaker">
+        {!(turnStart && turnEnd) && (
+          <span
+            aria-hidden="true"
+            className={turnStart ? "spk-rail spk-rail-start" : turnEnd ? "spk-rail spk-rail-end" : "spk-rail"}
+            style={colour ? { borderColor: colour } : undefined}
+          />
+        )}
         {renamingRow === row ? (
           <SpeakerRenameInput
             initial={name}
@@ -722,19 +757,18 @@ export default function Editor({
         ) : (
           <button
             type="button"
-            className={turnStart ? "spk" : "spk spk-same"}
+            className={turnStart ? chipClass : "spk-cont"}
             data-testid="speaker-chip"
             aria-haspopup="menu"
             aria-expanded={menuRow === row}
-            aria-label={turnStart ? undefined : name}
-            style={turnStart ? { background: speakerColor(speaker) } : undefined}
+            style={colour ? (turnStart ? { background: colour } : { color: colour }) : undefined}
             {...cellProps(row, 1)}
             onClick={(ev) => {
               ev.stopPropagation();
               setMenuRow((open) => (open === row ? null : row));
             }}
           >
-            {turnStart ? name : <span aria-hidden="true">″</span>}
+            {name}
           </button>
         )}
         {menuRow === row && (
@@ -1051,7 +1085,13 @@ export default function Editor({
               )}
               <div
                 role="row"
-                className={diarized ? "grid-row speaker-row" : "grid-row"}
+                className={
+                  !diarized
+                    ? "grid-row"
+                    : turnEndsAt(row)
+                      ? "grid-row speaker-row"
+                      : "grid-row speaker-row in-turn"
+                }
                 aria-rowindex={row + 1}
               >
                 {/* Named by its text, not aria-label: VoiceOver reads both, so the
