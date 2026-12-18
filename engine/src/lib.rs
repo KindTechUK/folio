@@ -443,9 +443,7 @@ pub fn process<E: TranscriptionEngine>(
     let transcript = if cfg.diarize {
         progress(Progress::new("diarizing", 0, 1, 0.95));
         let spans = engine.diarize(samples, sample_rate, cfg.num_speakers)?;
-        let mut transcript = merge::merge(&asr, &spans);
-        speakers::number_by_first_word(&mut transcript);
-        transcript
+        speakers::attach(&asr, &spans)
     } else {
         merge::from_asr(&asr)
     };

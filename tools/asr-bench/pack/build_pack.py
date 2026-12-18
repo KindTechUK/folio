@@ -196,45 +196,41 @@ def ami_ihm(pack: Pack) -> None:
     print(f"ami-ihm: {SAMPLE} of {len(ids)} clips", file=sys.stderr)
 
 
-def ami_words(pack: Pack) -> dict[str, str]:
-    """Reference text per meeting from the AMI manual word annotations."""
+def ami_meeting_words(pack: Pack):
+    """Each long meeting with its spoken words from the AMI manual word annotations,
+    as (speaker letter, start, end, text), punctuation and empty words left out."""
     z = zipfile.ZipFile(download(AMI_WORDS, pack.cache / "ami_public_manual_1.6.2.zip"))
-    refs = {}
     for meeting in LONG_MEETINGS:
         words = []
         for name in z.namelist():
-            if re.fullmatch(rf"words/{meeting}\.[A-Z]\.words\.xml", name):
-                root = ElementTree.fromstring(z.read(name))
-                for w in root.iter("w"):
+            if m := re.fullmatch(rf"words/{meeting}\.([A-Z])\.words\.xml", name):
+                for w in ElementTree.fromstring(z.read(name)).iter("w"):
                     if w.get("punc") == "true" or not (w.text or "").strip():
                         continue
-                    words.append((float(w.get("starttime", "nan")), w.text.strip()))
-        words.sort(key=lambda x: x[0])
-        refs[meeting] = " ".join(t for _, t in words)
+                    start, end = float(w.get("starttime", "nan")), float(w.get("endtime", "nan"))
+                    words.append((m[1], start, end, w.text.strip()))
+        yield meeting, words
+
+
+def ami_words(pack: Pack) -> dict[str, str]:
+    """Reference text per meeting from the AMI manual word annotations."""
+    refs = {}
+    for meeting, words in ami_meeting_words(pack):
+        words.sort(key=lambda w: w[1])
+        refs[meeting] = " ".join(w[3] for w in words)
     return refs
 
 
 def ami_sdm_long_speakers(pack: Pack) -> None:
     """Who spoke when in each long meeting, from the AMI manual word annotations."""
-    z = zipfile.ZipFile(download(AMI_WORDS, pack.cache / "ami_public_manual_1.6.2.zip"))
-    for meeting in LONG_MEETINGS:
+    for meeting, words in ami_meeting_words(pack):
         turns = []
-        for name in sorted(z.namelist()):
-            m = re.fullmatch(rf"words/{meeting}\.([A-Z])\.words\.xml", name)
-            if not m:
-                continue
-            words = []
-            for w in ElementTree.fromstring(z.read(name)).iter("w"):
-                start, end = float(w.get("starttime", "nan")), float(w.get("endtime", "nan"))
-                if w.get("punc") == "true" or not (w.text or "").strip() or not start < end:
-                    continue
-                words.append((start, end))
-            words.sort()
-            for start, end in words:
-                if turns and turns[-1][2] == m[1] and start - turns[-1][1] < 0.5:
-                    turns[-1][1] = max(turns[-1][1], end)
-                else:
-                    turns.append([start, end, m[1]])
+        # By speaker, then in time: their words less than 0.5 s apart make one turn.
+        for who, start, end in sorted((who, start, end) for who, start, end, _ in words if start < end):
+            if turns and turns[-1][2] == who and start - turns[-1][1] < 0.5:
+                turns[-1][1] = max(turns[-1][1], end)
+            else:
+                turns.append([start, end, who])
         if not turns:
             raise SystemExit(f"ami-sdm-long-speakers: no words for {meeting}")
         turns.sort()

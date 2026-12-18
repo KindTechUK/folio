@@ -709,8 +709,10 @@ impl Diarizer {
             })
             .collect();
         spans.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-        if num_speakers.is_none() {
-            let prints = self.voiceprints(samples, sample_rate, &spans)?;
+        // With one label or none there is nothing to join.
+        let several = spans.iter().any(|s| s.speaker != spans[0].speaker);
+        if num_speakers.is_none() && several {
+            let prints = Self::voiceprints(&config.embedding, samples, sample_rate, &spans)?;
             spans = crate::speakers::tidy_labels(&spans, &prints);
         }
         Ok(spans)
@@ -720,9 +722,10 @@ impl Diarizer {
     /// longest spans first, as pieces of 1–15 s with 0.1 s trimmed from each
     /// edge, up to 60 s in all, each normalised, weighted by length. A label
     /// with no piece long enough to embed has none. About 2 s for a 17-minute
-    /// meeting, against 48 s for diarizing it.
+    /// meeting, against 48 s for diarizing it. `embedding` is the diarizer's
+    /// own voiceprint model.
     fn voiceprints(
-        &self,
+        embedding: &SpeakerEmbeddingExtractorConfig,
         samples: &[f32],
         sample_rate: u32,
         spans: &[SpeakerSpan],
@@ -731,13 +734,8 @@ impl Diarizer {
         const MAX_PIECE_S: f64 = 15.0;
         const EDGE_S: f64 = 0.1;
         const PER_LABEL_S: f64 = 60.0;
-        let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
-            model: Some(self.model_path(EMB_MODEL)),
-            num_threads: self.num_threads,
-            provider: Some("cpu".to_string()),
-            ..Default::default()
-        })
-        .ok_or_else(|| EngineError::Sherpa("create SpeakerEmbeddingExtractor returned None".into()))?;
+        let extractor = SpeakerEmbeddingExtractor::create(embedding)
+            .ok_or_else(|| EngineError::Sherpa("create SpeakerEmbeddingExtractor returned None".into()))?;
         let rate = f64::from(sample_rate);
         let embed = |start: f64, end: f64| -> Option<Vec<f32>> {
             let at = |t: f64| ((t * rate) as usize).min(samples.len());
@@ -747,9 +745,7 @@ impl Diarizer {
             if !extractor.is_ready(&stream) {
                 return None;
             }
-            let v = extractor.compute(&stream)?;
-            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-            (length > 0.0).then(|| v.iter().map(|x| x / length).collect())
+            crate::speakers::unit(&extractor.compute(&stream)?)
         };
 
         let mut by_label: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();

@@ -109,11 +109,7 @@ pub(crate) fn label_speakers(
     let spans = diarizer.diarize(samples, sample_rate, num_speakers)?;
     Ok(match earlier {
         Some(earlier) => carry_speakers(earlier, &spans, segments),
-        None => {
-            let mut transcript = merge::merge(segments, &spans);
-            engine::speakers::number_by_first_word(&mut transcript);
-            transcript
-        }
+        None => engine::speakers::attach(segments, &spans),
     })
 }
 

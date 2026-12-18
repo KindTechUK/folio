@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::{SpeakerSpan, Transcript, UNKNOWN_SPEAKER};
+use crate::{merge, AsrSegment, SpeakerSpan, Transcript, UNKNOWN_SPEAKER};
 
 /// Two labels whose voiceprints match at least this well (cosine) are one
 /// person. One person's labels in the IS1009a meeting matched 0.76–0.89, and
@@ -37,12 +37,19 @@ const SMALL_MATCH: f32 = 0.45;
 /// `voiceprints` holds each label's average voiceprint; a label without one is
 /// left as it is.
 pub fn tidy_labels(spans: &[SpeakerSpan], voiceprints: &BTreeMap<String, Vec<f32>>) -> Vec<SpeakerSpan> {
+    // Only labels heard in `spans` take part, and `join` keeps that true, so
+    // the labels that can be joined are the keys of `prints`.
+    let heard: BTreeSet<&str> = spans.iter().map(|s| s.speaker.as_str()).collect();
+    let mut prints: BTreeMap<String, Vec<f32>> = voiceprints
+        .iter()
+        .filter(|(l, _)| heard.contains(l.as_str()))
+        .map(|(l, v)| (l.clone(), unit(v).unwrap_or_else(|| v.clone())))
+        .collect();
     let mut spans = spans.to_vec();
-    let mut prints: BTreeMap<String, Vec<f32>> = voiceprints.iter().map(|(l, v)| (l.clone(), unit(v))).collect();
 
     // One voice split in two: join the closest pair, smaller into larger.
     loop {
-        let labels = labels_with_prints(&spans, &prints);
+        let labels: Vec<String> = prints.keys().cloned().collect();
         let closest = labels
             .iter()
             .enumerate()
@@ -62,12 +69,14 @@ pub fn tidy_labels(spans: &[SpeakerSpan], voiceprints: &BTreeMap<String, Vec<f32
     let total: f64 = spans.iter().map(|s| s.end - s.start).sum();
     let mut kept: BTreeSet<String> = BTreeSet::new();
     loop {
-        let labels = labels_with_prints(&spans, &prints);
+        let labels: Vec<String> = prints.keys().cloned().collect();
         let smallest = labels
             .iter()
-            .filter(|l| !kept.contains(*l) && talk(&spans, l) < SMALL_SHARE * total)
-            .min_by(|a, b| talk(&spans, a).total_cmp(&talk(&spans, b)))
-            .cloned();
+            .filter(|l| !kept.contains(*l))
+            .map(|l| (talk(&spans, l), l))
+            .filter(|(seconds, _)| *seconds < SMALL_SHARE * total)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, l)| l.clone());
         let Some(small) = smallest else { break };
         let closest = labels
             .iter()
@@ -83,6 +92,14 @@ pub fn tidy_labels(spans: &[SpeakerSpan], voiceprints: &BTreeMap<String, Vec<f32
     }
 
     spans
+}
+
+/// The transcript of `asr` with each word's speaker from `spans` (see
+/// [`merge::merge`]), numbered by first word ([`number_by_first_word`]).
+pub fn attach(asr: &[AsrSegment], spans: &[SpeakerSpan]) -> Transcript {
+    let mut transcript = merge::merge(asr, spans);
+    number_by_first_word(&mut transcript);
+    transcript
 }
 
 /// Renames the speakers in `transcript` `SPEAKER_00`, `SPEAKER_01`… in the
@@ -101,8 +118,8 @@ pub fn number_by_first_word(transcript: &mut Transcript) {
     first_words.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut names: HashMap<String, String> = HashMap::new();
     for (_, speaker) in first_words {
-        let next = format!("SPEAKER_{:02}", names.len());
-        names.entry(speaker).or_insert(next);
+        let next = names.len();
+        names.entry(speaker).or_insert_with(|| format!("SPEAKER_{next:02}"));
     }
     let rename = |speaker: &mut Option<String>| {
         if let Some(name) = speaker.as_ref().and_then(|s| names.get(s)) {
@@ -113,12 +130,6 @@ pub fn number_by_first_word(transcript: &mut Transcript) {
         segment.words.iter_mut().for_each(|word| rename(&mut word.speaker));
         rename(&mut segment.speaker);
     }
-}
-
-/// The labels in `spans` that have a voiceprint, in label order.
-fn labels_with_prints(spans: &[SpeakerSpan], prints: &BTreeMap<String, Vec<f32>>) -> Vec<String> {
-    let labels: BTreeSet<&str> = spans.iter().map(|s| s.speaker.as_str()).collect();
-    labels.into_iter().filter(|l| prints.contains_key(*l)).map(str::to_string).collect()
 }
 
 /// Seconds of speech under `label`.
@@ -134,7 +145,7 @@ fn join(spans: &mut Vec<SpeakerSpan>, prints: &mut BTreeMap<String, Vec<f32>>, f
     let (wf, wi) = (talk(spans, from) as f32, talk(spans, into) as f32);
     if let (Some(pf), Some(pi)) = (prints.remove(from), prints.get(into)) {
         let mixed: Vec<f32> = pf.iter().zip(pi).map(|(f, i)| wf * f + wi * i).collect();
-        prints.insert(into.to_string(), unit(&mixed));
+        prints.insert(into.to_string(), unit(&mixed).unwrap_or(mixed));
     }
     let mut joined: Vec<SpeakerSpan> = Vec::with_capacity(spans.len());
     let mut last: Option<usize> = None;
@@ -154,14 +165,10 @@ fn join(spans: &mut Vec<SpeakerSpan>, prints: &mut BTreeMap<String, Vec<f32>>, f
     *spans = joined;
 }
 
-
-fn unit(v: &[f32]) -> Vec<f32> {
+/// `v` scaled to length 1, or `None` if it has no length.
+pub(crate) fn unit(v: &[f32]) -> Option<Vec<f32>> {
     let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if length > 0.0 {
-        v.iter().map(|x| x / length).collect()
-    } else {
-        v.to_vec()
-    }
+    (length > 0.0).then(|| v.iter().map(|x| x / length).collect())
 }
 
 /// Cosine of two unit vectors.

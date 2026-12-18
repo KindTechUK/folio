@@ -48,14 +48,10 @@ fn four_people_in_a_meeting_get_a_label_each_not_a_dozen() {
         let labels: BTreeSet<&str> = spans.iter().map(|s| s.speaker.as_str()).collect();
         assert_eq!(names.len(), 4, "{meeting} has four people");
         let under = |person: &str, label: &str| heard.get(&(person, label)).copied().unwrap_or(0.0);
+        let everyone_under = |label: &str| names.iter().map(|&q| under(q, label)).sum::<f64>();
         // A person's own label: more than half of the speech heard under it is theirs.
-        let without_a_label: Vec<&str> = names
-            .iter()
-            .copied()
-            .filter(|&p| {
-                !labels.iter().any(|&l| under(p, l) > names.iter().map(|&q| under(q, l)).sum::<f64>() / 2.0)
-            })
-            .collect();
+        let without_a_label: Vec<&str> =
+            names.iter().copied().filter(|&p| !labels.iter().any(|&l| under(p, l) > everyone_under(l) / 2.0)).collect();
         assert!(
             labels.len() <= 8 && without_a_label.is_empty(),
             "{meeting}: {} labels for 4 people; people without a label of their own: {without_a_label:?}",
