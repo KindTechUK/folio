@@ -481,6 +481,13 @@ function splitBefore(label: string, text: string): void {
   fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
 }
 
+/** Press Enter on the Join cell of paragraph row `row` (counted from 0). */
+function joinRow(row: number): void {
+  const rows = within(screen.getByRole("grid")).getAllByRole("row");
+  within(rows[row]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
+  press("Enter");
+}
+
 describe("Editor paragraphs", () => {
   const capture = () => {};
 
@@ -629,6 +636,30 @@ describe("Editor paragraphs", () => {
     expect(announced()).toBe("");
     aSecondLater();
     expect(announced()).toBe("Split into paragraphs 2 and 3");
+  });
+
+  it("says every change made before it could speak, not only the last", () => {
+    vi.useFakeTimers();
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+
+    joinRow(1);
+    joinRow(0);
+
+    aSecondLater();
+    expect(announced()).toBe("Joined paragraphs 2 and 3. Joined paragraphs 1 and 2");
+  });
+
+  it("doesn't say a change undone before it could, but still says the one before it", () => {
+    vi.useFakeTimers();
+    render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
+
+    joinRow(1);
+    joinRow(0);
+    press("z", { ctrlKey: true });
+
+    expect(paragraphTexts()).toHaveLength(2);
+    aSecondLater();
+    expect(announced()).toBe("Joined paragraphs 2 and 3");
   });
 
   it("splitting a paragraph without changing its words keeps its sentences", () => {

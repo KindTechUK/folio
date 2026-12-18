@@ -193,8 +193,16 @@ export default function Editor({
   const [gridFocused, setGridFocused] = useState(false);
   // What the screen reader is told after an edit (a polite live region).
   const [announcement, setAnnouncement] = useState("");
+  // Changes not yet said, each with the state it was made from.
+  const unsaid = useRef<{ text: string; from: EditorState }[]>([]);
   const announceTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(announceTimer.current), []);
+  // An undo back to the state a change was made from takes back the change, so
+  // it (and any made after it) isn't news any more.
+  useEffect(() => {
+    const i = unsaid.current.findIndex((c) => c.from === state);
+    if (i >= 0) unsaid.current.splice(i);
+  }, [state]);
   const grid = useRef<HTMLDivElement | null>(null);
   // A cell to focus once the next render is on screen (after an edit changes
   // the rows), or `kept` if that is still there.
@@ -444,13 +452,22 @@ export default function Editor({
 
   /** Tell the screen reader about a change that moves focus, once focus has moved. */
   function announce(text: string): void {
+    unsaid.current.push({ text, from: state });
+    sayUnsaidLater();
+  }
+
+  /** Say every change not yet said, once the last focus move has been read. */
+  function sayUnsaidLater(): void {
     window.clearTimeout(announceTimer.current);
-    announceTimer.current = window.setTimeout(() => announceNow(text), ANNOUNCE_AFTER_FOCUS_MS);
+    announceTimer.current = window.setTimeout(() => {
+      const texts = unsaid.current.map((c) => c.text);
+      unsaid.current = [];
+      if (texts.length > 0) announceNow(texts.join(". "));
+    }, ANNOUNCE_AFTER_FOCUS_MS);
   }
 
   /** Tell the screen reader now: for news that leaves focus where it is. */
   function announceNow(text: string): void {
-    window.clearTimeout(announceTimer.current);
     // The same words twice running are still a change, so they are read again.
     setAnnouncement((prev) => (prev === text ? `${text}\u00a0` : text));
   }
@@ -468,8 +485,8 @@ export default function Editor({
       focusWanted.current = { ...cell, row: cell.row - 1, kept: cellEl(cell) };
     }
     setMenuRow(null);
-    // A change undone before it was announced isn't news any more.
-    window.clearTimeout(announceTimer.current);
+    // Undo and redo move focus too, so what is still unsaid waits for that.
+    sayUnsaidLater();
     step?.();
   }
 
