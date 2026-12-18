@@ -53,9 +53,13 @@ export default function Indicator() {
   }, []);
 
   // Stopping shows what happens next: the transcript being saved, then where it
-  // is. The next recording starts small again, in the same window.
+  // is. The next recording starts small again, in the same window, even when it
+  // starts while that is still showing.
+  const lastPhase = useRef(phase);
   useEffect(() => {
-    if (phase === "idle") setOpen(false);
+    const ended = lastPhase.current === "finishing" || lastPhase.current === "saved";
+    lastPhase.current = phase;
+    if (phase === "idle" || (phase === "recording" && ended)) setOpen(false);
     if (phase !== "finishing") return;
     setProgress(0);
     setOpen(true);

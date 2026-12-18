@@ -57,4 +57,16 @@ describe("The tab on the edge of the screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(emitMock).toHaveBeenLastCalledWith("tray-command", "stop");
   });
+
+  it("starts small again for the next recording", async () => {
+    render(<Indicator />);
+    await tell("recording");
+    await tell("finishing");
+    await tell("saved");
+    await tell("recording");
+
+    expect(
+      screen.getByRole("button", { name: "Folio, recording 24:03. Show controls" }),
+    ).toBeInTheDocument();
+  });
 });
