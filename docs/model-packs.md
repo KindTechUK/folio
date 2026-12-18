@@ -113,8 +113,9 @@ repository holds the same bytes). The build script checks each download against 
 Indicative CPU speed (5-minute English conversation, Apple Silicon, 4 threads, int8):
 Whisper `small.en` ran at a real-time factor of ~0.11 and `medium.en` at ~0.36;
 Parakeet is roughly 6× faster than `small.en` and is the only one with native word
-timestamps. Diarization adds ~0.05 RTF. Automatic speaker counting tends to
-over-segment multi-speaker audio, so give the expected speaker count when you know it.
+timestamps. Diarization adds ~0.05 RTF. Automatic speaker counting still finds too many
+speakers in group meetings, though fewer than it did: 7 labels for 4 people in two whole AMI
+meetings, down from 15 and 11. Give the expected speaker count when you know it.
 
 ## Build & sign your own
 

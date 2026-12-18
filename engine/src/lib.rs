@@ -12,6 +12,7 @@ pub mod merge;
 pub mod resample;
 pub mod segment;
 pub mod sherpa;
+pub mod speakers;
 pub mod vocab;
 
 pub use decode::{decode_to_16k_mono, decode_to_16k_mono_with_progress, probe_duration_s};
@@ -442,7 +443,7 @@ pub fn process<E: TranscriptionEngine>(
     let transcript = if cfg.diarize {
         progress(Progress::new("diarizing", 0, 1, 0.95));
         let spans = engine.diarize(samples, sample_rate, cfg.num_speakers)?;
-        merge::merge(&asr, &spans)
+        speakers::attach(&asr, &spans)
     } else {
         merge::from_asr(&asr)
     };
