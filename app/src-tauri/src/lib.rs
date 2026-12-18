@@ -8,6 +8,8 @@
 //! scripts/check-no-network.sh, for every system Folio runs on).
 
 mod anywhere;
+#[cfg(feature = "call-capture-spike")]
+mod call_capture;
 mod commands;
 mod device;
 mod keep_awake;
@@ -45,6 +47,8 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             quit::ask_before_terminating(app.handle());
+            #[cfg(feature = "call-capture-spike")]
+            call_capture::at_launch();
             // Last: this shows Folio's window.
             anywhere::start(app.handle());
             Ok(())

@@ -1296,10 +1296,14 @@ fn process_thread(
             Audio::Frames(_) if paused => {}
             Audio::Frames(frames) => {
                 let out = resampler.push(&frames).map_err(|e| e.to_string())?;
+                #[cfg(feature = "call-capture-spike")]
+                let out = crate::call_capture::mic(out);
                 p.samples(&out)?;
             }
             Audio::Pause => {
                 paused = true;
+                #[cfg(feature = "call-capture-spike")]
+                p.samples(&crate::call_capture::flush())?;
                 p.close_utterance()?;
                 p.file.flush()?;
                 let change = p.silence.reset();
@@ -1307,13 +1311,19 @@ fn process_thread(
             }
             Audio::Resume => {
                 paused = false;
+                #[cfg(feature = "call-capture-spike")]
+                crate::call_capture::resumed();
                 p.restart_vad();
             }
             Audio::Reopened(input, gap_s) => {
                 let tail = resampler.finish().map_err(|e| e.to_string())?;
+                #[cfg(feature = "call-capture-spike")]
+                let tail = [crate::call_capture::mic(tail), crate::call_capture::flush()].concat();
                 p.samples(&tail)?;
                 p.close_utterance()?;
                 p.file.append_silence(gap_s)?;
+                #[cfg(feature = "call-capture-spike")]
+                crate::call_capture::gap(gap_s);
                 p.restart_vad();
                 let change = p.silence.reset();
                 p.set_silent(change);
@@ -1327,6 +1337,8 @@ fn process_thread(
         }
     }
     let tail = resampler.finish().map_err(|e| e.to_string())?;
+    #[cfg(feature = "call-capture-spike")]
+    let tail = [crate::call_capture::mic(tail), crate::call_capture::flush()].concat();
     p.samples(&tail)?;
     p.close_utterance()?;
     p.file.finish()
@@ -1702,6 +1714,8 @@ pub async fn start_recording(
             }
         };
         let Prepared { file, path, writer, log, resumed, untranscribed } = prepared;
+        #[cfg(feature = "call-capture-spike")]
+        crate::call_capture::start(&app, &path, file.written());
 
         let segments = Arc::new(Mutex::new(log.segments));
         let (job_tx, job_rx) = mpsc::channel();
@@ -1816,6 +1830,9 @@ struct Finished {
     joins: Vec<Join>,
     /// Holds the recording for this Folio. `None` if the decoder crashed.
     log: Option<RecordLogWriter>,
+    /// SPIKE S8: the call track, and the engine settings to transcribe it.
+    #[cfg(feature = "call-capture-spike")]
+    call: Option<(crate::call_capture::CallRecording, EngineConfig)>,
 }
 
 /// Stop capture and wait for the worker threads. Always returns the recording
@@ -1843,6 +1860,8 @@ fn finish(app: &AppHandle, quickly: bool) -> Result<Finished, String> {
         eprintln!("recording processing failed: {e}");
     }
     drop(writing);
+    #[cfg(feature = "call-capture-spike")]
+    let call = crate::call_capture::stop().map(|c| (c, active.cfg.clone()));
     let (model_failed, log) = active.decode.join().map_or((None, None), |(e, log)| (e, Some(log)));
     let mut segments = active.segments.lock().unwrap().clone();
     segments.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
@@ -1857,6 +1876,8 @@ fn finish(app: &AppHandle, quickly: bool) -> Result<Finished, String> {
         resumed: active.resumed,
         joins: active.joins,
         log,
+        #[cfg(feature = "call-capture-spike")]
+        call,
     })
 }
 
@@ -1895,7 +1916,8 @@ pub async fn stop_recording(
     let stopped = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RecorderState>();
         let _finishing = Finishing::begin(&state);
-        let done = finish(&app, false)?;
+        #[cfg_attr(not(feature = "call-capture-spike"), allow(unused_mut))]
+        let mut done = finish(&app, false)?;
         // Without the model nothing was transcribed. Leave the recording
         // without a transcript, so Folio offers to transcribe it at next launch.
         if let Some(e) = &done.model_failed {
@@ -1915,6 +1937,13 @@ pub async fn stop_recording(
                 "About {} s of the recording couldn't be read back, so the transcript is missing that part. The audio file is kept.",
                 done.unread_s.ceil() as u64
             ));
+        }
+        #[cfg(feature = "call-capture-spike")]
+        if let Some((call, cfg)) = done.call.take() {
+            let (segments, want) = (&done.segments, diarize.unwrap_or(false));
+            let both = || crate::call_capture::transcript(&app, call, segments, &cfg, want, num_speakers);
+            let transcript = finish_transcript(&app, &done.segments, Some(both), notes);
+            return Ok(RecordedTranscript::new(transcript, &done.path, done.joins));
         }
         let label = diarize.unwrap_or(false).then_some(|| {
             let (path, threads) = (&done.path, done.num_threads);
@@ -2054,6 +2083,10 @@ pub async fn discard_recording(app: AppHandle) -> Result<(), String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut done = finish(&app, true)?;
+        #[cfg(feature = "call-capture-spike")]
+        if let Some((call, _)) = done.call.take() {
+            call.remove_files(&done.path);
+        }
         crate::anywhere::discarded(&app);
         // Closed first: it is cut back or deleted with the rest.
         drop(done.log.take());

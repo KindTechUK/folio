@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Folio records conversations on this device to transcribe them. Audio never leaves this computer.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Folio records the other side of an online call, as well as your microphone, to transcribe it. Audio never leaves this computer.</string>
 </dict>
 </plist>

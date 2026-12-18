@@ -51,6 +51,10 @@ serde_json = "1"
 # content-addressed cache. Network-free (scanned by the zero-egress gate).
 zip = "2"
 
+# SPIKE S8 only (feature `call-capture-spike`): WebRTC's echo canceller (AEC3),
+# a pure-Rust port. BSD-3-Clause; no build script; network-free.
+sonora = { version = "=0.3.0", optional = true }
+
 # In-app recording: microphone capture (CoreAudio / WASAPI / ALSA backends),
 # WAV writing, and local-time file names. All network-free.
 cpal = "0.18.2"
@@ -75,6 +79,18 @@ tauri-plugin-autostart = "2"
 # runs `cargo tree` for default AND `--features hardened`.
 default = []
 hardened = []
+# SPIKE S8 (docs/spikes/s8-call-capture.md), dev-only: record the call as a
+# second track (src/call_capture/). Off, nothing of it is compiled and
+# recording is as before. Network-free (scripts/check-no-network.sh).
+call-capture-spike = [
+  "dep:sonora",
+  "dep:objc2-core-foundation",
+  "objc2-core-audio/objc2",
+  "objc2-core-audio/objc2-foundation",
+  "objc2-core-audio/objc2-core-audio-types",
+  "dep:objc2-core-audio-types",
+  "objc2-foundation/NSUUID",
+]
 
 # Reading whether the microphone offers raw capture (src/microphone.rs), and
 # keeping the computer awake while recording (src/keep_awake.rs). The same
@@ -106,6 +122,10 @@ tauri-plugin-notification = "2"
 # Reading whether the default microphone is built in (src/microphone.rs). The
 # same Core Audio bindings cpal already uses, so nothing new is built.
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+# SPIKE S8 only (feature `call-capture-spike`): the process tap's dictionaries.
+# Already in the tree through Tauri.
+objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
+objc2-core-audio-types = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 # Keeping the Mac awake while recording (src/keep_awake.rs). The same objc2
 # crates Tauri already uses, so nothing new is built.
 objc2 = "0.6"

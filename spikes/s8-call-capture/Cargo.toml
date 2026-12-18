@@ -1,0 +1,25 @@
+[package]
+name = "s8-call-capture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike S8: call capture (microphone and call as two tracks), echo measurement. Throwaway; NOT linked into the app."
+license = "Apache-2.0"
+
+[dependencies]
+# The production engine (sherpa-onnx, static). Path dep, not a registry fetch.
+engine = { path = "../../engine" }
+# The bench's text normaliser and word edit distance (Open ASR Leaderboard rules).
+asr-bench = { path = "../../tools/asr-bench" }
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# WebRTC AEC3, pure-Rust port. BSD-3-Clause. No build script.
+sonora = "=0.3.0"
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSValue", "NSUUID", "NSObject"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "AudioHardware"] }
