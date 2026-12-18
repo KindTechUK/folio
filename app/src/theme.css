@@ -805,8 +805,46 @@ td {
   max-width: 420px;
 }
 
+.library-search-hint {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--slate-500);
+}
+
 .transcript-list {
   overflow-x: auto;
+}
+
+/* Where a search found its words, under the transcript's name. */
+.found-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-1);
+  font-weight: 400;
+}
+
+.found-snippet {
+  font-size: var(--text-sm);
+  color: var(--slate-600);
+  line-height: 1.45;
+}
+
+.found-snippet strong {
+  color: var(--slate-700);
+}
+
+.found-snippet mark {
+  background: var(--highlight-active);
+  color: var(--highlight-active-text);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.found-count {
+  font-size: var(--text-xs);
+  color: var(--slate-500);
 }
 
 .transcript-list tbody tr {
@@ -1208,6 +1246,42 @@ td {
   color: var(--slate-900);
   font-weight: 600;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+/* Which microphone recording uses. */
+.microphone-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+
+.microphone-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.microphone-row label {
+  min-width: 96px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.microphone-row select {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+.microphone-hint {
+  margin: 0;
+  color: var(--slate-500);
+  font-size: var(--text-xs);
 }
 
 /* What Stop will do about speakers, with the controls to change it. */
@@ -2084,6 +2158,53 @@ td {
   color: var(--slate-700);
   font-size: var(--text-sm);
   line-height: 1.5;
+}
+
+/* "Deleting recordings" (DeletingRecordings.tsx). */
+.cleanup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.cleanup-row label {
+  font-weight: 600;
+}
+
+.cleanup-row select {
+  min-width: 240px;
+}
+
+.cleanup-status,
+.cleanup-error {
+  margin: 0;
+  color: var(--slate-600);
+  font-size: var(--text-sm);
+}
+
+.cleanup-status.on {
+  color: var(--privacy);
+}
+
+.cleanup-error {
+  color: var(--danger);
+}
+
+.cleanup-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 74ch;
+  color: var(--slate-500);
+  font-size: var(--text-xs);
+}
+
+.confirm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 .model-card-actions {

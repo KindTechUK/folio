@@ -76,6 +76,9 @@ pub struct SessionMeta {
     /// A recording that exists but isn't playable is one an older version of
     /// Folio saved without approving it.
     pub audio_exists: bool,
+    /// Folio deleted the recording automatically, as chosen in Models &
+    /// settings, and it is still gone.
+    pub audio_deleted: bool,
 }
 
 /// A fully-loaded session: the opaque stored body plus whether its recording
@@ -92,6 +95,9 @@ pub struct LoadedSession {
     /// Folio closed while adding to this transcript's recording, and what was
     /// added isn't in the transcript yet.
     pub unsaved_addition: bool,
+    /// When Folio deleted the recording automatically (RFC 3339), if it did
+    /// and it is still gone.
+    pub audio_deleted_at: Option<String>,
 }
 
 /// Read a top-level string field, defaulting to `""` when missing/non-string.
@@ -190,8 +196,10 @@ pub fn save_session_in(dir: &Path, value: &Value) -> Result<(), String> {
 pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, String> {
     let mut out: Vec<SessionMeta> = Vec::new();
     let playback = Playback::of(dir, served);
+    let deleted = crate::cleanup::DeletedRecordings::of(dir);
     for value in stored_sessions(dir) {
-        let audio = playback.status(&str_field(&value, "audioPath"));
+        let audio_path = str_field(&value, "audioPath");
+        let audio = playback.status(&audio_path);
         out.push(SessionMeta {
             id: str_field(&value, "id"),
             created_at: str_field(&value, "createdAt"),
@@ -201,6 +209,7 @@ pub fn list_sessions_in(dir: &Path, served: Served) -> Result<Vec<SessionMeta>, 
             segments: value.get("segments").and_then(Value::as_u64).unwrap_or(0),
             audio_available: audio.playable.is_some(),
             audio_exists: audio.exists,
+            audio_deleted: deleted.at(&audio_path).is_some(),
         });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -223,7 +232,7 @@ pub(crate) struct SessionRecording {
 }
 
 /// As [`str_field`]: anything but a string reads as empty.
-fn string_or_empty<'de, D: Deserializer<'de>>(field: D) -> Result<String, D::Error> {
+pub(crate) fn string_or_empty<'de, D: Deserializer<'de>>(field: D) -> Result<String, D::Error> {
     Value::deserialize(field).map(|value| value.as_str().unwrap_or("").to_string())
 }
 
@@ -244,7 +253,7 @@ fn stored_sessions(dir: &Path) -> impl Iterator<Item = Value> {
 
 /// Every `*.json` file in `dir` (not in-flight `*.tmp`) that reads as a `T`.
 /// Read one at a time, so only one transcript is held in memory.
-fn stored<T: DeserializeOwned>(dir: &Path) -> impl Iterator<Item = T> {
+pub(crate) fn stored<T: DeserializeOwned>(dir: &Path) -> impl Iterator<Item = T> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -298,6 +307,9 @@ fn load_with_recording(
         own_recording: own.is_some(),
         unsaved_addition: own
             .is_some_and(|path| crate::recorder::unsaved_addition(&path, &recording).is_some()),
+        audio_deleted_at: crate::cleanup::DeletedRecordings::of(dir)
+            .at(&recording.audio_path)
+            .map(str::to_string),
         session: value,
     };
     Ok((loaded, audio.playable))

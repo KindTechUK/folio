@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { PackStatus } from "./Models";
 
 // Mock the Tauri IPC + dialog so the component can be exercised in jsdom. The
@@ -295,5 +295,105 @@ describe("Recording from anywhere", () => {
     render(<Models />);
 
     expect(await screen.findByText("Another app already uses Ctrl+Alt+R")).toBeInTheDocument();
+  });
+});
+
+describe("Deleting recordings", () => {
+  /** A backend that keeps recordings, `old` of them past any limit chosen. */
+  function keepsRecordings(old: number) {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(null);
+      if (cmd === "get_recording_cleanup") return Promise.resolve(null);
+      if (cmd === "count_old_recordings") return Promise.resolve(old);
+      if (cmd === "set_recording_cleanup") return Promise.resolve(old);
+      throw new Error(`unexpected command ${cmd}`);
+    });
+  }
+
+  it("asks before deleting the recordings already older, and Cancel keeps them", async () => {
+    keepsRecordings(4);
+    render(<Models openSessionId="open-transcript" />);
+
+    const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
+    fireEvent.change(limit, { target: { value: "30" } });
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete 4 recordings now?" });
+    expect(invokeMock).toHaveBeenCalledWith("count_old_recordings", {
+      days: 30,
+      keep: "open-transcript",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(limit).toHaveDisplayValue("Never (keep them)");
+    expect(invokeMock).not.toHaveBeenCalledWith("set_recording_cleanup", expect.anything());
+  });
+
+  it("saves the limit and deletes the older recordings once confirmed", async () => {
+    keepsRecordings(4);
+    const onRecordingsDeleted = vi.fn();
+    render(<Models openSessionId="open-transcript" onRecordingsDeleted={onRecordingsDeleted} />);
+
+    fireEvent.change(await screen.findByRole("combobox", { name: "Delete recordings" }), {
+      target: { value: "30" },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete 4 recordings" }));
+
+    expect(
+      await screen.findByText(
+        "On. Recordings older than 30 days are deleted when Folio starts, and once a day while it runs. 4 recordings deleted just now.",
+      ),
+    ).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("set_recording_cleanup", {
+      days: 30,
+      keep: "open-transcript",
+    });
+    expect(onRecordingsDeleted).toHaveBeenCalled();
+  });
+
+  it("takes no other choice while it counts the older recordings", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(null);
+      if (cmd === "get_recording_cleanup") return Promise.resolve(null);
+      if (cmd === "count_old_recordings") return new Promise(() => {});
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<Models />);
+
+    const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
+    fireEvent.change(limit, { target: { value: "30" } });
+
+    await waitFor(() => expect(limit).toBeDisabled());
+  });
+
+  it("shows the limit as saved when only deleting the older recordings failed", async () => {
+    let savedDays: number | null = null;
+    invokeMock.mockImplementation((cmd: string, args?: { days: number | null }) => {
+      if (cmd === "list_model_packs") return Promise.resolve([]);
+      if (cmd === "get_settings") return Promise.resolve(null);
+      if (cmd === "get_recording_cleanup") return Promise.resolve(savedDays);
+      if (cmd === "count_old_recordings") return Promise.resolve(0);
+      if (cmd === "set_recording_cleanup") {
+        savedDays = args!.days;
+        return Promise.reject("cannot save the list of deleted recordings: disk full");
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<Models />);
+
+    const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
+    fireEvent.change(limit, { target: { value: "30" } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved, but Folio couldn't delete the older recordings just now. It tries again when it next starts. Details: cannot save the list of deleted recordings: disk full",
+    );
+    expect(limit).toHaveDisplayValue("Older than 30 days");
+    expect(
+      screen.getByText(
+        "On. Recordings older than 30 days are deleted when Folio starts, and once a day while it runs.",
+      ),
+    ).toBeInTheDocument();
   });
 });

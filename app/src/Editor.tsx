@@ -46,15 +46,17 @@ const ANNOUNCE_AFTER_FOCUS_MS = 900;
  * playback. Both are fixed by finding the file again.
  */
 export interface AudioProblem {
-  kind: "missing" | "notApproved";
+  kind: "missing" | "notApproved" | "deleted";
   path: string;
+  /** When Folio deleted it, for `deleted` (RFC 3339). */
+  deletedAt?: string;
 }
 
 /** What the player says in place of its controls when it can't play. */
 interface PlaybackProblem {
   title: string;
   detail: string;
-  action: "find" | "show";
+  action: "find" | "show" | null;
 }
 
 /** A saved path as people know it: without Windows' `\\?\` prefix. */
@@ -64,6 +66,22 @@ function shownPath(path: string): string {
 }
 
 function knownProblem(problem: AudioProblem): PlaybackProblem {
+  if (problem.kind === "deleted") {
+    const day = problem.deletedAt
+      ? new Date(problem.deletedAt).toLocaleDateString(undefined, {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        })
+      : null;
+    return {
+      title: "This recording was deleted",
+      detail: day
+        ? `Folio deleted it on ${day}, as set in Models & settings.`
+        : "Folio deleted it, as set in Models & settings.",
+      action: null,
+    };
+  }
   const path = shownPath(problem.path);
   return {
     title: "Can't play this recording",
@@ -177,6 +195,16 @@ export interface EditorProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  /**
+   * Open Find holding `text`, and focus the first row with it: the transcript
+   * was opened from a search. A new `seq` asks again.
+   */
+  openFind?: { text: string; seq: number } | null;
+  /**
+   * `openFind` was done. The request is for one opening, so drop it: the
+   * editor mounts again for the next transcript, and must not repeat it there.
+   */
+  onFindOpened?: () => void;
 }
 
 export default function Editor({
@@ -192,6 +220,8 @@ export default function Editor({
   onRedo,
   canUndo = false,
   canRedo = false,
+  openFind = null,
+  onFindOpened,
 }: EditorProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -319,6 +349,24 @@ export default function Editor({
     playing && !gridFocused && activeIdx >= 0
       ? { row: activeWordIndex(rowStarts, activeIdx), col: textCol }
       : clampCell(tabStop);
+
+  // Opened from a search: Find holds the words, and the first row with them
+  // takes focus, which brings it on screen.
+  useEffect(() => {
+    if (!openFind) return;
+    setFindOpen(true);
+    setFindText(openFind.text);
+    const words = openFind.text.toLowerCase();
+    const row = rows.findIndex((r) =>
+      r.some((s) => s.words.map((w) => w.text).join(" ").toLowerCase().includes(words)),
+    );
+    if (row >= 0) {
+      setTabStop({ row, col: textCol });
+      focusWanted.current = { row, col: textCol };
+    }
+    onFindOpened?.();
+    // Only a new request: not every edit to the transcript.
+  }, [openFind?.seq]);
 
   // Focus a cell an edit asked for, once its row is on screen.
   useEffect(() => {

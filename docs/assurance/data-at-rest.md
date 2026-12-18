@@ -63,7 +63,7 @@ primary control; the in-app banner is a backstop, not a substitute.
 | Data | Location | Notes |
 | --- | --- | --- |
 | Input audio | Wherever the user keeps it | Read in place; not copied to a vendor-controlled location. |
-| **Recordings made in Folio** | Per-user app-data dir, on the BitLocker volume (`app_data/library/recordings/`) | ✅ The Record page writes one 16 kHz mono WAV per recording (`app/src-tauri/src/recorder.rs`). It is written as the conversation happens, and its header is rewritten and forced to disk every 5 seconds, so a crash or power loss leaves a playable file; after recovery at most a fraction of a second is missing (spike S6). If the microphone disconnects, Folio reconnects to the default microphone and records silence for the gap, so the recording stays aligned with the clock. Purged by "Delete transcript and audio" like an imported file. Never leaves the device. |
+| **Recordings made in Folio** | Per-user app-data dir, on the BitLocker volume (`app_data/library/recordings/`) | ✅ The Record page writes one 16 kHz mono WAV per recording (`app/src-tauri/src/recorder.rs`). It is written as the conversation happens, and its header is rewritten and forced to disk every 5 seconds, so a crash or power loss leaves a playable file; after recovery at most a fraction of a second is missing (spike S6). Folio records from the microphone chosen on the Record page, or the system default. If it disconnects, Folio carries on with the system default and records silence for the gap, so the recording stays aligned with the clock. Purged by "Delete transcript and audio" like an imported file, and can be deleted automatically once it is older than a chosen limit (see "Deleting old recordings automatically" below). Never leaves the device. |
 | **While a recording has no saved transcript yet** | Next to the WAV, in the same folder | ✅ Two files hold text until the transcript is saved. `<recording>.record.jsonl`, the **record log**, is the transcript itself, in plain text with word times: each piece is added as it is transcribed, and forced to disk at least every 5 seconds of audio (`app/src-tauri/src/record_log.rs`). `<recording>.notes.txt` holds the private notes typed during the recording (replaced atomically about a second after each edit). They are there so that closing Folio or a crash loses nothing but the last few seconds of text, and those are transcribed from the WAV later. Both are deleted once Stop has saved the transcript holding them, and with the recording whenever it is deleted: by Discard, by **Delete** in the notice below, and by "Delete transcript and audio" if a crash left them behind. |
 | **Recordings Folio closed during** | The same folder | ✅ Quitting while Folio records asks first. **Stop, save and quit** saves the transcript as usual; **Quit now, finish next time** finishes the WAV and keeps it with the two files above, as a crash does. At the next launch, every recording in that folder that no saved transcript uses (including one whose transcript alone was removed) is listed in a notice. With a record log, it offers **Open transcript**, which transcribes only the audio after the log, **Continue recording**, which adds to the same WAV and log, or **Delete**. Without one (a recording from an older version, or the speech model didn't load), it offers **Recover transcript**, which transcribes the whole WAV, or **Delete**. Each first makes the WAV's header cover all the audio that reached the disk. Delete (after a confirmation) removes the WAV, the files beside it and its deletion approval. Until the user chooses, the recording and its text stay in the folder. |
 | **Recording more into a saved transcript** | The same folder | ✅ **Record more** adds to the end of the transcript's own WAV (only for a recording Folio made). The added part has its own record log and notes file until it is saved in the transcript. Discarding it cuts the WAV back to where it was and deletes both. If Folio closes meanwhile, the next launch offers **Open transcript**, which puts the added part on its end. |
@@ -71,6 +71,8 @@ primary control; the in-app banner is a backstop, not a substitute.
 | **Saved transcripts (library)** | Per-user app-data dir, on the BitLocker volume | ✅ Each transcript is **auto-saved** as a local JSON file (`app_data/library/<id>.json`, `app/src-tauri/src/library.rs`) so past transcripts reappear on reopen. It stores the transcript text/edits, the user's private notes ("Your notes"), metadata and a **reference (path) to the source audio** — the audio itself is NOT copied into the library (one copy on disk). Purged by one-click "Delete transcript and audio". Never leaves the device. |
 | Models / model packs | Verified, signed packs only | ✅ Imported packs live in `app_data/packs/`. The transcribe path loads weights ONLY from a cryptographically verified signed pack, extracted into a per-user content-addressed cache (`app_data/verified-models/`). Release builds always enforce this; a debug-only `KINDTECH_MODELS_DIR` override exists for the dev/demo. See `non-processor-statement.md` / `third-party-components.md`. |
 | Settings | `app_data/settings.json` (`app/src-tauri/src/settings.rs`) | ✅ The choices under "Recording from anywhere" in Models & settings: whether Folio stays in the tray or shows in the menu bar, whether it opens at sign-in, and the recording shortcut. Nothing about any recording, transcript or person. Written when a choice is changed. Choosing to open at sign-in also adds an entry named Folio to the user's own start-up list: the registry's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, `~/Library/LaunchAgents/Folio.plist` on macOS. Turning it off removes the entry. Not used on Linux. |
+| Preferences | `app_data/preferences.json` (`app/src-tauri/src/preferences.rs`) | ✅ The microphone chosen on the Record page (the system's id for the device and its name), and how old recordings may get before Folio deletes them. Nothing about any recording, transcript or person. Written when a choice is changed. Used on every system. |
+| **Deleted recordings list** | `app_data/library/recordings/.deleted.json` (`app/src-tauri/src/cleanup.rs`) | ✅ The file name of each recording Folio deleted automatically, with when. Folio names its recordings by date and time, so the list holds no transcript text or names of people. It lets Transcripts show **Deleted**, and the editor say when, rather than "Missing". |
 | Exports (DOCX/JSON/text) | DOCX: the path chosen in a native save dialog. JSON/text: the webview's download location (typically the user's Downloads folder; behaviour depends on the OS webview) | Expected to be on the BitLocker volume; carries the draft disclaimer. |
 
 The webview's file access is **narrow** (`app/src-tauri/capabilities/default.json`):
@@ -134,6 +136,19 @@ separately saved elsewhere are deleted by the user through the OS. A saved
 transcript can also be removed from the Transcripts view (this leaves the source
 audio in place). Because the vendor never receives the data, there is no vendor-side deletion to request or verify.
 
+### Deleting old recordings automatically — ✅ implemented
+
+Under **Deleting recordings** in Models & settings, the user can have Folio delete the audio of its
+own recordings once they are older than 7, 30 or 90 days, or a year. It is off until chosen. Only
+WAVs in `app_data/library/recordings/` that a saved transcript holds all of are deleted, with the
+files kept beside them and their approval (`app/src-tauri/src/cleanup.rs`); transcripts and notes
+stay. Age is the time since the file was last written. Folio never deletes the recording in
+progress, one another running Folio is using, one whose added part isn't in its transcript yet,
+one with no transcript (those are offered for recovery), or the recording of the transcript open
+in the editor. Imported files are never touched: they aren't in that folder. When the chosen limit
+already covers some recordings, Folio says how many and asks before deleting them. After that it
+deletes old recordings when it starts and once a day while it runs.
+
 ## Summary for the reviewer
 
 - ✅ No app-level crypto by design; relies on firm BitLocker (documented
@@ -149,6 +164,8 @@ audio in place). Because the vendor never receives the data, there is no vendor-
 - ✅ Launch-time BitLocker-status banner (advisory) and one-click "Delete transcript and audio"
   (removes the source audio + purges the saved library entry + clears the
   transcript) are implemented.
+- ✅ Optional automatic deletion of Folio's own recordings past a chosen age; transcripts and notes
+  stay, imported files are never touched.
 - ✅ Models load ONLY from cryptographically verified signed packs at
   transcription time (enforced in release builds).
 - 🚧 An explicit app-owned scratch dir with wipe-on-completion remains roadmap
