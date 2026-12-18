@@ -700,7 +700,11 @@ pub fn transcript(
 /// `FOLIO_CALL_CAPTURE_SELFTEST=<speech.wav>,<out dir>`: once the permission
 /// is granted, play the WAV inside Folio through a tap of Folio itself that
 /// keeps the sound off the speakers, and report what came back.
-pub fn at_launch() {
+pub fn at_launch(app: &AppHandle) {
+    if let Ok(dir) = std::env::var("FOLIO_CALL_CAPTURE_CONTROL") {
+        let app = app.clone();
+        std::thread::spawn(move || control(app, PathBuf::from(dir)));
+    }
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = std::env::var("FOLIO_CALL_CAPTURE_ASK") {
@@ -715,6 +719,49 @@ pub fn at_launch() {
                     let _ = std::fs::write(out.join("selftest.json"), serde_json::to_string_pretty(&report).unwrap_or_default());
                 });
             }
+        }
+    }
+}
+
+/// `FOLIO_CALL_CAPTURE_CONTROL=<dir>`: the spike's echo test starts and stops
+/// recordings by writing `start`, `stop` or `discard` to `<dir>/command`, so it
+/// needs neither keystrokes nor Accessibility (which a locked screen hides).
+/// The same backend commands the Record page calls; results go to `<dir>/`.
+fn control(app: AppHandle, dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let command = dir.join("command");
+    let say = |what: &str| {
+        let line = format!("{:.1} {what}\n", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64());
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("status")) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    };
+    say("ready");
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let Ok(what) = std::fs::read_to_string(&command) else { continue };
+        let _ = std::fs::remove_file(&command);
+        match what.trim() {
+            "start" => match tauri::async_runtime::block_on(crate::recorder::start_recording(app.clone(), None, None, None)) {
+                Ok(r) => say(&format!("started {}", serde_json::to_string(&r).unwrap_or_default())),
+                Err(e) => say(&format!("start failed: {e}")),
+            },
+            "stop" => {
+                say("stopping");
+                match tauri::async_runtime::block_on(crate::recorder::stop_recording(app.clone(), Some(false), None, None)) {
+                    Ok(t) => {
+                        let _ = std::fs::write(dir.join("transcript.json"), serde_json::to_string_pretty(&t).unwrap_or_default());
+                        say("stopped");
+                    }
+                    Err(e) => say(&format!("stop failed: {e}")),
+                }
+            }
+            "discard" => match tauri::async_runtime::block_on(crate::recorder::discard_recording(app.clone())) {
+                Ok(()) => say("discarded"),
+                Err(e) => say(&format!("discard failed: {e}")),
+            },
+            other => say(&format!("unknown command {other}")),
         }
     }
 }

@@ -48,7 +48,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quit::ask_before_terminating(app.handle());
             #[cfg(feature = "call-capture-spike")]
-            call_capture::at_launch();
+            call_capture::at_launch(app.handle());
             // Last: this shows Folio's window.
             anywhere::start(app.handle());
             Ok(())

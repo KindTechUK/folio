@@ -17,6 +17,13 @@
 //!   over the stretches where you talk (double talk included).
 //!
 //! usage: echo_bench [--pack DIR] [--models DIR] [--turns N] [--out DIR]
+//!
+//! The real (acoustic) test, in two steps around a Folio recording:
+//!   echo_bench --export DIR      near.wav (you), far.wav (the call), turns.json
+//!   echo_bench --analyse DIR --mic REC.wav --raw REC.mic-raw.wav --call REC.call.wav
+//! Play far.wav as the call (tapped) and near.wav as "you" in the room (left
+//! out of the tap), record with Folio, then score the recording like the
+//! simulation. Offsets are found by cross-correlating level envelopes.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -268,6 +275,8 @@ fn main() {
     let mut models = home.join("folio-bench-models");
     let mut turns = 30;
     let mut out_dir = PathBuf::from("out");
+    let (mut export, mut analyse) = (None::<PathBuf>, None::<PathBuf>);
+    let (mut mic_path, mut raw_path, mut call_path) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -275,8 +284,16 @@ fn main() {
             "--models" => models = args.next().unwrap().into(),
             "--turns" => turns = args.next().unwrap().parse().unwrap(),
             "--out" => out_dir = args.next().unwrap().into(),
+            "--export" => export = Some(args.next().unwrap().into()),
+            "--analyse" => analyse = Some(args.next().unwrap().into()),
+            "--mic" => mic_path = Some(args.next().unwrap().into()),
+            "--raw" => raw_path = Some(args.next().unwrap().into()),
+            "--call" => call_path = Some(args.next().unwrap().into()),
             other => panic!("unknown argument {other}"),
         }
+    }
+    if let Some(dir) = analyse {
+        return analyse_recording(&dir, &models, &mic_path.unwrap(), &raw_path.unwrap(), &call_path.unwrap());
     }
     std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -289,6 +306,24 @@ fn main() {
     let near_words: usize = placed.iter().filter(|t| t.near).map(|t| asr_bench::normalize::english().words(&t.text).len()).sum();
     let overlaps = placed.windows(2).filter(|w| w[1].start < w[0].end).count();
     eprintln!("conversation: {secs:.0} s, {turns} turns ({overlaps} overlapping), your words {near_words}, theirs {far_words}");
+    if let Some(dir) = export {
+        std::fs::create_dir_all(&dir).unwrap();
+        let pad = |x: &[f32]| {
+            let mut v = vec![0.0; LEAD_S * SR];
+            v.extend_from_slice(x);
+            v.extend(std::iter::repeat_n(0.0, 3 * SR));
+            v
+        };
+        write_wav(&dir.join("near.wav"), &pad(&you));
+        write_wav(&dir.join("far.wav"), &pad(&them));
+        let t: Vec<serde_json::Value> = placed
+            .iter()
+            .map(|t| serde_json::json!({ "near": t.near, "start": t.start + LEAD_S * SR, "end": t.end + LEAD_S * SR, "text": t.text }))
+            .collect();
+        std::fs::write(dir.join("turns.json"), serde_json::to_string_pretty(&t).unwrap()).unwrap();
+        eprintln!("exported to {}", dir.display());
+        return;
+    }
 
     let mut cfg = EngineConfig::new(&models);
     cfg.num_threads = 4;
@@ -370,5 +405,113 @@ fn main() {
         "rows": rows,
     });
     std::fs::write(out_dir.join("echo_bench.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+}
+
+/// Silence before the conversation in the exported files, so recording is
+/// running before anyone talks.
+const LEAD_S: usize = 6;
+
+/// 10 ms RMS levels.
+fn envelope(x: &[f32]) -> Vec<f64> {
+    x.chunks(160).map(|c| rms(c) as f64).collect()
+}
+
+/// Where `file` starts in `recording` (seconds, `recording` index minus
+/// `file` index), searched over 0..`max_s`, and the correlation there.
+fn offset(file: &[f32], recording: &[f32], max_s: usize) -> (f64, f64) {
+    let (a, b) = (envelope(file), envelope(recording));
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let (ma, mb) = (mean(&a), mean(&b));
+    let mut best = (0usize, f64::MIN);
+    for lag in 0..(max_s * 100).min(b.len()) {
+        let (mut s, mut ea, mut eb) = (0.0, 0.0, 0.0);
+        for i in 0..a.len() {
+            let Some(y) = b.get(i + lag) else { break };
+            let (x, y) = (a[i] - ma, y - mb);
+            s += x * y;
+            ea += x * x;
+            eb += y * y;
+        }
+        let c = s / (ea.sqrt() * eb.sqrt()).max(1e-12);
+        if c > best.1 {
+            best = (lag, c);
+        }
+    }
+    (best.0 as f64 / 100.0, best.1)
+}
+
+fn level_db(x: &[f32], turns: &[Turn], near: bool, only: bool) -> f64 {
+    let mut acc = (0.0f64, 0usize);
+    for (i, s) in x.iter().enumerate() {
+        let t = i as f64 / SR as f64;
+        let mine = talking(turns, near, t, 0.0);
+        let other = talking(turns, !near, t, 0.3);
+        if mine && (!only || !other) {
+            acc.0 += (*s as f64).powi(2);
+            acc.1 += 1;
+        }
+    }
+    10.0 * (acc.0 / acc.1.max(1) as f64).max(1e-12).log10()
+}
+
+fn analyse_recording(dir: &Path, models: &Path, mic: &Path, raw: &Path, call: &Path) {
+    let load = |p: &Path| engine::load_wav_16k_mono(p).expect("16 kHz mono WAV").0;
+    let (near, far) = (load(&dir.join("near.wav")), load(&dir.join("far.wav")));
+    let (mic, raw, call) = (load(mic), load(raw), load(call));
+    let v: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("turns.json")).unwrap()).unwrap();
+    let (far_at, far_c) = offset(&far, &call, 60);
+    let (near_at, near_c) = offset(&near, &raw, 60);
+    let (aec_near_at, aec_c) = offset(&near, &mic, 60);
+    eprintln!("far.wav starts {far_at:.2} s into the call track (r {far_c:.2}); near.wav {near_at:.2} s into the raw mic (r {near_c:.2}), {aec_near_at:.2} s into the recorded mic (r {aec_c:.2})");
+    let shift = |at: f64| (at * SR as f64) as i64;
+    let turns_for = |near_shift: i64| -> Vec<Turn> {
+        v.iter()
+            .map(|t| {
+                let near = t["near"].as_bool().unwrap();
+                let d = if near { near_shift } else { shift(far_at) };
+                Turn {
+                    near,
+                    start: (t["start"].as_i64().unwrap() + d).max(0) as usize,
+                    end: (t["end"].as_i64().unwrap() + d).max(0) as usize,
+                    text: t["text"].as_str().unwrap().to_string(),
+                }
+            })
+            .collect()
+    };
+    let (raw_turns, mic_turns) = (turns_for(shift(near_at)), turns_for(shift(aec_near_at)));
+    // How loud the call is at the microphone, against "you", where each is alone.
+    let echo_db = level_db(&raw, &raw_turns, false, true) - level_db(&raw, &raw_turns, true, true);
+    let after_db = level_db(&mic, &mic_turns, false, true) - level_db(&mic, &mic_turns, true, true);
+    eprintln!("call at the mic vs you: {echo_db:.1} dB raw, {after_db:.1} dB as recorded");
+
+    let mut cfg = EngineConfig::new(models);
+    cfg.num_threads = 4;
+    let engine = SherpaEngine::new(&cfg).expect("engine");
+    let call_segs = transcribe(&engine, &call);
+    let far_ref: Vec<&str> = raw_turns.iter().filter(|t| !t.near).map(|t| t.text.as_str()).collect();
+    let call_text: Vec<String> = words(&call_segs).into_iter().map(|w| w.2).collect();
+    let (call_wer, _) = wer(&far_ref.join(" "), &call_text.join(" "));
+    eprintln!("call track WER {:.1}%", 100.0 * call_wer);
+    let mut rows = Vec::new();
+    for (variant, audio, turns) in [("raw", &raw, &raw_turns), ("as recorded", &mic, &mic_turns)] {
+        let segs = transcribe(&engine, audio);
+        let row = score("acoustic", variant, &segs, &call_segs, turns, 0.2, None);
+        eprintln!("{variant:22} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}%", row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct);
+        rows.push(row);
+        let (mut m, mut c) = (segs.clone(), call_segs.clone());
+        let removed = dedup::remove_echoes(&mut m, &mut c);
+        let mut row = score("acoustic", &format!("{variant}+dedup"), &m, &c, turns, 0.2, None);
+        row.removed_mic = removed.mic_words;
+        row.removed_call = removed.call_words;
+        eprintln!("{:22} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% (removed mic {}, call {})", format!("{variant}+dedup"), row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, removed.mic_words, removed.call_words);
+        rows.push(row);
+    }
+    let report = serde_json::json!({
+        "far_offset_s": far_at, "far_r": far_c, "near_offset_raw_s": near_at, "near_r": near_c,
+        "near_offset_recorded_s": aec_near_at, "recorded_r": aec_c,
+        "call_vs_you_at_mic_db_raw": echo_db, "call_vs_you_at_mic_db_recorded": after_db,
+        "call_track_wer_pct": 100.0 * call_wer, "rows": rows,
+    });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }
