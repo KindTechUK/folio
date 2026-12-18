@@ -729,11 +729,6 @@ td {
   white-space: nowrap;
 }
 
-/* The badge sits among the header's items; a failure's line goes under them all. */
-.save-status {
-  display: contents;
-}
-
 /* As wide as its widest routine state, under an invisible copy of it, so the
    header's buttons don't wrap and unwrap as each autosave comes and goes. */
 .save-badge {
@@ -779,8 +774,8 @@ td {
   color: var(--danger);
 }
 
+/* Under the title and actions, the header's full width. */
 .save-error {
-  order: 1;
   flex: 1 1 100%;
   margin: 0;
   color: var(--danger);

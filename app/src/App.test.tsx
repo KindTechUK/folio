@@ -373,7 +373,7 @@ describe("App import flow", () => {
     render(<App />);
     await importAndCreate();
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
   });
 
   it("announces a failed local save to screen readers", async () => {
@@ -1020,7 +1020,7 @@ describe("Record", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Record/ }));
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
     expect(screen.getByRole("heading", { name: "interview" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start recording" })).not.toBeInTheDocument();
   });
@@ -1202,7 +1202,7 @@ describe("Record", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Stop and create transcript" }));
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
     expect(invokeMock).not.toHaveBeenCalledWith("forget_recording_notes", expect.anything());
 
     saveSession = () => Promise.resolve();

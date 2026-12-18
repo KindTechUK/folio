@@ -118,7 +118,11 @@ const BADGE_LABELS: Record<SaveStatus, string> = { ...SAVE_LABELS, error: "Not s
 // buttons stay put as autosave comes and goes.
 function SaveBadge({ status, at }: { status: SaveStatus; at: string | null }) {
   return (
-    <span className={`save-badge save-badge-${status}`} data-widest={`${SAVE_LABELS.saved} · 00:00`}>
+    <span
+      className={`save-badge save-badge-${status}`}
+      data-testid="save-status"
+      data-widest={`${SAVE_LABELS.saved} · 00:00`}
+    >
       <span className="save-badge-label">
         {status === "saved" && <CheckIcon />}
         <span>
@@ -1190,17 +1194,13 @@ export default function App() {
               <h1 title={transcriptTitle}>{transcriptTitle}</h1>
               <div className="draft-meta">Draft transcript</div>
             </div>
-            {/* Beside the header's actions, where you look before leaving. A failure
-                says what happens next on a line of its own. Screen readers hear
-                failures from SaveAnnouncer. */}
-            <div className="save-status" data-testid="save-status">
+            {/* The save badge leads the header's actions, where you look before
+                leaving, and wraps with them. */}
+            <div className="draft-header-actions">
               <SaveBadge
                 status={saveStatus}
                 at={savedAt && savedAt.id === currentSessionMeta?.id ? savedAt.at : null}
               />
-              {saveStatus === "error" && <p className="save-error">{SAVE_LABELS.error}</p>}
-            </div>
-            <div className="draft-header-actions">
               {currentSessionMeta?.ownRecording && !audioProblem && (
                 <Button onClick={() => void recordMore()}>
                   <MicrophoneIcon /> Record more
@@ -1215,6 +1215,13 @@ export default function App() {
                 Delete transcript and audio
               </Button>
             </div>
+            {/* A failure says what happens next on a line of its own, under the
+                title and actions. Screen readers hear it from SaveAnnouncer. */}
+            {saveStatus === "error" && (
+              <p className="save-error" data-testid="save-error">
+                {SAVE_LABELS.error}
+              </p>
+            )}
           </header>
         ) : (
           <header className="page-header">
