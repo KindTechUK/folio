@@ -1,9 +1,12 @@
 //! Quitting while Folio records: it asks first.
 //!
-//! Closing the window, ⌘Q, Quit in the Dock and logging out all come through
-//! [`ask_first`]. While a recording is running (or Stop is still turning it into
-//! a transcript), Folio stays open and the app shows its "Stop recording and
-//! quit?" dialog, which ends in [`quit_app`] or [`quit_now`].
+//! ⌘Q, Quit in the Dock and logging out all come through [`ask_first`], as does
+//! closing the window on Linux. On Windows and macOS closing it while recording
+//! only hides it ([`crate::anywhere`]), and Quit in the menu of Folio's icon asks.
+//!
+//! While a recording is running (or Stop is still turning it into a transcript),
+//! Folio stays open and the app shows its "Stop recording and quit?" dialog,
+//! which ends in [`quit_app`] or [`quit_now`].
 
 use tauri::{AppHandle, Emitter};
 
@@ -83,6 +86,6 @@ pub(crate) fn ask_before_terminating(app: &AppHandle) {
         }
     };
     if !added {
-        eprintln!("Folio can't ask before ⌘Q while recording; closing the window still asks.");
+        eprintln!("Folio can't ask before ⌘Q while recording; Quit in the menu bar still asks.");
     }
 }

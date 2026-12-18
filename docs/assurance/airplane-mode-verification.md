@@ -27,8 +27,8 @@ bash scripts/check-no-network.sh
 ```
 
 Expected: it prints `PASS` and exits `0`. It runs `cargo tree -e normal` over
-`app/src-tauri` (default **and** `--features hardened`), over `engine`, and over
-`modelpack`, and fails if any of these crate names appear as a linked
+`app/src-tauri` (default **and** `--features hardened`, each for Windows, macOS and
+Linux, whichever it runs on), over `engine`, and over `modelpack`, and fails if any of these crate names appear as a linked
 dependency:
 
 > HTTP / WebSocket clients: `reqwest`, `hyper`, `hyper-util`, `h2`, `ureq`,
@@ -43,8 +43,8 @@ dependency:
 To inspect the full graph manually:
 
 ```sh
-cargo tree --manifest-path app/src-tauri/Cargo.toml -e normal | less
-cargo tree --manifest-path app/src-tauri/Cargo.toml -e normal --features hardened | less
+cargo tree --manifest-path app/src-tauri/Cargo.toml -e normal --target x86_64-pc-windows-msvc | less
+cargo tree --manifest-path app/src-tauri/Cargo.toml -e normal --features hardened --target x86_64-pc-windows-msvc | less
 cargo tree --manifest-path engine/Cargo.toml -e normal | less
 cargo tree --manifest-path modelpack/Cargo.toml -e normal | less
 ```
@@ -60,8 +60,12 @@ via the `scripts/check-no-network.sh` script above.
 (`tauri-plugin-http`, `reqwest`), URL/YouTube ingestion, and cloud summaries.
 None are present. The app's `Cargo.toml` links **only**
 `tauri` (with `protocol-asset`), `tauri-plugin-dialog`, `tauri-plugin-fs`, the
-in-process `engine`, and `modelpack` — confirm by reading
-`app/src-tauri/Cargo.toml`.
+in-process `engine`, and `modelpack`, plus, for recording without opening Folio on
+Windows and macOS, tauri's `tray-icon` feature, `tauri-plugin-global-shortcut`,
+`tauri-plugin-autostart`, `tauri-plugin-notification` (macOS) and
+`tauri-winrt-notification` and `tauri-plugin-single-instance` (Windows). None of
+these opens a network connection: notifications are handed to the operating system
+on the same computer. Confirm by reading `app/src-tauri/Cargo.toml`.
 
 ### Scope note (build-time vs runtime)
 
@@ -99,7 +103,12 @@ in `app/src-tauri/tauri.conf.json`:
   capability** — Tauri v2 exposes none without the `http` plugin, which this app
   omits.
 
-A reviewer can read both files directly; they are short and self-describing.
+- **The second window**, a small tab on the edge of the screen while recording, has a
+  capability of its own (`app/src-tauri/capabilities/indicator.json`) that grants only
+  listening for and sending events inside the app. The same Content Security Policy
+  applies to it.
+
+A reviewer can read these files directly; they are short and self-describing.
 
 ---
 

@@ -37,6 +37,7 @@ modelpack = { path = "../../modelpack" }
 #   tauri-plugin-http, tauri-plugin-updater, tauri-plugin-aptabase,
 #   tauri-plugin-deep-link, and any HTTP client (reqwest/ureq/hyper/isahc/surf).
 # scripts/check-no-network.sh (run by .github/workflows/ci.yml) enforces this.
+# The plugins that only Windows and macOS use are further down.
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
@@ -59,6 +60,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # "This computer" card: memory size and processor name. Network-free.
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 
+# Recording without opening Folio (src/anywhere/): the tray or menu bar icon, the
+# shortcut that works in any app, and opening at login. Windows and macOS only;
+# the Linux build has none of these. All network-free: each was checked with
+# scripts/check-no-network.sh when it was added.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+
 [features]
 # Both are network-free. Release builds set `hardened` (release.yml); it is
 # reserved to compile OUT any future optional networked feature. The CI gate
@@ -79,13 +89,45 @@ windows = { version = "0.62", features = [
   "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
 ] }
+# Notifications with buttons ("Open Folio", "Open transcript"), which
+# tauri-plugin-notification doesn't offer on Windows. This is the crate that
+# plugin itself uses there. Network-free.
+tauri-winrt-notification = "0.8"
+# Folio can now run with its window closed, so opening it again from the Start
+# menu shows the one already running. A second copy would offer to recover, or
+# delete, the recording the first is still making. Network-free.
+tauri-plugin-single-instance = "2"
 
+# Notifications (src/anywhere/notices.rs). Network-free.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri-plugin-notification = "2"
 # Reading whether the default microphone is built in (src/microphone.rs). The
 # same Core Audio bindings cpal already uses, so nothing new is built.
-[target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 # Keeping the Mac awake while recording (src/keep_awake.rs). The same objc2
 # crates Tauri already uses, so nothing new is built.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSAttributedString", "NSDictionary", "NSGeometry", "NSProcessInfo", "NSRange", "NSString", "NSObject", "NSValue"] }
+# The time beside Folio's icon in the menu bar, and the tab on the edge of the
+# screen (src/anywhere/desktop/). Already in the tree through Tauri.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "NSAccessibilityProtocols",
+  "NSAttributedString",
+  "NSButton",
+  "NSColor",
+  "NSControl",
+  "NSFont",
+  "NSFontDescriptor",
+  "NSGraphics",
+  "NSPanel",
+  "NSResponder",
+  "NSScreen",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSView",
+  "NSWindow",
+] }

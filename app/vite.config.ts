@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 // which re-exports modelpack.ts -> node:crypto and would break the browser build.
 const coreSrc = fileURLToPath(new URL("../core/src", import.meta.url));
 
+const page = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+
 // Core's relative imports are written with a `.js` suffix (NodeNext style) but the
 // files on disk are `.ts`. This plugin rewrites those `.js` specifiers to `.ts` for
 // anything resolved under core/src.
@@ -56,6 +58,13 @@ export default defineConfig({
     // Keep the bundle inspectable for the assurance pack.
     target: "es2021",
     sourcemap: true,
+    rollupOptions: {
+      input: {
+        main: page("index.html"),
+        // The tab on the edge of the screen while recording: a window of its own.
+        indicator: page("indicator.html"),
+      },
+    },
   },
   test: {
     environment: "jsdom",

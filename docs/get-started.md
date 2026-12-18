@@ -133,6 +133,32 @@ find them later under **Transcripts**.
 2. Make another short recording, as in step 3. It works just the same.
 3. Turn **Wi-Fi** back on.
 
+## Recording without opening Folio
+
+While Folio is running, you can start, pause and stop a recording from whatever app you're in.
+
+- **The Folio icon.** On Windows it's in the taskbar corner, by the clock (click the **^** there
+  if you can't see it). On a Mac it's in the menu bar at the top of the screen. If the menu bar is
+  full, macOS may hide it behind a **«** at the left of the icons there: click the **«** to show
+  it. Click the Folio icon, then **Start recording**. While Folio records, the icon shows a red
+  dot, and the time is in its menu.
+- **The shortcut.** Press **Ctrl+Alt+R** on Windows, or **Control-Option-R** on a Mac, to start
+  recording. Press it again to stop and create the transcript.
+- **The tab on the edge of the screen.** It's there while Folio records and you're in another
+  app. Click it to pause, to stop, or to go back to Folio.
+
+Tell everyone present that you are recording, as you would with Folio open.
+
+You can close Folio's window while it records: the recording carries on, and Folio tells you so.
+Choosing **Quit Folio…** asks first.
+
+To change the shortcut, or to have Folio open when you sign in, go to **Models & settings** and
+find **Recording from anywhere**. If another app already uses the shortcut, Folio says so there.
+On Windows, closing the window when you're not recording quits Folio, unless you choose to keep
+it in the tray.
+
+This isn't available on Linux.
+
 ## Updating Folio
 
 Folio keeps its speech model when you update it, so the smaller app-only installer is enough:

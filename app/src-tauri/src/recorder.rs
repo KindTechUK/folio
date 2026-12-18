@@ -1441,12 +1441,14 @@ impl Processor {
         self.since_level += samples.len();
         if self.since_level >= LEVEL_EVERY {
             let rms = (self.level_acc / self.since_level as f64).sqrt() as f32;
+            let elapsed_s = seconds(self.file.written());
+            crate::anywhere::elapsed(&self.app, elapsed_s);
             let _ = self.app.emit(
                 "record-level",
                 Level {
                     level: (rms * 4.0).min(1.0),
                     speaking: self.vad.speaking(),
-                    elapsed_s: seconds(self.file.written()),
+                    elapsed_s,
                     backlog_s: seconds(self.backlog.load(Ordering::Relaxed)),
                     record_backlog_s: seconds(self.record_backlog.load(Ordering::Relaxed)),
                 },
@@ -1587,8 +1589,11 @@ fn decode_thread(
     (model_failed, log)
 }
 
+/// How a recording is named, from when it started.
+pub(crate) const NAME_FORMAT: &str = "Recording %Y-%m-%d %H-%M-%S";
+
 fn local_name() -> String {
-    chrono::Local::now().format("Recording %Y-%m-%d %H-%M-%S").to_string()
+    chrono::Local::now().format(NAME_FORMAT).to_string()
 }
 
 /// What a recording writes to, and what it already holds if it is picked up
@@ -1657,7 +1662,8 @@ pub async fn start_recording(
     add_to: Option<String>,
 ) -> Result<StartedRecording, String> {
     let library = crate::library::library_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let outside = app.clone();
+    let started = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RecorderState>();
         if state.active.lock().unwrap().is_some() {
             return Err("A recording is already in progress.".to_string());
@@ -1765,7 +1771,13 @@ pub async fn start_recording(
         })
     })
     .await
-    .map_err(|e| format!("recording task failed: {e}"))?
+    .map_err(|e| format!("recording task failed: {e}"))
+    .flatten();
+    match &started {
+        Ok(recording) => crate::anywhere::recording_started(&outside, &recording.audio_path),
+        Err(_) => crate::anywhere::start_failed(&outside),
+    }
+    started
 }
 
 fn send_control(app: &AppHandle, msg: Control) -> Result<(), String> {
@@ -1777,12 +1789,16 @@ fn send_control(app: &AppHandle, msg: Control) -> Result<(), String> {
 
 #[tauri::command]
 pub fn pause_recording(app: AppHandle) -> Result<(), String> {
-    send_control(&app, Control::Pause)
+    send_control(&app, Control::Pause)?;
+    crate::anywhere::paused(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn resume_recording(app: AppHandle) -> Result<(), String> {
-    send_control(&app, Control::Resume)
+    send_control(&app, Control::Resume)?;
+    crate::anywhere::resumed(&app);
+    Ok(())
 }
 
 struct Finished {
@@ -1874,7 +1890,9 @@ pub async fn stop_recording(
     num_speakers: Option<u32>,
     earlier: Option<EarlierTranscript>,
 ) -> Result<RecordedTranscript, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let outside = app.clone();
+    crate::anywhere::finishing(&outside);
+    let stopped = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<RecorderState>();
         let _finishing = Finishing::begin(&state);
         let done = finish(&app, false)?;
@@ -1908,7 +1926,12 @@ pub async fn stop_recording(
         Ok(RecordedTranscript::new(transcript, &done.path, done.joins))
     })
     .await
-    .map_err(|e| format!("recording task failed: {e}"))?
+    .map_err(|e| format!("recording task failed: {e}"))
+    .flatten();
+    if stopped.is_err() {
+        crate::anywhere::finish_failed(&outside);
+    }
+    stopped
 }
 
 /// Diarize the whole recording and attach speakers to the record's pieces.
@@ -2031,6 +2054,7 @@ pub async fn discard_recording(app: AppHandle) -> Result<(), String> {
     let library = crate::library::library_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut done = finish(&app, true)?;
+        crate::anywhere::discarded(&app);
         // Closed first: it is cut back or deleted with the rest.
         drop(done.log.take());
         match &done.resumed {

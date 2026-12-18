@@ -6,6 +6,8 @@ import { loadTranscript } from "@core/editor";
 const invokeMock = vi.fn();
 const openMock = vi.fn();
 const listenMock = vi.fn();
+// What the page tells the backend.
+const emitMock = vi.fn((..._args: unknown[]) => Promise.resolve());
 let deleteTranscriptReport: { deleted: string[]; failed: unknown[] };
 let pickRecording: () => Promise<unknown>;
 let saveSession: () => Promise<unknown>;
@@ -34,6 +36,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (...args: unknown[]) => listenMock(...args),
+  emit: (...args: unknown[]) => emitMock(...args),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openMock(...args),
@@ -98,6 +101,7 @@ beforeEach(() => {
   invokeMock.mockReset();
   openMock.mockReset();
   listenMock.mockReset();
+  emitMock.mockClear();
   openMock.mockResolvedValue("/recordings/interview.wav");
   handlers = {};
   listenMock.mockImplementation((name: string, handler: (event: { payload: unknown }) => void) => {
@@ -1575,6 +1579,91 @@ describe("Quitting while recording", () => {
 
     expect(called("quit_now")).toHaveLength(1);
     expect(called("quit_app")).toHaveLength(0);
+  });
+});
+
+describe("Recording without opening Folio", () => {
+  it("opens Record and starts when asked to from the tray", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "start");
+
+    expect(await screen.findByText("Recording")).toBeInTheDocument();
+    expect(called("start_recording")).toHaveLength(1);
+  });
+
+  it("stops and saves the transcript when asked to from the tray", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+    emit("tray-command", "start");
+    await screen.findByText("Recording");
+
+    emit("tray-command", "stop");
+
+    await waitFor(() => expect(called("save_session")).toHaveLength(1));
+    const order = invokeMock.mock.calls
+      .map(([command]) => command)
+      .filter((c) => ["start_recording", "stop_recording", "save_session"].includes(c));
+    expect(order).toEqual(["start_recording", "stop_recording", "save_session"]);
+  });
+
+  it("tells the backend once it listens, so a Start chosen before then isn't lost", async () => {
+    let listening = false;
+    emitMock.mockImplementation((name) => {
+      if (name === "page-ready") listening = "tray-command" in handlers;
+      return Promise.resolve();
+    });
+    render(<App />);
+
+    await waitFor(() => expect(emitMock).toHaveBeenCalledWith("page-ready"));
+    expect(listening).toBe(true);
+  });
+
+  it("doesn't start when Stop is asked for before the recording could begin", async () => {
+    // Opened at login: the speech model is still being looked for.
+    const commands = invokeMock.getMockImplementation()!;
+    let modelsListed = () => {};
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "list_model_packs"
+        ? new Promise((resolve) => {
+            modelsListed = () => resolve(modelPacks);
+          })
+        : commands(command, args),
+    );
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "start");
+    emit("tray-command", "stop");
+    await act(async () => modelsListed());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    expect(called("start_recording")).toHaveLength(0);
+  });
+
+  it("says when it can't start a recording asked for from elsewhere", async () => {
+    modelPacks = [];
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "start");
+
+    await waitFor(() => expect(emitMock).toHaveBeenCalledWith("start-declined"));
+    expect(called("start_recording")).toHaveLength(0);
+  });
+
+  it("opens the transcript a notification is about", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("open-transcript", "second");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("audio")).toHaveAttribute("src", "asset:///recordings/second.wav"),
+    );
+    expect(called("load_session")).toEqual([["load_session", { id: "second" }]]);
   });
 });
 

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button, Chip } from "./ui";
 import { ThisComputer } from "./Device";
+import RecordFromAnywhere from "./RecordFromAnywhere";
 import { basename } from "./session";
 import type { DeviceProfile } from "./Device";
 
@@ -352,6 +353,8 @@ export default function Models({
         {speakerJob && !speakerJob.outcome && <Progress job={speakerJob} />}
         {speakerJob && <Refused job={speakerJob} />}
       </section>
+
+      <RecordFromAnywhere />
 
       {device && <ThisComputer device={device} />}
 

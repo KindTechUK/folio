@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "indicator",
+  "description": "The tab on the edge of the screen while recording (app/indicator.html). It listens to the recording's events and sends back the button that was chosen; nothing else. No dialogs, no files, no window controls, no network.",
+  "windows": ["indicator"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit"
+  ]
+}

@@ -17,7 +17,9 @@
         "height": 720,
         "minWidth": 760,
         "minHeight": 520,
-        "zoomHotkeysEnabled": true
+        "zoomHotkeysEnabled": true,
+        "visible": false,
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {
