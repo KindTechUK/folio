@@ -138,8 +138,10 @@ find them later under **Transcripts**.
 While Folio is running, you can start, pause and stop a recording from whatever app you're in.
 
 - **The Folio icon.** On Windows it's in the taskbar corner, by the clock (click the **^** there
-  if you can't see it). On a Mac it's in the menu bar at the top of the screen. Click it, then
-  **Start recording**. While Folio records, the icon shows a red dot, and the time is in its menu.
+  if you can't see it). On a Mac it's in the menu bar at the top of the screen. If the menu bar is
+  full, macOS may hide it behind a **«** at the left of the icons there: click the **«** to show
+  it. Click the Folio icon, then **Start recording**. While Folio records, the icon shows a red
+  dot, and the time is in its menu.
 - **The shortcut.** Press **Ctrl+Alt+R** on Windows, or **Control-Option-R** on a Mac, to start
   recording. Press it again to stop and create the transcript.
 - **The tab on the edge of the screen.** It's there while Folio records and you're in another
