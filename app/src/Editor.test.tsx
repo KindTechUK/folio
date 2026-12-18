@@ -620,22 +620,28 @@ describe("Editor paragraphs", () => {
       "We will write today.",
     ]);
     expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
+    // Not yet: VoiceOver would drop it, reading the newly focused paragraph instead.
+    expect(announced()).toBe("");
     aSecondLater();
     expect(announced()).toBe("Split into paragraphs 2 and 3");
   });
 
-  it("says what changed only once focus has moved, so VoiceOver doesn't drop it", () => {
+  it("waits again if focus moves before it has spoken", () => {
     vi.useFakeTimers();
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
-    screen.getAllByTestId("paragraph")[1]!.focus();
-    press("Enter");
 
-    splitBefore("Edit paragraph 2", "So the");
+    joinRow(1);
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    press("ArrowUp");
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
 
-    expect(document.activeElement).toBe(screen.getAllByTestId("paragraph")[2]);
     expect(announced()).toBe("");
     aSecondLater();
-    expect(announced()).toBe("Split into paragraphs 2 and 3");
+    expect(announced()).toBe("Joined paragraphs 2 and 3");
   });
 
   it("says every change made before it could speak, not only the last", () => {
@@ -708,9 +714,7 @@ describe("Editor paragraphs", () => {
   it("Enter on Join joins a paragraph with the next and keeps focus on its text", () => {
     vi.useFakeTimers();
     render(<Harness onState={capture} diarized={false} transcript={PARAS} />);
-    const rows = within(screen.getByRole("grid")).getAllByRole("row");
-    within(rows[0]!).getByRole("gridcell", { name: "Join with the next paragraph" }).focus();
-    press("Enter");
+    joinRow(0);
 
     expect(paragraphTexts()).toEqual([
       "The witness arrived late. She paid the deposit in March. So the next step is a letter.",

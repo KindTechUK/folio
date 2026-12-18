@@ -485,8 +485,6 @@ export default function Editor({
       focusWanted.current = { ...cell, row: cell.row - 1, kept: cellEl(cell) };
     }
     setMenuRow(null);
-    // Undo and redo move focus too, so what is still unsaid waits for that.
-    sayUnsaidLater();
     step?.();
   }
 
@@ -1024,6 +1022,8 @@ export default function Editor({
           onKeyDown={onGridKeyDown}
           onFocus={(e) => {
             setGridFocused(true);
+            // Whatever moved focus, what is still unsaid waits for it to be read.
+            if (unsaid.current.length > 0) sayUnsaidLater();
             // An open editor's focus counts as its cell's.
             const at = e.target.closest<HTMLElement>("[data-cell]")?.dataset.cell;
             if (at) setTabStop(parseCell(at));
