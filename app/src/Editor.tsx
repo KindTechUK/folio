@@ -118,9 +118,7 @@ const SPEAKER_COLOURS = ["#2B5C9E", "#8A6300", "#881848", "#504810", "#C04060", 
  */
 function speakerColour(id: string): string | null {
   if (id === UNKNOWN_SPEAKER) return null;
-  const n = /(\d+)$/.exec(id);
-  let i = n ? Number(n[1]) : 0;
-  if (!n) for (const c of id) i += c.charCodeAt(0);
+  const i = Number(/(\d+)$/.exec(id)?.[1] ?? 0);
   return SPEAKER_COLOURS[i % SPEAKER_COLOURS.length]!;
 }
 
@@ -286,6 +284,17 @@ export default function Editor({
   const noun = diarized ? "sentence" : "paragraph";
   const rowStarts = rows.map((r) => sentenceStarts.get(r[0]!.id) ?? 0);
   const lastRow = rows.length - 1;
+  /** Whether each row starts a turn: a new speaker, or recording picked up again. */
+  const turnStarts = useMemo(
+    () =>
+      rows.map(
+        (run, row) =>
+          row === 0 ||
+          run[0]!.resumedAt !== undefined ||
+          speakerOf(rows[row - 1]![0]!) !== speakerOf(run[0]!),
+      ),
+    [rows],
+  );
   const textCol = diarized ? 2 : 1;
   /** Whether a paragraph can be joined with the next: not across where recording was picked up again. */
   const canJoin = (row: number): boolean =>
@@ -715,29 +724,14 @@ export default function Editor({
   }
 
   /** With speaker labels: who said the row's sentence, and the menu to change it. */
-  /** Whether a row starts a turn: a new speaker, or recording picked up again. */
-  function turnStartsAt(row: number): boolean {
-    return (
-      row === 0 ||
-      rows[row]![0]!.resumedAt !== undefined ||
-      speakerOf(rows[row - 1]![0]!) !== speakerOf(rows[row]![0]!)
-    );
-  }
-
-  /** Whether a row is the last of its turn. */
-  function turnEndsAt(row: number): boolean {
-    return row === lastRow || turnStartsAt(row + 1);
-  }
-
-  function renderSpeakerCell(row: number): JSX.Element {
+  function renderSpeakerCell(row: number, turnEnd: boolean): JSX.Element {
     const speaker = speakerOf(rows[row]![0]!);
     const name = displayName(state, speaker);
     const colour = speakerColour(speaker);
     // The name shows as a chip where a turn starts, and where recording was
     // picked up again. A rail in the speaker's colour runs down the turn's
     // later sentences, whose names show when their row is pointed at or focused.
-    const turnStart = turnStartsAt(row);
-    const turnEnd = turnEndsAt(row);
+    const turnStart = turnStarts[row]!;
     const chipClass = colour ? "spk" : "spk spk-unknown";
     return (
       <div role="gridcell" className="grid-cell grid-speaker">
@@ -748,8 +742,6 @@ export default function Editor({
             style={colour ? { borderColor: colour } : undefined}
           />
         )}
-        {/* The chip's height, not the row's: its menu opens under the chip, and
-            a rename box covers the rail. */}
         <div className="spk-anchor">
           {renamingRow === row ? (
             <SpeakerRenameInput
@@ -1078,6 +1070,7 @@ export default function Editor({
             // The line where recording was picked up again, above what was said
             // next. Arrow keys pass over it; the text below is described by it.
             const line = joinLabel(run[0]!);
+            const turnEnd = row === lastRow || turnStarts[row + 1]!;
             return (
               <Fragment key={id}>
               {line && (
@@ -1089,13 +1082,7 @@ export default function Editor({
               )}
               <div
                 role="row"
-                className={
-                  !diarized
-                    ? "grid-row"
-                    : turnEndsAt(row)
-                      ? "grid-row speaker-row"
-                      : "grid-row speaker-row in-turn"
-                }
+                className={diarized ? `grid-row speaker-row${turnEnd ? "" : " in-turn"}` : "grid-row"}
                 aria-rowindex={row + 1}
               >
                 {/* Named by its text, not aria-label: VoiceOver reads both, so the
@@ -1112,7 +1099,7 @@ export default function Editor({
                   {mmss(start)}
                   <span className="sr-only">, play from here</span>
                 </div>
-                {diarized && renderSpeakerCell(row)}
+                {diarized && renderSpeakerCell(row, turnEnd)}
                 <div
                   role="gridcell"
                   className="grid-cell paragraph"

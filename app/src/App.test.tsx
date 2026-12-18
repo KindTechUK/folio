@@ -477,10 +477,7 @@ describe("App import flow", () => {
 
     // Later, so the time shown can only come from the edit's save.
     vi.setSystemTime(new Date(2026, 11, 18, 16, 7));
-    fireEvent.doubleClick(screen.getByTestId("paragraph"));
-    const editor = screen.getByTestId("edit-sent-0");
-    fireEvent.change(editor, { target: { value: "The corrected transcript." } });
-    fireEvent.blur(editor);
+    correctTo("The corrected transcript.");
 
     await waitFor(
       () => expect(screen.getByTestId("save-status")).toHaveTextContent("Saved locally · 16:07"),
