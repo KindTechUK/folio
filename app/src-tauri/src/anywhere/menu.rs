@@ -56,8 +56,9 @@ pub fn tray_menu(state: &MenuState) -> Vec<MenuEntry> {
 }
 
 /// What right-clicking Folio's button in the taskbar (Windows) or its icon in
-/// the Dock (Mac) offers, above the system's own items. The Mac's follow the
-/// menu bar menu, time included. Windows lists these as tasks, which can't be
+/// the Dock (Mac) offers, above the system's own items. Recording and importing
+/// are kept apart by a line: Start works with Folio's window closed, and Import
+/// brings it up. The Mac's follow the menu bar menu, time included. Windows lists these as tasks, which can't be
 /// greyed out and are kept until Folio changes them, so there is no time, and
 /// nothing while the transcript is being made: nothing can be started then.
 pub fn quick_actions(phase: Phase, elapsed_s: u64, os: Os) -> Vec<MenuEntry> {
@@ -70,9 +71,11 @@ pub fn quick_actions(phase: Phase, elapsed_s: u64, os: Os) -> Vec<MenuEntry> {
     let stop = || command("stop", "Stop and create transcript");
     match (os, phase) {
         (Os::Linux, _) => vec![],
-        (_, Phase::Idle | Phase::Saved) => {
-            vec![command("start", "Start recording"), command("import", "Import recordings…")]
-        }
+        (_, Phase::Idle | Phase::Saved) => vec![
+            command("start", "Start recording"),
+            MenuEntry::Separator,
+            command("import", "Import recordings…"),
+        ],
         (Os::Windows, Phase::Recording) => vec![command("pause", "Pause recording"), stop()],
         (Os::Windows, Phase::Paused) => vec![command("resume", "Resume recording"), stop()],
         (Os::Windows, Phase::Finishing) => vec![],
@@ -130,7 +133,11 @@ mod tests {
     fn quick_actions_in_the_taskbar() {
         assert_eq!(
             quick(Phase::Idle, Os::Windows),
-            [command("start", "Start recording"), command("import", "Import recordings…")]
+            [
+                command("start", "Start recording"),
+                MenuEntry::Separator,
+                command("import", "Import recordings…"),
+            ]
         );
         assert_eq!(
             quick(Phase::Recording, Os::Windows),
@@ -147,7 +154,11 @@ mod tests {
     fn quick_actions_in_the_dock() {
         assert_eq!(
             quick(Phase::Idle, Os::Mac),
-            [command("start", "Start recording"), command("import", "Import recordings…")]
+            [
+                command("start", "Start recording"),
+                MenuEntry::Separator,
+                command("import", "Import recordings…"),
+            ]
         );
         assert_eq!(
             quick(Phase::Recording, Os::Mac),

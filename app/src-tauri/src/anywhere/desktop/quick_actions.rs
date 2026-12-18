@@ -41,12 +41,15 @@ mod jump_list {
 
     use tauri::AppHandle;
     use windows::core::{Interface, Result, HSTRING, PWSTR};
-    use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
+    use windows::Win32::Foundation::VARIANT_TRUE;
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_AppUserModel_IsDestListSeparator, PKEY_Title,
+    };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
-    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::System::Variant::{VT_BOOL, VT_LPWSTR};
     use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
@@ -139,16 +142,37 @@ mod jump_list {
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
             let mut any = false;
             for entry in tasks {
-                let MenuEntry::Command { command, label, .. } = entry else { continue };
-                let Some(arg) = task_arg(command) else { continue };
-                collection.AddObject(&task(exe, arg, label)?)?;
-                any = true;
+                match entry {
+                    MenuEntry::Command { command, label, .. } => {
+                        let Some(arg) = task_arg(command) else { continue };
+                        collection.AddObject(&task(exe, arg, label)?)?;
+                        any = true;
+                    }
+                    MenuEntry::Separator => collection.AddObject(&separator()?)?,
+                    // Windows can't grey a task out, so there are none.
+                    MenuEntry::Status(_) => {}
+                }
             }
             // With none, the list is left without Folio's section.
             if any {
                 list.AddUserTasks(&collection.cast::<IObjectArray>()?)?;
             }
             Ok(())
+        }
+    }
+
+    /// A line between tasks: a link that says it is one.
+    unsafe fn separator() -> Result<IShellLinkW> {
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let mut value = PROPVARIANT::default();
+            let inner = &mut value.Anonymous.Anonymous;
+            inner.vt = VT_BOOL;
+            inner.Anonymous.boolVal = VARIANT_TRUE;
+            let store: IPropertyStore = link.cast()?;
+            store.SetValue(&PKEY_AppUserModel_IsDestListSeparator, &value)?;
+            store.Commit()?;
+            Ok(link)
         }
     }
 
