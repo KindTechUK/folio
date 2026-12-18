@@ -175,6 +175,11 @@ would need a new runtime path.
 
 ## S8: Call capture (deferred to P4)
 
+> **Result: provisional go** (Mac: a simulation and an acoustic run through the laptop speakers; the Teams
+> call test on the Mac and the Windows laptop is still to run): see [`s8-call-capture.md`](s8-call-capture.md).
+> Prototype: `app/src-tauri/src/call_capture/` behind the `call-capture-spike` feature. Harness:
+> `spikes/s8-call-capture/`.
+
 On Windows, WASAPI **endpoint loopback** of the device the call app is actually rendering to, kept as a
 separate channel from the mic, with silence gaps padded; acoustic echo cancellation only when the output is
 not headphones. On macOS, a CoreAudio process tap. (Process loopback in EXCLUDE mode was the first idea, but
