@@ -33,6 +33,7 @@ const SMALL_MATCH: f32 = 0.45;
 /// `spans` with labels that sound alike joined (see [`SAME_VOICE`] and
 /// [`SMALL_MATCH`]): a joined label takes the name of the one it joins, so the
 /// names that are left may have gaps ([`number_by_first_word`] closes them).
+/// `spans` are in order of start, as [`crate::Diarizer::diarize`] gives them.
 /// `voiceprints` holds each label's average voiceprint; a label without one is
 /// left as it is.
 pub fn tidy_labels(spans: &[SpeakerSpan], voiceprints: &BTreeMap<String, Vec<f32>>) -> Vec<SpeakerSpan> {
@@ -126,15 +127,31 @@ fn talk(spans: &[SpeakerSpan], label: &str) -> f64 {
 }
 
 /// Relabel `from` as `into`; `into`'s voiceprint becomes the two weighted by speech.
-fn join(spans: &mut [SpeakerSpan], prints: &mut BTreeMap<String, Vec<f32>>, from: &str, into: &str) {
+/// Where `from` and `into` were heard at once, their spans become one, so that
+/// speech counts once (in [`talk`], and when a continued recording matches its
+/// voices to the earlier speakers). `spans` stay in order of start.
+fn join(spans: &mut Vec<SpeakerSpan>, prints: &mut BTreeMap<String, Vec<f32>>, from: &str, into: &str) {
     let (wf, wi) = (talk(spans, from) as f32, talk(spans, into) as f32);
     if let (Some(pf), Some(pi)) = (prints.remove(from), prints.get(into)) {
         let mixed: Vec<f32> = pf.iter().zip(pi).map(|(f, i)| wf * f + wi * i).collect();
         prints.insert(into.to_string(), unit(&mixed));
     }
-    for s in spans.iter_mut().filter(|s| s.speaker == from) {
-        s.speaker = into.to_string();
+    let mut joined: Vec<SpeakerSpan> = Vec::with_capacity(spans.len());
+    let mut last: Option<usize> = None;
+    for mut s in spans.drain(..) {
+        if s.speaker == from {
+            s.speaker = into.to_string();
+        }
+        if s.speaker == into {
+            if let Some(i) = last.filter(|&i| s.start < joined[i].end) {
+                joined[i].end = joined[i].end.max(s.end);
+                continue;
+            }
+            last = Some(joined.len());
+        }
+        joined.push(s);
     }
+    *spans = joined;
 }
 
 
@@ -177,6 +194,22 @@ mod tests {
         assert_eq!(
             tidy_labels(&spans, &voices),
             vec![span("SPEAKER_00", 0.0, 10.0), span("SPEAKER_00", 10.0, 14.0), span("SPEAKER_02", 14.0, 24.0)]
+        );
+    }
+
+    /// One person split in two, both heard from 4 to 10 s: once joined, those
+    /// six seconds are one person's speech once, not twice.
+    #[test]
+    fn speech_heard_under_both_joined_labels_counts_once() {
+        let spans = [span("SPEAKER_00", 0.0, 10.0), span("SPEAKER_01", 4.0, 12.0), span("SPEAKER_02", 14.0, 24.0)];
+        let voices = prints(&[
+            ("SPEAKER_00", [1.0, 0.0, 0.0]),
+            ("SPEAKER_01", [0.8, 0.6, 0.0]),
+            ("SPEAKER_02", [0.0, 0.0, 1.0]),
+        ]);
+        assert_eq!(
+            tidy_labels(&spans, &voices),
+            vec![span("SPEAKER_00", 0.0, 12.0), span("SPEAKER_02", 14.0, 24.0)]
         );
     }
 
