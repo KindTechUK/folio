@@ -418,16 +418,21 @@ fn envelope(x: &[f32]) -> Vec<f64> {
 }
 
 /// Where `file` starts in `recording` (seconds, `recording` index minus
-/// `file` index), searched over 0..`max_s`, and the correlation there.
+/// `file` index), searched over -5..`max_s`, and the correlation there.
 fn offset(file: &[f32], recording: &[f32], max_s: usize) -> (f64, f64) {
     let (a, b) = (envelope(file), envelope(recording));
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     let (ma, mb) = (mean(&a), mean(&b));
-    let mut best = (0usize, f64::MIN);
-    for lag in 0..(max_s * 100).min(b.len()) {
+    let mut best = (0i64, f64::MIN);
+    // A file may also have started a little before the recording (negative).
+    for lag in -500i64..(max_s * 100).min(b.len()) as i64 {
         let (mut s, mut ea, mut eb) = (0.0, 0.0, 0.0);
         for i in 0..a.len() {
-            let Some(y) = b.get(i + lag) else { break };
+            let j = i as i64 + lag;
+            if j < 0 {
+                continue;
+            }
+            let Some(y) = b.get(j as usize) else { break };
             let (x, y) = (a[i] - ma, y - mb);
             s += x * y;
             ea += x * x;

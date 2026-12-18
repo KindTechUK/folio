@@ -335,6 +335,9 @@ struct Open {
     _reader: Reader,
     rx: mpsc::Receiver<Vec<f32>>,
     resampler: engine::StreamResampler,
+    /// The rate the resampler assumes: the device's, until the arrival rate says otherwise.
+    rate: u32,
+    channels: u16,
     #[cfg(target_os = "macos")]
     _tap: macos_tap::Tap,
 }
@@ -402,7 +405,7 @@ fn open(shared: &Shared, why: &str) -> Result<Open, String> {
     let (reader, rx, rate, channels, how) = read_tap(&tap, Some(shared))?;
     shared.log.lock().unwrap().opens.push((shared.at(), format!("tap via {how}, {rate} Hz x{channels}: {why}")));
     let resampler = engine::StreamResampler::new(rate, channels).map_err(|e| e.to_string())?;
-    Ok(Open { _reader: reader, rx, resampler, _tap: tap })
+    Ok(Open { _reader: reader, rx, resampler, rate, channels, _tap: tap })
 }
 
 #[cfg(windows)]
@@ -414,7 +417,7 @@ fn open_endpoint(shared: &Shared, endpoint: &windows_loopback::Endpoint, why: &s
     let (stream, rx, rate, channels) = open_device(&device, config, Some(shared))?;
     shared.log.lock().unwrap().opens.push((shared.at(), format!("{}, {rate} Hz x{channels}: {why}", endpoint.name)));
     let resampler = engine::StreamResampler::new(rate, channels).map_err(|e| e.to_string())?;
-    Ok(Open { _reader: Reader::Cpal(stream), rx, resampler })
+    Ok(Open { _reader: Reader::Cpal(stream), rx, resampler, rate, channels })
 }
 
 /// What the source checks every [`CHECK_EVERY`]: which output is in use (and
@@ -477,23 +480,41 @@ fn source_thread(shared: Arc<Shared>) {
     }
     let mut last = first;
     let mut next_check = Instant::now() + CHECK_EVERY;
-    // Dead-capture watch (Sokki): exact zeros for 3 s while something plays,
-    // then twice as long after each reopen that brought no sound back.
+    // Dead-capture watch (Sokki's): exact zeros while something plays. A call
+    // app also plays true digital silence, which looks the same: the echo test
+    // reopened the tap 11 times in 3 minutes at a 3 s limit. So: 10 s, then
+    // twice as long after each reopen, up to 5 minutes; back to 10 s only
+    // when sound returns within 2 s of a reopen (the reopen fixed something).
     let mut last_sound = Instant::now();
     let mut reopened_at = Instant::now();
+    let mut zero_reopen = false;
     let mut attempts = 0u32;
     #[cfg(windows)]
     let mut switch_votes = 0u8;
     #[cfg(windows)]
     let mut open_id: Option<String> = open_now.is_ok().then(|| first_id.clone()).flatten();
     let (mut frames_in, mut rate_since) = (0u64, Instant::now());
+    // The arrival rate while callbacks come steadily (gaps under 100 ms): a
+    // Bluetooth headset in call mode makes a tap deliver 16 kHz while it says
+    // 48 kHz (Sokki, KNOWN_ISSUES R1), which would play the call 3x too fast.
+    let (mut steady_frames, mut steady_s, mut last_cb) = (0u64, 0.0f64, None::<Instant>);
     while !shared.stop.load(Ordering::Relaxed) {
         let mut reopen: Option<String> = None;
+        let mut zeros = false;
         match &mut open_now {
             Ok(o) => match o.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(frames) => {
-                    let channels = shared.log.lock().unwrap().device_channels.max(1) as u64;
+                    let channels = o.channels.max(1) as u64;
                     frames_in += frames.len() as u64 / channels;
+                    let now_cb = Instant::now();
+                    if let Some(prev) = last_cb {
+                        let gap = now_cb.duration_since(prev).as_secs_f64();
+                        if gap < 0.1 {
+                            steady_s += gap;
+                            steady_frames += frames.len() as u64 / channels;
+                        }
+                    }
+                    last_cb = Some(now_cb);
                     let silent = frames.iter().all(|s| *s == 0.0);
                     {
                         let mut log = shared.log.lock().unwrap();
@@ -502,7 +523,11 @@ fn source_thread(shared: Arc<Shared>) {
                     }
                     if !silent {
                         last_sound = Instant::now();
-                        attempts = 0;
+                        if zero_reopen && reopened_at.elapsed() < Duration::from_secs(2) {
+                            shared.log.lock().unwrap().errors.push(format!("{:.1}s sound back after reopening", shared.at()));
+                            attempts = 0;
+                        }
+                        zero_reopen = false;
                     }
                     if let Ok(out) = o.resampler.push(&frames) {
                         shared.aligner.lock().unwrap().push(&out);
@@ -537,16 +562,37 @@ fn source_thread(shared: Arc<Shared>) {
                     switch_votes = 0;
                 }
             }
-            let limit = Duration::from_secs((3u64 << attempts.min(5)).min(60));
+            let limit = Duration::from_secs((10u64 << attempts.min(5)).min(300));
             let quiet = last_sound.max(reopened_at).elapsed();
             if reopen.is_none() && open_now.is_ok() && quiet >= limit && now.playing {
                 reopen = Some(format!("{:.0} s of exact zeros while something plays", quiet.as_secs_f64()));
                 attempts += 1;
+                zeros = true;
             }
-            if open_now.is_ok() {
+            if let Ok(o) = &mut open_now {
                 let secs = rate_since.elapsed().as_secs_f64();
                 if secs > 0.0 {
                     shared.log.lock().unwrap().measured_rate = Some(frames_in as f64 / secs);
+                }
+                if steady_s >= 4.0 {
+                    let measured = steady_frames as f64 / steady_s;
+                    let snapped = [8_000u32, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000]
+                        .into_iter()
+                        .min_by(|a, b| (*a as f64 - measured).abs().total_cmp(&(*b as f64 - measured).abs()))
+                        .unwrap_or(o.rate);
+                    if snapped != o.rate && (measured / o.rate as f64 - 1.0).abs() > 0.15 {
+                        shared.log.lock().unwrap().errors.push(format!(
+                            "{:.1}s arrives at {measured:.0} Hz, not {} Hz: resampling from {snapped} Hz",
+                            shared.at(),
+                            o.rate
+                        ));
+                        if let Ok(r) = engine::StreamResampler::new(snapped, o.channels) {
+                            o.resampler = r;
+                            o.rate = snapped;
+                        }
+                    }
+                    steady_frames = 0;
+                    steady_s = 0.0;
                 }
             }
             last = now;
@@ -573,8 +619,10 @@ fn source_thread(shared: Arc<Shared>) {
                 shared.log.lock().unwrap().errors.push(format!("{:.1}s open: {e}", shared.at()));
             }
             reopened_at = Instant::now();
+            zero_reopen = zeros;
             frames_in = 0;
             rate_since = Instant::now();
+            (steady_frames, steady_s, last_cb) = (0, 0.0, None);
         }
     }
 }
@@ -751,7 +799,12 @@ fn control(app: AppHandle, dir: PathBuf) {
             },
             "stop" => {
                 say("stopping");
-                match tauri::async_runtime::block_on(crate::recorder::stop_recording(app.clone(), Some(false), None, None)) {
+                let stopped = tauri::async_runtime::block_on(crate::recorder::stop_recording(app.clone(), Some(false), None, None));
+                // The page never sees this transcript, so it never saves it,
+                // and only a save (`save_session`) takes the edge tab out of
+                // "Finishing". The test keeps it out of the library: say so.
+                crate::anywhere::discarded(&app);
+                match stopped {
                     Ok(t) => {
                         let _ = std::fs::write(dir.join("transcript.json"), serde_json::to_string_pretty(&t).unwrap_or_default());
                         say("stopped");
