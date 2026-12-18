@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Transcript } from "@core/types";
 import { loadTranscript } from "@core/editor";
@@ -263,6 +263,10 @@ function emit(name: string, payload: unknown = null): void {
   act(() => handlers[name]!({ payload }));
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("App import flow", () => {
   it("opens a recording, transcribes it with the installed model, and renders the editor", async () => {
     render(<App />);
@@ -369,7 +373,7 @@ describe("App import flow", () => {
     render(<App />);
     await importAndCreate();
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
   });
 
   it("announces a failed local save to screen readers", async () => {
@@ -459,6 +463,25 @@ describe("App import flow", () => {
           }),
         }),
       ),
+    );
+  });
+
+  it("shows when an edit was saved, in 24-hour time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 18, 9, 41));
+    render(<App />);
+    await importAndCreate();
+    await waitFor(() =>
+      expect(screen.getByTestId("save-status")).toHaveTextContent("Saved locally · 09:41"),
+    );
+
+    // Later, so the time shown can only come from the edit's save.
+    vi.setSystemTime(new Date(2026, 11, 18, 16, 7));
+    correctTo("The corrected transcript.");
+
+    await waitFor(
+      () => expect(screen.getByTestId("save-status")).toHaveTextContent("Saved locally · 16:07"),
+      { timeout: 3000 },
     );
   });
 
@@ -997,7 +1020,7 @@ describe("Record", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Record/ }));
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
     expect(screen.getByRole("heading", { name: "interview" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start recording" })).not.toBeInTheDocument();
   });
@@ -1179,7 +1202,7 @@ describe("Record", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Stop and create transcript" }));
 
-    await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent(SAVE_FAILED));
+    await waitFor(() => expect(screen.getByTestId("save-error")).toHaveTextContent(SAVE_FAILED));
     expect(invokeMock).not.toHaveBeenCalledWith("forget_recording_notes", expect.anything());
 
     saveSession = () => Promise.resolve();
