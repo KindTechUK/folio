@@ -28,7 +28,7 @@ Long-form sets (one clip per recording; segmentation only matters on long audio)
 - earnings22-long: the leaderboard's Earnings22-Cleaned-AA, 6 whole calls (115 min) with
   corrected transcripts (ArtificialAnalysis/Earnings22-Cleaned-AA, Apache-2.0).
 
-Speaker references, no audio (for the speaker-label tests in engine/tests/speakers.rs):
+Speaker references, no audio (for the speaker-label test in engine/tests/meetings.rs):
 
 - ami-sdm-long-speakers: who spoke when in the ami-sdm-long meetings, as
   audio/ami-sdm-long/<meeting>.speakers.tsv (start, end and speaker letter per line, in
