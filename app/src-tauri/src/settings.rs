@@ -95,8 +95,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("folio-settings-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::models::tests::unique_tmp(&format!("settings-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

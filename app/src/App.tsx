@@ -394,8 +394,8 @@ export default function App() {
   }, []);
 
   // Recording controlled without opening Folio: the icon in the tray or menu
-  // bar, the shortcut, or the tab on the edge of the screen ("open" and "quit"
-  // are the backend's). Through a ref, so the listener always runs the latest.
+  // bar, the shortcut, or the tab on the edge of the screen ("open" is the
+  // backend's). Through a ref, so the listener always runs the latest.
   const trayCommandRef = useRef<(command: string) => void>(() => {});
   trayCommandRef.current = (command) => {
     if (command === "start") {

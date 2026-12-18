@@ -2,15 +2,8 @@
 
 use tauri::{AppHandle, Builder, Wry};
 
-use super::StartedWith;
+use super::Notice;
 use crate::settings::{Settings, SettingsView};
-
-#[allow(dead_code)] // Nothing here posts them.
-pub enum Notice {
-    Started(StartedWith),
-    StillRecording,
-    Saved { session: String },
-}
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     builder

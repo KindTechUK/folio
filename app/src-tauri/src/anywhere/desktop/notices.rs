@@ -1,17 +1,10 @@
 //! Notifications, for what happens while someone is in another app. If they're
 //! refused or turned off, Folio carries on as normal.
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
-use super::{settings, shortcut_words};
-use crate::anywhere::{status, StartedWith};
-
-pub enum Notice {
-    Started(StartedWith),
-    /// Its window was closed while recording.
-    StillRecording,
-    Saved { session: String },
-}
+use super::{settings, shortcut, Desktop};
+use crate::anywhere::{status, Notice, StartedWith};
 
 struct Words {
     title: &'static str,
@@ -67,6 +60,11 @@ fn words(app: &AppHandle, notice: &Notice) -> Words {
             }
         }
     }
+}
+
+/// The shortcut in force, as people on this system write it.
+fn shortcut_words(app: &AppHandle) -> Option<String> {
+    app.state::<Desktop>().shortcut.lock().unwrap().active.as_deref().map(shortcut::words)
 }
 
 pub fn notify(app: &AppHandle, notice: Notice) {

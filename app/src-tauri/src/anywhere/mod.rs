@@ -8,9 +8,9 @@
 //!
 //! Recording itself is always run by the app's page, which also saves the
 //! transcript. Whatever someone chooses here is sent to it as a `tray-command`
-//! event: "start", "pause", "resume" or "stop". "open" and "quit" are handled
-//! here. The page says `page-ready` once it listens, and `start-declined` when
-//! it can't start a recording asked for from here.
+//! event: "start", "pause", "resume" or "stop". The tab sends "open" the same
+//! way, which is handled here. The page says `page-ready` once it listens, and
+//! `start-declined` when it can't start a recording asked for from here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -30,6 +30,15 @@ mod desktop;
 mod desktop;
 
 pub use desktop::{apply_settings, choosing_shortcut, plugins, settings_view};
+
+/// What a notification is about.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub enum Notice {
+    Started(StartedWith),
+    /// Its window was closed while recording.
+    StillRecording,
+    Saved { session: String },
+}
 
 /// Sent to Folio when it's opened at login: start with no window.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -83,7 +92,7 @@ impl Status {
             .unwrap_or_default();
         // Recordings started in the same second end in " (2)".
         let started = stem.split(" (").next().unwrap_or_default();
-        chrono::NaiveDateTime::parse_from_str(started, "Recording %Y-%m-%d %H-%M-%S")
+        chrono::NaiveDateTime::parse_from_str(started, crate::recorder::NAME_FORMAT)
             .map(|at| at.format("Recording %-d %b %H:%M").to_string())
             .unwrap_or(stem)
     }
@@ -117,10 +126,8 @@ pub fn in_front(app: &AppHandle) -> bool {
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     app.listen("tray-command", move |event| {
-        match serde_json::from_str::<String>(event.payload()).as_deref() {
-            Ok("open") => open_main(&handle),
-            Ok("quit") => quit(&handle),
-            _ => {}
+        if serde_json::from_str::<String>(event.payload()).is_ok_and(|command| command == "open") {
+            open_main(&handle);
         }
     });
     // No speech model yet, or a transcript is being made: Folio's window says why.
@@ -137,20 +144,6 @@ pub fn start(app: &AppHandle) {
             // Never from the recorder's threads (see `desktop::refresh`).
             let main = handle.clone();
             let _ = handle.run_on_main_thread(move || open_main(&main));
-        }
-    });
-    let handle = app.clone();
-    app.listen("record-level", move |event| {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Level {
-            elapsed_s: f64,
-        }
-        let Ok(level) = serde_json::from_str::<Level>(event.payload()) else { return };
-        let elapsed_s = level.elapsed_s.max(0.0) as u64;
-        let current = status(&handle);
-        if matches!(current.phase, Phase::Recording | Phase::Paused) && current.elapsed_s != elapsed_s {
-            change(&handle, |s| s.elapsed_s = elapsed_s);
         }
     });
     let at_login = std::env::args().any(|arg| arg == HIDDEN_ARG);
@@ -172,7 +165,7 @@ pub fn recording_started(app: &AppHandle, audio_path: &str) {
         with
     });
     if let Some(with) = with.filter(|_| !in_front(app)) {
-        desktop::notify(app, desktop::Notice::Started(with));
+        desktop::notify(app, Notice::Started(with));
     }
 }
 
@@ -181,6 +174,25 @@ pub fn recording_started(app: &AppHandle, audio_path: &str) {
 pub fn start_failed(app: &AppHandle) {
     if change(app, |s| s.started_with.take()).is_some() {
         open_main(app);
+    }
+}
+
+/// The recording has `elapsed_s` seconds of audio. Said several times a second:
+/// the icon and the tab change only with the whole seconds.
+pub fn elapsed(app: &AppHandle, elapsed_s: f64) {
+    let elapsed_s = elapsed_s as u64;
+    let changed = {
+        let anywhere = app.state::<Anywhere>();
+        let mut status = anywhere.status.lock().unwrap();
+        let changed = matches!(status.phase, Phase::Recording | Phase::Paused)
+            && status.elapsed_s != elapsed_s;
+        if changed {
+            status.elapsed_s = elapsed_s;
+        }
+        changed
+    };
+    if changed {
+        desktop::refresh(app);
     }
 }
 
@@ -223,7 +235,7 @@ pub fn transcript_saved(app: &AppHandle, session: &str, audio_path: &str, saved:
     let seen = in_front(app);
     change(app, |s| s.phase = if seen { Phase::Idle } else { Phase::Saved });
     if !seen {
-        desktop::notify(app, desktop::Notice::Saved { session: session.into() });
+        desktop::notify(app, Notice::Saved { session: session.into() });
     }
 }
 
@@ -284,7 +296,7 @@ pub fn main_closing(app: &AppHandle) -> CloseAction {
             }
             main_focused(app, false);
             if matches!(phase, Phase::Recording | Phase::Paused) {
-                desktop::notify(app, desktop::Notice::StillRecording);
+                desktop::notify(app, Notice::StillRecording);
             }
         }
         // Said outright: the tab is a window too, and while there is a window
@@ -298,15 +310,20 @@ pub fn main_closing(app: &AppHandle) -> CloseAction {
 pub fn main_focused(app: &AppHandle, focused: bool) {
     app.state::<Anywhere>().in_front.store(focused, Ordering::Relaxed);
     if focused {
-        // Folio's window shows the transcript now, so the tab has done its job.
-        change(app, |s| {
-            if s.phase == Phase::Saved {
-                s.phase = Phase::Idle;
-            }
-        });
+        // Folio's window shows the transcript now.
+        saved_seen(app);
     } else {
         desktop::main_left(app);
     }
+}
+
+/// The transcript just saved has been seen, so the tab has done its job.
+fn saved_seen(app: &AppHandle) {
+    change(app, |s| {
+        if s.phase == Phase::Saved {
+            s.phase = Phase::Idle;
+        }
+    });
 }
 
 pub fn open_main(app: &AppHandle) {
@@ -374,7 +391,7 @@ mod tests {
     fn a_recording_is_recognised_by_its_resolved_path_too() {
         // Resolving a path changes it: on Windows it gains `\\?\`, and this
         // folder's becomes `/private/var/…` on a Mac.
-        let file = std::env::temp_dir().join(format!("folio-same-recording-{}.wav", std::process::id()));
+        let file = crate::models::tests::unique_tmp("same-recording").with_extension("wav");
         std::fs::write(&file, b"").unwrap();
         let (as_saved, resolved) = (file.to_str().unwrap(), file.canonicalize().unwrap());
         let same = same_recording(resolved.to_str().unwrap(), as_saved);

@@ -8,8 +8,8 @@ use std::time::Duration;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Emitter, Listener, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use super::{Desktop, TabStatus};
-use crate::anywhere::{change, in_front, status, Phase, Status};
+use super::Desktop;
+use crate::anywhere::{in_front, saved_seen, status, Phase, Status};
 
 #[cfg(target_os = "macos")]
 mod panel;
@@ -32,6 +32,15 @@ pub struct State {
     making: bool,
     /// The screen Folio's window was last on. A hidden window is on none.
     screen: Option<Monitor>,
+}
+
+/// What the tab shows (`recording-status`).
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabStatus {
+    phase: Phase,
+    elapsed_s: u64,
+    name: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -60,13 +69,7 @@ pub fn start(app: &AppHandle) {
         super::refresh(&handle);
     });
     let handle = app.clone();
-    app.listen("indicator-done", move |_| {
-        change(&handle, |s| {
-            if s.phase == Phase::Saved {
-                s.phase = Phase::Idle;
-            }
-        });
-    });
+    app.listen("indicator-done", move |_| saved_seen(&handle));
 }
 
 fn tell(app: &AppHandle, status: &Status) {

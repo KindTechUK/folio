@@ -1441,12 +1441,14 @@ impl Processor {
         self.since_level += samples.len();
         if self.since_level >= LEVEL_EVERY {
             let rms = (self.level_acc / self.since_level as f64).sqrt() as f32;
+            let elapsed_s = seconds(self.file.written());
+            crate::anywhere::elapsed(&self.app, elapsed_s);
             let _ = self.app.emit(
                 "record-level",
                 Level {
                     level: (rms * 4.0).min(1.0),
                     speaking: self.vad.speaking(),
-                    elapsed_s: seconds(self.file.written()),
+                    elapsed_s,
                     backlog_s: seconds(self.backlog.load(Ordering::Relaxed)),
                     record_backlog_s: seconds(self.record_backlog.load(Ordering::Relaxed)),
                 },
@@ -1587,8 +1589,11 @@ fn decode_thread(
     (model_failed, log)
 }
 
+/// How a recording is named, from when it started.
+pub(crate) const NAME_FORMAT: &str = "Recording %Y-%m-%d %H-%M-%S";
+
 fn local_name() -> String {
-    chrono::Local::now().format("Recording %Y-%m-%d %H-%M-%S").to_string()
+    chrono::Local::now().format(NAME_FORMAT).to_string()
 }
 
 /// What a recording writes to, and what it already holds if it is picked up

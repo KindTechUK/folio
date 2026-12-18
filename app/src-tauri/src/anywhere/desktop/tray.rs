@@ -5,9 +5,9 @@ use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{include_image, AppHandle, Manager, Wry};
 
-use super::{ask_to_start, send, settings, Desktop};
+use super::{ask_to_start, send, Desktop};
 use crate::anywhere::menu::{clock, tray_menu, MenuEntry, MenuState};
-use crate::anywhere::{Phase, StartedWith};
+use crate::anywhere::{open_main, quit, Phase, StartedWith};
 
 const MAC: bool = cfg!(target_os = "macos");
 /// Menu ids are shared with the app's own menus.
@@ -19,6 +19,9 @@ const GREY: [u8; 3] = [0x97, 0xa0, 0xb5];
 #[derive(Default)]
 pub struct State {
     icon: Option<TrayIcon>,
+    /// Whether the icon is shown, so that's only set when it changes: this
+    /// runs each second while recording.
+    visible: Option<bool>,
     /// What the icon and menu show now.
     shown: Option<MenuState>,
     /// The "Recording · 24:03" line, whose time moves on with the menu open.
@@ -50,6 +53,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("Folio")
         .on_menu_event(|app, event| match event.id().as_ref().strip_prefix(ID) {
             Some("start") => ask_to_start(app, StartedWith::Icon),
+            Some("open") => open_main(app),
+            Some("quit") => quit(app),
             Some(command) => send(app, command),
             None => {}
         })
@@ -61,13 +66,16 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 /// Show `now`. Main thread only.
 pub fn update(app: &AppHandle, now: MenuState) {
     let desktop = app.state::<Desktop>();
-    let visible = !MAC || settings(app).show_in_menu_bar;
-    let (icon, shown, status_line) = {
+    let visible = !MAC || desktop.settings.lock().unwrap().show_in_menu_bar;
+    let (icon, was_visible, shown, status_line) = {
         let tray = desktop.tray.lock().unwrap();
         let Some(icon) = tray.icon.clone() else { return };
-        (icon, tray.shown.clone(), tray.status_line.clone())
+        (icon, tray.visible, tray.shown.clone(), tray.status_line.clone())
     };
-    let _ = icon.set_visible(visible);
+    if was_visible != Some(visible) {
+        let _ = icon.set_visible(visible);
+        desktop.tray.lock().unwrap().visible = Some(visible);
+    }
     if !visible {
         // Shown afresh when it comes back.
         desktop.tray.lock().unwrap().shown = None;

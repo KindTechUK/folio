@@ -21,32 +21,31 @@ pub struct State {
 pub fn set(app: &AppHandle, wanted: &str) -> bool {
     let state = app.state::<Desktop>();
     let before = state.shortcut.lock().unwrap().active.clone();
-    if before.as_deref() == Some(wanted) {
-        state.shortcut.lock().unwrap().taken = None;
-        return true;
-    }
-    let shortcuts = app.global_shortcut();
-    let registered = shortcuts.on_shortcut(wanted, |app, _, event| {
-        if event.state() == ShortcutState::Pressed {
-            pressed(app);
-        }
-    });
-    let mut active = before;
-    let mut taken = None;
-    match registered {
-        Ok(()) => {
-            if let Some(old) = active.replace(wanted.into()) {
-                let _ = shortcuts.unregister(old.as_str());
+    let used = before.as_deref() == Some(wanted) || {
+        let shortcuts = app.global_shortcut();
+        let registered = shortcuts.on_shortcut(wanted, |app, _, event| {
+            if event.state() == ShortcutState::Pressed {
+                pressed(app);
+            }
+        });
+        match registered {
+            Ok(()) => {
+                if let Some(old) = &before {
+                    let _ = shortcuts.unregister(old.as_str());
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("the shortcut {wanted} can't be used: {e}");
+                false
             }
         }
-        Err(e) => {
-            eprintln!("the shortcut {wanted} can't be used: {e}");
-            taken = Some(wanted.into());
-        }
+    };
+    let mut shortcut = state.shortcut.lock().unwrap();
+    if used {
+        shortcut.active = Some(wanted.into());
     }
-    let used = taken.is_none();
-    let mut state = state.shortcut.lock().unwrap();
-    (state.active, state.taken) = (active, taken);
+    shortcut.taken = (!used).then(|| wanted.into());
     used
 }
 

@@ -42,7 +42,6 @@ export default function Indicator() {
   useEffect(() => {
     const listening = Promise.all([
       listen<RecordingStatus>("recording-status", (e) => setStatus(e.payload)),
-      listen<{ level: number }>("record-level", (e) => setLevel(e.payload.level)),
       listen<Progress>("transcribe-progress", (e) =>
         setProgress(progressView(e.payload, 0).fraction),
       ),
@@ -51,6 +50,18 @@ export default function Indicator() {
     void listening.then(() => emit("indicator-ready"));
     return () => void listening.then((offs) => offs.forEach((off) => off()));
   }, []);
+
+  // The level shows only on the open controls of a recording. Listened to only
+  // then: it comes many times a second.
+  const metering = open && phase === "recording";
+  useEffect(() => {
+    if (!metering) return;
+    const listening = listen<{ level: number }>("record-level", (e) => setLevel(e.payload.level));
+    return () => {
+      setLevel(0);
+      void listening.then((off) => off());
+    };
+  }, [metering]);
 
   // Stopping shows what happens next: the transcript being saved, then where it
   // is. The next recording starts small again, in the same window, even when it
