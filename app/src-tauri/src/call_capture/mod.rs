@@ -49,9 +49,11 @@ use echo::{EchoCanceller, FRAME};
 const SR: usize = 16_000;
 /// The microphone is held back this long for the echo canceller (Sokki: 50–300 ms all fine).
 const LEAD_MS: usize = 100;
-/// The call track's jitter buffer: start at once, drop back past half a second.
+/// The call track's jitter buffer (`align.rs`): play at once; keep the lag
+/// under 40 ms, well inside the canceller's lead; bound it at 2 s.
 const ALIGN_TARGET: usize = 0;
-const ALIGN_MAX: usize = SR / 2;
+const ALIGN_DRIFT: usize = 40 * SR / 1000;
+const ALIGN_MAX: usize = 2 * SR;
 /// How often the source checks the output and its health.
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
@@ -169,7 +171,7 @@ pub fn start(app: &AppHandle, recording: &Path, written: usize) {
     }
     let started = (|| -> Result<CallTrack, String> {
         let shared = Arc::new(Shared {
-            aligner: Mutex::new(Aligner::new(ALIGN_TARGET, ALIGN_MAX)),
+            aligner: Mutex::new(Aligner::new(ALIGN_TARGET, ALIGN_DRIFT, ALIGN_MAX)),
             headphones: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             log: Mutex::new(SourceLog::default()),
@@ -892,7 +894,7 @@ fn selftest(wav: &Path, out: &Path) -> Result<serde_json::Value, String> {
     std::thread::sleep(Duration::from_millis(300));
     playing.store(true, Ordering::Relaxed);
     let mut resampler = engine::StreamResampler::new(trate, tch).map_err(|e| e.to_string())?;
-    let mut aligner = Aligner::new(ALIGN_TARGET, ALIGN_MAX);
+    let mut aligner = Aligner::new(ALIGN_TARGET, ALIGN_DRIFT, ALIGN_MAX);
     let (mut raw, mut track, mut gaps, mut queue) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (start, mut last, mut ticks, mut callbacks) = (Instant::now(), None::<Instant>, 0u64, 0u64);
     while start.elapsed().as_secs_f64() < seconds + 0.5 {

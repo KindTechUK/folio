@@ -76,7 +76,7 @@ mod probe {
     /// Callbacks for `seconds`, through the resampler and the call track's jitter buffer.
     fn run(cap: &Capture, seconds: f64) -> serde_json::Value {
         let mut resampler = engine::StreamResampler::new(cap.rate, cap.channels).unwrap();
-        let aligner = Arc::new(Mutex::new(Aligner::new(320, 8000)));
+        let aligner = Arc::new(Mutex::new(Aligner::new(0, 640, 32_000)));
         let (mut track, mut raw) = (Vec::new(), Vec::new());
         let start = Instant::now();
         let mut callbacks = 0usize;

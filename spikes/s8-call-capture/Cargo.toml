@@ -22,4 +22,5 @@ cpal = "0.18.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSValue", "NSUUID", "NSObject"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
-objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "AudioHardware"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "objc2-core-audio-types", "AudioHardware"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std"] }
