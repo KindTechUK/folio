@@ -1653,6 +1653,16 @@ describe("Recording without opening Folio", () => {
     expect(called("start_recording")).toHaveLength(0);
   });
 
+  it("opens the file picker when Import recordings… is chosen in the taskbar or the Dock", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "import");
+
+    await waitFor(() => expect(called("pick_recordings")).toHaveLength(1));
+    expect(screen.getByRole("heading", { name: "Choose recordings to transcribe" })).toBeInTheDocument();
+  });
+
   it("opens the transcript a notification is about", async () => {
     sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
     render(<App />);

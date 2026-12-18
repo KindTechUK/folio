@@ -10,6 +10,7 @@ use crate::settings::{load_settings_in, save_settings_in, Settings, SettingsView
 
 mod edge_tab;
 mod notices;
+mod quick_actions;
 mod shortcut;
 mod tray;
 
@@ -38,7 +39,10 @@ pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     // First, so a second copy of Folio stops before it does anything.
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-        if !args.iter().any(|arg| arg == super::HIDDEN_ARG) {
+        // A task in Folio's Jump List, chosen while Folio runs.
+        if let Some(command) = super::task_command(&args) {
+            quick_actions::run(app, command);
+        } else if !args.iter().any(|arg| arg == super::HIDDEN_ARG) {
             super::open_main(app);
         }
     }));
@@ -74,7 +78,11 @@ pub fn start(app: &AppHandle) -> bool {
     shortcut::set(app, &settings.shortcut);
     let icon = tray::create(app).inspect_err(|e| eprintln!("no Folio icon: {e}")).is_ok();
     edge_tab::start(app);
+    #[cfg(target_os = "macos")]
+    quick_actions::start(app);
     refresh(app);
+    #[cfg(windows)]
+    quick_actions::at_launch(app);
     // A Mac app without its icon still has the Dock's.
     icon || cfg!(target_os = "macos")
 }
@@ -87,9 +95,21 @@ pub fn keep_in_tray(app: &AppHandle) -> bool {
     settings(app).keep_in_tray
 }
 
-/// Bring the icon and the tab up to date. Only asks the main thread to do it:
-/// this is called from the recorder's threads, which must never wait for the
-/// main thread (quitting makes the main thread wait for them).
+/// Folio is quitting.
+pub fn exiting() {
+    #[cfg(windows)]
+    quick_actions::exiting();
+}
+
+/// Before any window is made.
+pub fn set_app_id(_identifier: &str) {
+    #[cfg(windows)]
+    quick_actions::set_app_id(_identifier);
+}
+
+/// Bring the icon, the tab and the quick actions up to date. Only asks the main
+/// thread to do it: this is called from the recorder's threads, which must never
+/// wait for the main thread (quitting makes the main thread wait for them).
 pub fn refresh(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -101,6 +121,8 @@ pub fn refresh(app: &AppHandle) {
             MenuState { phase: status.phase, elapsed_s: status.elapsed_s, shortcut },
         );
         edge_tab::update(&handle, &status);
+        #[cfg(windows)]
+        quick_actions::update(status.phase);
     });
 }
 

@@ -1,15 +1,17 @@
 //! Recording without opening Folio, on Windows and macOS: the icon in the tray
 //! or menu bar, the shortcut that works in any app, the tab on the edge of the
-//! screen, and notifications.
+//! screen, the quick actions on right-clicking Folio in the taskbar or the Dock,
+//! and notifications.
 //!
 //! The recorder and the library say what is happening ([`recording_started`],
 //! [`finishing`], [`transcript_saved`]…); this module keeps that in one
-//! [`Status`] and brings the icon, the tab and the notifications up to date.
+//! [`Status`] and brings the icon, the tab, the quick actions and the
+//! notifications up to date.
 //!
 //! Recording itself is always run by the app's page, which also saves the
 //! transcript. Whatever someone chooses here is sent to it as a `tray-command`
-//! event: "start", "pause", "resume" or "stop". The tab sends "open" the same
-//! way, which is handled here. The page says `page-ready` once it listens, and
+//! event: "start", "pause", "resume" or "stop", and "import" from the quick
+//! actions. The tab sends "open" the same way, which is handled here. The page says `page-ready` once it listens, and
 //! `start-declined` when it can't start a recording asked for from here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +31,7 @@ mod desktop;
 #[path = "none.rs"]
 mod desktop;
 
-pub use desktop::{apply_settings, choosing_shortcut, plugins, settings_view};
+pub use desktop::{apply_settings, choosing_shortcut, exiting, plugins, set_app_id, settings_view};
 
 /// What a notification is about.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
@@ -42,6 +44,31 @@ pub enum Notice {
 
 /// Sent to Folio when it's opened at login: start with no window.
 pub const HIDDEN_ARG: &str = "--hidden";
+
+/// What Folio is started with by each task in its Jump List (Windows), and the
+/// `tray-command` that asks for.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TASK_ARGS: [(&str, &str); 5] = [
+    ("--start-recording", "start"),
+    ("--import-recordings", "import"),
+    ("--pause-recording", "pause"),
+    ("--resume-recording", "resume"),
+    ("--stop-recording", "stop"),
+];
+
+/// What a Jump List task asks for, from the arguments Folio was started with.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn task_command<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
+    args.iter().find_map(|arg| {
+        TASK_ARGS.iter().find(|(task, _)| *task == arg.as_ref()).map(|(_, command)| *command)
+    })
+}
+
+/// The argument a Jump List task starts Folio with to ask for `command`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn task_arg(command: &str) -> Option<&'static str> {
+    TASK_ARGS.iter().find(|(_, asks)| *asks == command).map(|(arg, _)| *arg)
+}
 
 /// What Folio is doing with a recording.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -70,6 +97,8 @@ impl Phase {
 pub enum StartedWith {
     Icon,
     Shortcut,
+    /// Right-clicking Folio in the taskbar or the Dock.
+    QuickAction,
 }
 
 /// The current recording, or the one that just ended.
@@ -398,6 +427,15 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(same);
         assert!(!same_recording(as_saved, "Recording 2026-12-17 15-10-00.wav"));
+    }
+
+    #[test]
+    fn a_jump_list_task_asks_for_what_its_argument_says() {
+        let exe = r"C:\Program Files\Folio\Folio.exe";
+        assert_eq!(task_command(&[exe, "--start-recording"]), Some("start"));
+        assert_eq!(task_command(&[exe, "--import-recordings"]), Some("import"));
+        assert_eq!(task_command(&[exe, "--start"]), None);
+        assert_eq!(task_command(&[exe]), None);
     }
 
     #[test]

@@ -16,6 +16,10 @@ pub fn start(_app: &AppHandle) -> bool {
 
 pub fn refresh(_app: &AppHandle) {}
 
+pub fn exiting() {}
+
+pub fn set_app_id(_identifier: &str) {}
+
 pub fn main_left(_app: &AppHandle) {}
 
 pub fn notify(_app: &AppHandle, _notice: Notice) {}

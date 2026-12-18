@@ -146,6 +146,12 @@ While Folio is running, you can start, pause and stop a recording from whatever 
   recording. Press it again to stop and create the transcript.
 - **The tab on the edge of the screen.** It's there while Folio records and you're in another
   app. Click it to pause, to stop, or to go back to Folio.
+- **Right-clicking Folio.** Right-click Folio's button in the taskbar on Windows, or its icon in
+  the Dock on a Mac, then choose **Start recording**. While Folio records, the same menu offers
+  **Pause** (or **Resume**) and **Stop and create transcript**, and on a Mac it shows the time.
+  **Import recordings…** there opens Folio with the file chooser open. On Windows this works
+  even when Folio isn't open, if it's pinned to the taskbar: **Start recording** opens Folio and
+  starts.
 
 Tell everyone present that you are recording, as you would with Folio open.
 

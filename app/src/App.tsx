@@ -394,12 +394,16 @@ export default function App() {
   }, []);
 
   // Recording controlled without opening Folio: the icon in the tray or menu
-  // bar, the shortcut, or the tab on the edge of the screen ("open" is the
-  // backend's). Through a ref, so the listener always runs the latest.
+  // bar, the shortcut, the tab on the edge of the screen, or right-clicking
+  // Folio in the taskbar or the Dock ("open" is the backend's). Through a ref,
+  // so the listener always runs the latest.
   const trayCommandRef = useRef<(command: string) => void>(() => {});
   trayCommandRef.current = (command) => {
     if (command === "start") {
       if (!recordingActive) setStartWanted(true);
+    } else if (command === "import") {
+      // While recording, the window stays on the recording.
+      if (!recordingActive) setImportWanted(true);
     } else if (command === "pause" || command === "resume" || command === "stop") {
       if (command === "stop") {
         // A start asked for a moment ago that hasn't reached Record: it won't now.
@@ -441,6 +445,24 @@ export default function App() {
     setStartWanted(false);
     void startFromElsewhere();
   }, [startWanted, modelsChecked]);
+
+  // "Import recordings…" in the taskbar or the Dock, which can also start Folio:
+  // the picker waits until Folio knows whether it has a model.
+  const [importWanted, setImportWanted] = useState(false);
+  useEffect(() => {
+    if (!importWanted || !modelsChecked) return;
+    setImportWanted(false);
+    void importFromElsewhere();
+  }, [importWanted, modelsChecked]);
+
+  /** The import card, with the file picker open on it. */
+  async function importFromElsewhere() {
+    if (recordingActive) return;
+    openingRef.current += 1;
+    setContinuing(null);
+    // Without a model, the card says how to add one instead.
+    if ((await startImport()) && asrModel) void chooseRecordings();
+  }
 
   // Counts starts from elsewhere, and Stops: a start goes ahead only if no Stop
   // came after it.
@@ -824,23 +846,24 @@ export default function App() {
   // transcription keeps the screen until it finishes, and an edit that cannot be
   // saved keeps its transcript open (the header shows the failure). A queue of
   // several recordings shows instead while it runs, or while some of it
-  // wasn't saved.
-  async function startImport() {
+  // wasn't saved. Returns whether the empty card shows.
+  async function startImport(): Promise<boolean> {
     const leaving = metaRef.current?.id;
     if (progress || !(await flushPendingSave())) {
       setView("transcribe");
-      return;
+      return false;
     }
     // Another transcript was opened while the save ran; leave it alone.
-    if (metaRef.current?.id !== leaving) return;
+    if (metaRef.current?.id !== leaving) return false;
     setHistory(null);
     setAudioSrc(undefined);
     setCurrentSessionMeta(null);
     setSelection([]);
     setProgress(null);
     setStatus("idle");
-    queue.clearIfAllSaved();
+    const cleared = queue.clearIfAllSaved();
     setView("transcribe");
+    return cleared;
   }
 
   function navigate(next: View) {
