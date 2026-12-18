@@ -126,7 +126,10 @@ a known bug applies to builds without the fixes (main at c13a89c and earlier), i
 | 14 | Export to DOCX and open it in Word, if it's installed. | It opens, shows the machine-draft disclaimer, and the speaker names are right. |
 | 15 | **Settings › System › Display › Scale**: 125%, then 150%. | Folio's window fits on screen and nothing is cut off. |
 | 16 | Repeat 3, 5 and 7 signed in as a **standard** (non-admin) user. | Same as for the admin account. |
-| 17 | Uninstall: **Settings › Apps › Installed apps › Folio › Uninstall**. Run the diagnostics again. | Record what's left behind: the install folder, and Folio's data folder (the diagnostics report says where). |
+| 17 | Plug in a USB or Bluetooth headset. On **Record**, open the **Microphone** list, choose the headset and record for 30 seconds. Then unplug it, go back to **Record** and record again. Plug it back in and open **Record** once more. | The list shows "System default (…)" first, then each microphone. The first recording uses the headset (its name shows while recording). Unplugged, the list shows the headset "(not connected)" with a warning, and recording uses the built-in microphone and says so. Plugged back in, the headset is chosen again without choosing it: Windows kept its id. |
+| 18 | With the headset chosen, start recording with **Ctrl+Alt+R**, then unplug it mid-recording. | Recording uses the headset, then carries on with the built-in microphone and says so. The file plays to the end. |
+| 19 | **Models & settings › Deleting recordings**: choose **Older than 7 days**. | With older recordings made in Folio, it asks "Delete N recordings now?" first; after deleting, their WAVs are gone from `library\recordings` in Folio's data folder, Transcripts shows **Deleted**, and opening one says "This recording was deleted". With none, it says "None needed deleting yet." Imported files are untouched either way. |
+| 20 | Uninstall: **Settings › Apps › Installed apps › Folio › Uninstall**. Run the diagnostics again. | Record what's left behind: the install folder, and Folio's data folder (the diagnostics report says where). |
 
 ## 5. Speed, memory and network while Folio works
 
