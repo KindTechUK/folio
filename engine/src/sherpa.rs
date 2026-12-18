@@ -7,6 +7,7 @@ use crate::{
     ProgressSink, SpeakerSpan, TranscriptionEngine, Word,
 };
 use anyhow::Context;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sherpa_onnx::{
@@ -14,8 +15,8 @@ use sherpa_onnx::{
     OfflineRecognizer, OfflineRecognizerConfig, OfflineSpeakerDiarization,
     OfflineSpeakerDiarizationConfig, OfflineSpeakerSegmentationModelConfig,
     OfflineSpeakerSegmentationPyannoteModelConfig, OfflineTransducerModelConfig,
-    OfflineWhisperModelConfig, SileroVadModelConfig, SpeakerEmbeddingExtractorConfig,
-    VadModelConfig, VoiceActivityDetector,
+    OfflineWhisperModelConfig, SileroVadModelConfig, SpeakerEmbeddingExtractor,
+    SpeakerEmbeddingExtractorConfig, VadModelConfig, VoiceActivityDetector,
 };
 
 use crate::segment::{energy_cuts, Leveller};
@@ -648,7 +649,8 @@ impl Diarizer {
     }
 
     /// Diarize 16 kHz mono `samples` into speaker spans. `num_speakers = None`
-    /// auto-detects.
+    /// auto-detects, and then labels that sound alike are joined (see
+    /// [`crate::speakers::tidy_labels`]).
     pub fn diarize(
         &self,
         samples: &[f32],
@@ -707,7 +709,81 @@ impl Diarizer {
             })
             .collect();
         spans.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+        if num_speakers.is_none() {
+            let prints = self.voiceprints(samples, sample_rate, &spans)?;
+            spans = crate::speakers::tidy_labels(&spans, &prints);
+        }
         Ok(spans)
+    }
+
+    /// Each label's average voiceprint, made as Sokki makes it: the label's
+    /// longest spans first, as pieces of 1–15 s with 0.1 s trimmed from each
+    /// edge, up to 60 s in all, each normalised, weighted by length. A label
+    /// with no piece long enough to embed has none. About 2 s for a 17-minute
+    /// meeting, against 48 s for diarizing it.
+    fn voiceprints(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        spans: &[SpeakerSpan],
+    ) -> anyhow::Result<BTreeMap<String, Vec<f32>>> {
+        const MIN_PIECE_S: f64 = 1.0;
+        const MAX_PIECE_S: f64 = 15.0;
+        const EDGE_S: f64 = 0.1;
+        const PER_LABEL_S: f64 = 60.0;
+        let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
+            model: Some(self.model_path(EMB_MODEL)),
+            num_threads: self.num_threads,
+            provider: Some("cpu".to_string()),
+            ..Default::default()
+        })
+        .ok_or_else(|| EngineError::Sherpa("create SpeakerEmbeddingExtractor returned None".into()))?;
+        let rate = f64::from(sample_rate);
+        let embed = |start: f64, end: f64| -> Option<Vec<f32>> {
+            let at = |t: f64| ((t * rate) as usize).min(samples.len());
+            let stream = extractor.create_stream()?;
+            stream.accept_waveform(sample_rate as i32, &samples[at(start)..at(end)]);
+            stream.input_finished();
+            if !extractor.is_ready(&stream) {
+                return None;
+            }
+            let v = extractor.compute(&stream)?;
+            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            (length > 0.0).then(|| v.iter().map(|x| x / length).collect())
+        };
+
+        let mut by_label: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();
+        for s in spans {
+            by_label.entry(s.speaker.as_str()).or_default().push((s.start, s.end));
+        }
+        let mut prints = BTreeMap::new();
+        for (label, mut pieces) in by_label {
+            pieces.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
+            let has_long = pieces[0].1 - pieces[0].0 >= MIN_PIECE_S;
+            let (mut sum, mut used) = (Vec::<f32>::new(), 0.0);
+            for (mut start, mut end) in pieces {
+                if used >= PER_LABEL_S || (has_long && end - start < MIN_PIECE_S) {
+                    break;
+                }
+                if end - start > MIN_PIECE_S + 2.0 * EDGE_S {
+                    (start, end) = (start + EDGE_S, end - EDGE_S);
+                }
+                if end - start > MAX_PIECE_S {
+                    let middle = (start + end) / 2.0;
+                    (start, end) = (middle - MAX_PIECE_S / 2.0, middle + MAX_PIECE_S / 2.0);
+                }
+                let Some(v) = embed(start, end) else { continue };
+                sum.resize(v.len(), 0.0);
+                for (total, x) in sum.iter_mut().zip(&v) {
+                    *total += (end - start) as f32 * x;
+                }
+                used += end - start;
+            }
+            if !sum.is_empty() {
+                prints.insert(label.to_string(), sum);
+            }
+        }
+        Ok(prints)
     }
 }
 

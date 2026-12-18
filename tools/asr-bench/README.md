@@ -19,6 +19,7 @@ rm -rf ~/folio-bench-pack/.cache
 | `ami-ihm` | the leaderboard's AMI-Cleaned (headset microphones) | 150 |
 | `earnings22` | earnings calls in short chunks, original transcripts | 150 |
 | `ami-sdm-long` | whole meetings IS1009a, ES2004a, TS3003a on the room microphone (55 min) | 3 |
+| `ami-sdm-long-speakers` | who spoke when in those meetings, from the AMI word files (no audio); used by `engine/tests/meetings.rs` | – |
 | `earnings22-long` | the leaderboard's 6 cleaned Earnings22 calls (115 min) | 6 |
 
 The short sets are voice2text's samples (same seed and rules), so scores compare with its grid. Long-form

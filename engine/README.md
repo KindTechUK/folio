@@ -25,10 +25,19 @@ official crate, **not** the deprecated `sherpa-rs`.
 2. **Diarization** (opt-in: `EngineConfig.diarize`, default `false`) — `OfflineSpeakerDiarization`: pyannote segmentation-3.0 +
    3D-Speaker (CAM++) embedding, `FastClustering` (threshold 0.9; fixed `num_clusters`
    when `num_speakers` is set, else `-1` = auto), `min_duration_on 0.3`, `min_duration_off 0.5`.
+   On auto, the labels are then tidied (`speakers::tidy_labels`): each label gets an average
+   CAM++ voiceprint, labels that match ≥ 0.7 are joined, and a label with under 5% of the speech
+   joins the one it sounds most like if they match ≥ 0.45. Otherwise it keeps its own label,
+   since it may be a quiet person. On two whole four-person AMI meetings this took the labels
+   from 15 and 11 to 7 each. People who say only a second or two still get no label of their
+   own: sherpa-onnx 2.0.4 groups only pieces with about 2 s of clear speech, and that setting
+   (`min_active_ratio`) isn't reachable from Rust (k2-fsa/sherpa-onnx#4303).
    Speakers labeled `SPEAKER_{nn:02}`.
 3. **Merge** — each word gets the speaker of the diarized span it overlaps most
    (nearest-by-midpoint fallback; `UNKNOWN` if there are no spans). Segment speaker =
    duration-weighted majority of its words. Identical logic to `core`'s `assignSpeakers`.
+   The speakers are then renumbered `SPEAKER_00`, `SPEAKER_01`… in the order of their first
+   word, with no gaps (`speakers::number_by_first_word`).
    Without diarization, `merge::from_asr` builds a speaker-less transcript.
 
 ## Public API (`src/lib.rs`)
