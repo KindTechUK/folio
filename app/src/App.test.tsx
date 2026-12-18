@@ -199,6 +199,10 @@ beforeEach(() => {
         return recordingDuration();
       case "list_microphones":
         return Promise.resolve(microphones);
+      case "sweep_old_recordings":
+        return Promise.resolve(0);
+      case "get_recording_cleanup":
+        return Promise.resolve(null);
       case "set_microphone":
         return Promise.resolve();
       default:

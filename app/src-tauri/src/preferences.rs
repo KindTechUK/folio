@@ -1,7 +1,8 @@
 //! Choices someone made that aren't about recording from anywhere: which
-//! microphone to record with. Kept in `preferences.json` in Folio's data
-//! folder, which is used on every system (`settings.json` is only read where
-//! Folio can record from anywhere, and its card saves all of it back at once).
+//! microphone to record with, and when to delete old recordings. Kept in
+//! `preferences.json` in Folio's data folder, which is used on every system
+//! (`settings.json` is only read where Folio can record from anywhere, and its
+//! card saves all of it back at once).
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -17,6 +18,10 @@ pub struct Preferences {
     /// The microphone to record with; none means the system default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone: Option<crate::microphone::Device>,
+    /// Delete Folio's own recordings once they're this many days old (see
+    /// [`crate::cleanup`]); none means keep them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_recordings_after_days: Option<u32>,
 }
 
 /// Held while the file is read, changed and written, so two changes at once

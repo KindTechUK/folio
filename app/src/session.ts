@@ -35,6 +35,8 @@ export interface SessionMeta {
   audioAvailable: boolean;
   /** Something is at the saved path (it may still not be playable). */
   audioExists: boolean;
+  /** Folio deleted the recording, as chosen in Models & settings. */
+  audioDeleted?: boolean;
 }
 
 /** A saved transcript the Rust `search_sessions` command found words in. */

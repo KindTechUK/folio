@@ -46,15 +46,17 @@ const ANNOUNCE_AFTER_FOCUS_MS = 900;
  * playback. Both are fixed by finding the file again.
  */
 export interface AudioProblem {
-  kind: "missing" | "notApproved";
+  kind: "missing" | "notApproved" | "deleted";
   path: string;
+  /** When Folio deleted it, for `deleted` (RFC 3339). */
+  deletedAt?: string;
 }
 
 /** What the player says in place of its controls when it can't play. */
 interface PlaybackProblem {
   title: string;
   detail: string;
-  action: "find" | "show";
+  action: "find" | "show" | null;
 }
 
 /** A saved path as people know it: without Windows' `\\?\` prefix. */
@@ -64,6 +66,22 @@ function shownPath(path: string): string {
 }
 
 function knownProblem(problem: AudioProblem): PlaybackProblem {
+  if (problem.kind === "deleted") {
+    const day = problem.deletedAt
+      ? new Date(problem.deletedAt).toLocaleDateString(undefined, {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        })
+      : null;
+    return {
+      title: "This recording was deleted",
+      detail: day
+        ? `Folio deleted it on ${day}, as set in Models & settings.`
+        : "Folio deleted it, as set in Models & settings.",
+      action: null,
+    };
+  }
   const path = shownPath(problem.path);
   return {
     title: "Can't play this recording",

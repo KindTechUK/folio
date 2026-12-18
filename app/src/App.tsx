@@ -79,6 +79,9 @@ const MODEL_LABELS: Record<string, string> = {
 
 type SaveStatus = "saved" | "saving" | "error";
 
+/** How often old recordings are looked for while Folio runs. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 // The key held to choose several files in the picker.
 const MULTI_SELECT_KEY =
   typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "Command" : "Ctrl";
@@ -154,6 +157,8 @@ interface LoadedSession {
   ownRecording?: boolean;
   /** Folio closed while adding to it, and what was added isn't in the transcript yet. */
   unsavedAddition?: boolean;
+  /** When Folio deleted the recording, as chosen in Models & settings. */
+  audioDeletedAt?: string | null;
 }
 
 /** Good or neutral news about the transcript just opened. */
@@ -170,6 +175,9 @@ function transcriptName(meta: OpenSessionMeta): string {
 /** Why a loaded transcript's recording can't be played, or null when it can. */
 function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
   if (loaded.audioAvailable) return null;
+  if (loaded.audioDeletedAt) {
+    return { kind: "deleted", path: loaded.session.audioPath, deletedAt: loaded.audioDeletedAt };
+  }
   return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
 }
 
@@ -317,6 +325,21 @@ export default function App() {
     setInstalledAsrModel(selectAsrModel(packs));
     setModelsChecked(true);
   }
+
+  // Delete recordings older than the limit chosen in Models & settings, if
+  // there is one: now, and once a day while Folio runs. Never the open one.
+  useEffect(() => {
+    const sweep = () =>
+      invoke<number>("sweep_old_recordings", { keep: metaRef.current?.id ?? null }).then(
+        (deleted) => {
+          if (deleted > 0) setLibrarySaves((n) => n + 1);
+        },
+        (e) => console.error("deleting old recordings:", e),
+      );
+    void sweep();
+    const daily = setInterval(() => void sweep(), DAY_MS);
+    return () => clearInterval(daily);
+  }, []);
 
   // Soft advisory on mount: the backend checks the drive holding the library;
   // non-Windows builds report `unknown`.
@@ -1509,7 +1532,13 @@ export default function App() {
               onProgress={setStopProgress}
             />
           ) : view === "models" ? (
-            <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
+            <Models
+              onPacksChanged={updateModelStatus}
+              device={device}
+              onRecord={() => navigate("record")}
+              openSessionId={currentSessionMeta?.id ?? null}
+              onRecordingsDeleted={() => setLibrarySaves((n) => n + 1)}
+            />
           ) : (
             <Library
               onOpen={(id, found) => void openSession(id, null, found)}

@@ -487,7 +487,7 @@ pub(crate) fn interrupted_recordings_in(
 
 /// The recordings (resolved) that saved transcripts use, each with those
 /// transcripts: there can be several, as when one is also imported.
-fn recordings_with_a_transcript(library: &Path) -> BTreeMap<PathBuf, Vec<SessionRecording>> {
+pub(crate) fn recordings_with_a_transcript(library: &Path) -> BTreeMap<PathBuf, Vec<SessionRecording>> {
     let mut used: BTreeMap<PathBuf, Vec<SessionRecording>> = BTreeMap::new();
     for session in crate::library::session_recordings_in(library) {
         if let Ok(recording) = Path::new(&session.audio_path).canonicalize() {
@@ -2113,7 +2113,8 @@ pub async fn discard_recording(app: AppHandle) -> Result<(), String> {
     .map_err(|e| format!("recording task failed: {e}"))?
 }
 
-fn active_path(app: &AppHandle) -> Option<PathBuf> {
+/// The recording in progress, if there is one.
+pub(crate) fn active_path(app: &AppHandle) -> Option<PathBuf> {
     app.state::<RecorderState>().active.lock().unwrap().as_ref().map(|a| a.path.clone())
 }
 

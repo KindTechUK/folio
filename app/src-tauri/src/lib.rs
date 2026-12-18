@@ -8,6 +8,7 @@
 //! scripts/check-no-network.sh, for every system Folio runs on).
 
 mod anywhere;
+mod cleanup;
 mod commands;
 mod device;
 mod keep_awake;
@@ -92,6 +93,10 @@ pub fn run() {
             device::device_profile,
             microphone::list_microphones,
             microphone::set_microphone,
+            cleanup::get_recording_cleanup,
+            cleanup::count_old_recordings,
+            cleanup::set_recording_cleanup,
+            cleanup::sweep_old_recordings,
             system::delete_transcript,
             recorder::start_recording,
             recorder::pause_recording,

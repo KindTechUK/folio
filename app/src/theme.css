@@ -2056,6 +2056,53 @@ td {
   line-height: 1.5;
 }
 
+/* "Deleting recordings" (DeletingRecordings.tsx). */
+.cleanup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.cleanup-row label {
+  font-weight: 600;
+}
+
+.cleanup-row select {
+  min-width: 240px;
+}
+
+.cleanup-status,
+.cleanup-error {
+  margin: 0;
+  color: var(--slate-600);
+  font-size: var(--text-sm);
+}
+
+.cleanup-status.on {
+  color: var(--privacy);
+}
+
+.cleanup-error {
+  color: var(--danger);
+}
+
+.cleanup-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 74ch;
+  color: var(--slate-500);
+  font-size: var(--text-xs);
+}
+
+.confirm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .model-card-actions {
   display: flex;
   flex-wrap: wrap;

@@ -54,6 +54,15 @@ describe("Library", () => {
     expect(screen.getByText("Missing")).toBeInTheDocument();
   });
 
+  it("marks a recording Folio deleted as Deleted rather than Missing", async () => {
+    const deleted = { ...sessions[1]!, audioDeleted: true };
+    invokeMock.mockImplementation(async () => [sessions[0], deleted]);
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
+
+    expect(await screen.findByText("Deleted")).toBeInTheDocument();
+    expect(screen.queryByText("Missing")).not.toBeInTheDocument();
+  });
+
   it("filters transcripts by filename", async () => {
     render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
     await screen.findByText("client-interview.m4a");
