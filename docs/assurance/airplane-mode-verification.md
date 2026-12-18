@@ -77,8 +77,9 @@ linked network crate and **not** something the shipped client binary does at
 runtime. The shipped binary contains the libraries statically; it opens no
 sockets. The gate therefore scopes to *linked runtime crates*. For a
 **provably-offline build** (not just runtime), vendor the libs and set
-`SHERPA_ONNX_LIB_DIR` so even the build performs no fetch (🚧 CI does not yet
-vendor the libs; CI builds perform the one-time build-time fetch).
+`SHERPA_ONNX_LIB_DIR` so even the build performs no fetch. CI's Rust jobs do
+this: they fetch the pinned archive, check its SHA-256 and set
+`SHERPA_ONNX_LIB_DIR`, so the build script downloads nothing.
 
 ---
 
