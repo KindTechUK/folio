@@ -84,10 +84,12 @@ export SHERPA_ONNX_LIB_DIR=/abs/path/to/vendored/sherpa-onnx/lib
 cargo build --offline
 ```
 
-The network-crate gate runs in CI (job `gate` in `.github/workflows/ci.yml`). CI's
-Rust jobs fetch the pinned archive themselves, check its SHA-256 and set
-`SHERPA_ONNX_LIB_DIR` (`.github/actions/sherpa-onnx-libs`), so their build scripts
-download nothing.
+The network-crate gate runs in CI (job `gate` in `.github/workflows/ci.yml`). The
+`engine`, `app-backend`, `asr-bench` and `windows` jobs there fetch the pinned archive
+themselves, check its SHA-256 and set `SHERPA_ONNX_LIB_DIR`
+(`.github/actions/sherpa-onnx-libs`), so their build scripts download nothing. The
+release and bench builds (`release.yml`, `bench-build.yml`) and the `s5-llama` spike
+job still let the build script fetch the libs.
 
 ### Windows-CPU target
 
