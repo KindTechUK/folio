@@ -1663,6 +1663,31 @@ describe("Recording without opening Folio", () => {
     expect(screen.getByRole("heading", { name: "Choose recordings to transcribe" })).toBeInTheDocument();
   });
 
+  it("doesn't start later when Import recordings… comes after Start, before Folio could act on either", async () => {
+    // Opened by the first: the speech model is still being looked for.
+    const commands = invokeMock.getMockImplementation()!;
+    let modelsListed = () => {};
+    invokeMock.mockImplementation((command: string, args?: unknown) =>
+      command === "list_model_packs"
+        ? new Promise((resolve) => {
+            modelsListed = () => resolve(modelPacks);
+          })
+        : commands(command, args),
+    );
+    render(<App />);
+    await screen.findByRole("heading", { name: "Transcripts", level: 1 });
+
+    emit("tray-command", "start");
+    emit("tray-command", "import");
+    await act(async () => modelsListed());
+    await waitFor(() => expect(called("pick_recordings")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /^Record/ }));
+
+    expect(await screen.findByRole("button", { name: "Start recording" })).toBeInTheDocument();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(called("start_recording")).toHaveLength(0);
+  });
+
   it("opens the transcript a notification is about", async () => {
     sessions = [{ ...SECOND_SESSION, audioAvailable: true, audioExists: true }];
     render(<App />);

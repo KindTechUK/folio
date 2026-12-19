@@ -18,7 +18,7 @@ use super::{ask_to_start, send};
 use crate::anywhere::{open_main, StartedWith};
 
 #[cfg(windows)]
-pub use jump_list::{at_launch, exiting, set_app_id, update};
+pub use jump_list::{at_launch, exiting, passed_on, set_app_id, update};
 #[cfg(target_os = "macos")]
 pub use dock::start;
 
@@ -39,30 +39,36 @@ pub fn run(app: &AppHandle, command: &str) {
 mod jump_list {
     use std::sync::Mutex;
 
-    use tauri::AppHandle;
-    use windows::core::{Interface, Result, HSTRING, PWSTR};
+    use tauri::{AppHandle, Manager};
+    use windows::core::{Interface, Result, HSTRING};
     use windows::Win32::Foundation::VARIANT_TRUE;
     use windows::Win32::Storage::EnhancedStorage::{
         PKEY_AppUserModel_IsDestListSeparator, PKEY_Title,
     };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::System::Variant::{VT_BOOL, VT_LPWSTR};
     use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW,
-        SetCurrentProcessExplicitAppUserModelID, ShellLink,
+        SetCurrentProcessExplicitAppUserModelID, SHStrDupW, ShellLink,
     };
 
+    use super::super::Desktop;
     use crate::anywhere::menu::{quick_actions, MenuEntry};
     use crate::anywhere::{task_arg, task_command, Os, Phase};
 
     /// The tasks last written, so that they're written only when they change:
     /// [`update`] runs each second while recording.
     static WRITTEN: Mutex<Option<Vec<MenuEntry>>> = Mutex::new(None);
+
+    /// A task passed on while this copy of Folio was still starting, kept for
+    /// [`at_launch`].
+    static EARLY: Mutex<Option<&'static str>> = Mutex::new(None);
 
     /// Give Folio's windows the ID the installer gives its shortcuts in the Start
     /// menu and on the desktop: Tauri's installer uses the app's identifier. Then
@@ -82,12 +88,26 @@ mod jump_list {
         }
     }
 
-    /// Folio was started from a task in its Jump List while it wasn't running.
-    /// Pause, Resume and Stop are only left there if Folio stopped suddenly:
-    /// nothing is recording now, so those just open it.
+    /// A task chosen while Folio runs, passed on by the single-instance plugin.
+    /// That can happen while Folio is still starting: the plugin listens before
+    /// Folio's setup runs, and making the webview handles messages. Then the task
+    /// waits for [`at_launch`], since what it needs isn't there yet.
+    pub fn passed_on(app: &AppHandle, command: &'static str) {
+        if app.try_state::<Desktop>().is_some() {
+            super::run(app, command);
+        } else {
+            *EARLY.lock().unwrap() = Some(command);
+        }
+    }
+
+    /// Folio was started from a task in its Jump List while it wasn't running,
+    /// or one was chosen while it started: the later one is run. Pause, Resume
+    /// and Stop are only left there if Folio stopped suddenly: nothing is
+    /// recording now, so those just open it.
     pub fn at_launch(app: &AppHandle) {
         let args: Vec<String> = std::env::args().collect();
-        if let Some(command @ ("start" | "import")) = task_command(&args) {
+        let chosen = EARLY.lock().unwrap().take().or(task_command(&args));
+        if let Some(command @ ("start" | "import")) = chosen {
             super::run(app, command);
         }
     }
@@ -115,14 +135,20 @@ mod jump_list {
 
     fn write(tasks: &[MenuEntry]) -> std::result::Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        unsafe { write_list(&HSTRING::from(exe.as_os_str()), tasks) }.map_err(|e| e.to_string())
+        // The main thread's COM is set up by the webview already, in this mode;
+        // if not, this does it. S_OK and S_FALSE are ours to balance.
+        let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // Into words before COM is let go of: an error can hold a COM object.
+        let written = unsafe { write_list(&HSTRING::from(exe.as_os_str()), tasks) }
+            .map_err(|e| e.to_string());
+        if init.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        written
     }
 
     unsafe fn write_list(exe: &HSTRING, tasks: &[MenuEntry]) -> Result<()> {
         unsafe {
-            // The main thread's COM is set up by the webview already, in this
-            // mode; if not, this does it.
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let list: ICustomDestinationList =
                 CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
             let mut slots = 0;
@@ -183,12 +209,12 @@ mod jump_list {
             link.SetPath(exe)?;
             link.SetArguments(&HSTRING::from(arg))?;
             link.SetIconLocation(exe, 0)?;
-            let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
             let mut value = PROPVARIANT::default();
             let inner = &mut value.Anonymous.Anonymous;
             inner.vt = VT_LPWSTR;
-            // Borrows `title`, which outlives it, so it's never cleared.
-            inner.Anonymous.pwszVal = PWSTR(title.as_ptr().cast_mut());
+            // A copy from COM's allocator: dropping `value` frees it with that
+            // allocator (`PropVariantClear`), so it can't point at Rust memory.
+            inner.Anonymous.pwszVal = SHStrDupW(&HSTRING::from(title))?;
             let store: IPropertyStore = link.cast()?;
             store.SetValue(&PKEY_Title, &value)?;
             store.Commit()?;

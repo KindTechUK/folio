@@ -41,7 +41,7 @@ pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
         // A task in Folio's Jump List, chosen while Folio runs.
         if let Some(command) = super::task_command(&args) {
-            quick_actions::run(app, command);
+            quick_actions::passed_on(app, command);
         } else if !args.iter().any(|arg| arg == super::HIDDEN_ARG) {
             super::open_main(app);
         }
