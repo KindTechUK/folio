@@ -45,8 +45,8 @@ pub async fn quit_now(app: AppHandle) {
 pub(crate) fn ask_before_terminating(app: &AppHandle) {
     use std::sync::OnceLock;
 
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{class, ffi, msg_send, sel};
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::sel;
     use tauri::Manager;
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -72,20 +72,40 @@ pub(crate) fn ask_before_terminating(app: &AppHandle) {
         return;
     }
     let method: extern "C-unwind" fn(&'static AnyObject, Sel, *mut AnyObject) -> usize = should_terminate;
-    // SAFETY: called on the main thread while the app starts, after tao has set
-    // the app's delegate. The method has the signature AppKit calls it with,
-    // and the type string says so ("Q@:@": an unsigned integer, from an object,
-    // a selector and an object).
+    // SAFETY: called on the main thread while the app starts. The method has
+    // the signature AppKit calls it with, and the type string says so ("Q@:@":
+    // an unsigned integer, from an object, a selector and an object).
     let added = unsafe {
+        let imp = std::mem::transmute::<_, Imp>(method);
+        add_to_app_delegate(sel!(applicationShouldTerminate:), imp, c"Q@:@")
+    };
+    if !added {
+        eprintln!("Folio can't ask before ⌘Q while recording; Quit in the menu bar still asks.");
+    }
+}
+
+/// Give the app's delegate a method AppKit calls, which Tauri has no way to
+/// add. Returns whether it was added.
+///
+/// # Safety
+///
+/// Main thread, after tao has set the app's delegate (while the app starts),
+/// and `imp` has the signature `types` describes.
+#[cfg(target_os = "macos")]
+pub(crate) unsafe fn add_to_app_delegate(
+    sel: objc2::runtime::Sel,
+    imp: objc2::runtime::Imp,
+    types: &std::ffi::CStr,
+) -> bool {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{class, ffi, msg_send};
+
+    unsafe {
         let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let delegate: *mut AnyObject = msg_send![ns_app, delegate];
         !delegate.is_null() && {
             let class = ffi::object_getClass(delegate) as *mut AnyClass;
-            let imp = std::mem::transmute::<_, Imp>(method);
-            ffi::class_addMethod(class, sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr()).as_bool()
+            ffi::class_addMethod(class, sel, imp, types.as_ptr()).as_bool()
         }
-    };
-    if !added {
-        eprintln!("Folio can't ask before ⌘Q while recording; Quit in the menu bar still asks.");
     }
 }

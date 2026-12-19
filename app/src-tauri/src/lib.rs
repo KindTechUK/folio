@@ -28,7 +28,8 @@ mod build_support;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::Manager;
-    anywhere::plugins(tauri::Builder::default())
+    let context = tauri::generate_context!();
+    anywhere::plugins(tauri::Builder::default(), &context.config().identifier)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(recorder::RecorderState::default())
@@ -102,7 +103,7 @@ pub fn run() {
             quit::quit_app,
             quit::quit_now
         ]))
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { code: None, api, .. } if quit::ask_first(app) => {
@@ -111,8 +112,11 @@ pub fn run() {
             // Selecting Folio in the Dock brings back a window that was closed.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => anywhere::open_main(app),
-            // However Folio ends, a recording still running is kept whole.
-            tauri::RunEvent::Exit => recorder::finish_on_exit(app),
+            tauri::RunEvent::Exit => {
+                // However Folio ends, a recording still running is kept whole.
+                recorder::finish_on_exit(app);
+                anywhere::exiting();
+            }
             _ => {}
         });
 }
