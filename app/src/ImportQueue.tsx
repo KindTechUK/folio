@@ -177,8 +177,7 @@ export function useImportQueue(onTranscribed: (saved: boolean) => void) {
     clear() {
       if (!runningRef.current) update(() => []);
     },
-    /** Forget a finished queue when it left nothing to act on. */
-    /** Returns whether the list is empty now. */
+    /** Forget a finished queue when it left nothing to act on. Returns whether the list is empty now. */
     clearIfAllSaved(): boolean {
       if (!runningRef.current && itemsRef.current.every((item) => item.status === "saved")) {
         update(() => []);

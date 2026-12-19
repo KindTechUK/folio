@@ -29,9 +29,7 @@ mod build_support;
 pub fn run() {
     use tauri::Manager;
     let context = tauri::generate_context!();
-    // Before any window: which taskbar button Folio's windows belong to (Windows).
-    anywhere::set_app_id(&context.config().identifier);
-    anywhere::plugins(tauri::Builder::default())
+    anywhere::plugins(tauri::Builder::default(), &context.config().identifier)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(recorder::RecorderState::default())

@@ -5,9 +5,9 @@ use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{include_image, AppHandle, Manager, Wry};
 
-use super::{ask_to_start, send, Desktop};
+use super::{run, Desktop};
 use crate::anywhere::menu::{clock, tray_menu, MenuEntry, MenuState};
-use crate::anywhere::{open_main, quit, Phase, StartedWith};
+use crate::anywhere::{Phase, StartedWith};
 
 const MAC: bool = cfg!(target_os = "macos");
 /// Menu ids are shared with the app's own menus.
@@ -51,12 +51,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .icon(idle_icon())
         .icon_as_template(MAC)
         .tooltip("Folio")
-        .on_menu_event(|app, event| match event.id().as_ref().strip_prefix(ID) {
-            Some("start") => ask_to_start(app, StartedWith::Icon),
-            Some("open") => open_main(app),
-            Some("quit") => quit(app),
-            Some(command) => send(app, command),
-            None => {}
+        .on_menu_event(|app, event| {
+            if let Some(command) = event.id().as_ref().strip_prefix(ID) {
+                run(app, command, StartedWith::Icon);
+            }
         })
         .build(app)?;
     app.state::<Desktop>().tray.lock().unwrap().icon = Some(icon);

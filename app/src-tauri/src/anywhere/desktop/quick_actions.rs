@@ -14,25 +14,16 @@
 
 use tauri::AppHandle;
 
-use super::{ask_to_start, send};
-use crate::anywhere::{open_main, StartedWith};
+use crate::anywhere::StartedWith;
 
-#[cfg(windows)]
-pub use jump_list::{at_launch, exiting, passed_on, set_app_id, update};
 #[cfg(target_os = "macos")]
 pub use dock::start;
+#[cfg(windows)]
+pub use jump_list::{set_app_id, start, update};
 
-/// Do what a quick action asks: a `tray-command`.
+/// Do what a quick action asks.
 pub fn run(app: &AppHandle, command: &str) {
-    match command {
-        "start" => ask_to_start(app, StartedWith::QuickAction),
-        // The page opens the file picker on its import card.
-        "import" => {
-            open_main(app);
-            send(app, "import");
-        }
-        _ => send(app, command),
-    }
+    super::run(app, command, StartedWith::QuickAction);
 }
 
 #[cfg(windows)]
@@ -41,7 +32,7 @@ mod jump_list {
 
     use tauri::{AppHandle, Manager};
     use windows::core::{Interface, Result, HSTRING};
-    use windows::Win32::Foundation::VARIANT_TRUE;
+    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Storage::EnhancedStorage::{
         PKEY_AppUserModel_IsDestListSeparator, PKEY_Title,
     };
@@ -50,7 +41,7 @@ mod jump_list {
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
-    use windows::Win32::System::Variant::{VT_BOOL, VT_LPWSTR};
+    use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
@@ -65,10 +56,6 @@ mod jump_list {
     /// The tasks last written, so that they're written only when they change:
     /// [`update`] runs each second while recording.
     static WRITTEN: Mutex<Option<Vec<MenuEntry>>> = Mutex::new(None);
-
-    /// A task passed on while this copy of Folio was still starting, kept for
-    /// [`at_launch`].
-    static EARLY: Mutex<Option<&'static str>> = Mutex::new(None);
 
     /// Give Folio's windows the ID the installer gives its shortcuts in the Start
     /// menu and on the desktop: Tauri's installer uses the app's identifier. Then
@@ -88,27 +75,16 @@ mod jump_list {
         }
     }
 
-    /// A task chosen while Folio runs, passed on by the single-instance plugin.
-    /// That can happen while Folio is still starting: the plugin listens before
-    /// Folio's setup runs, and making the webview handles messages. Then the task
-    /// waits for [`at_launch`], since what it needs isn't there yet.
-    pub fn passed_on(app: &AppHandle, command: &'static str) {
-        if app.try_state::<Desktop>().is_some() {
-            super::run(app, command);
-        } else {
-            *EARLY.lock().unwrap() = Some(command);
-        }
-    }
-
-    /// Folio was started from a task in its Jump List while it wasn't running,
-    /// or one was chosen while it started: the later one is run. Pause, Resume
-    /// and Stop are only left there if Folio stopped suddenly: nothing is
-    /// recording now, so those just open it.
-    pub fn at_launch(app: &AppHandle) {
-        let args: Vec<String> = std::env::args().collect();
-        let chosen = EARLY.lock().unwrap().take().or(task_command(&args));
-        if let Some(command @ ("start" | "import")) = chosen {
-            super::run(app, command);
+    /// Folio was started from a task in its Jump List while it wasn't running.
+    /// Pause, Resume and Stop are only left there if Folio stopped suddenly:
+    /// nothing is recording now, so those just open it. Anything chosen since
+    /// (such as another task, passed on while Folio started) is waiting for the
+    /// page already, and stands: it's later.
+    pub fn start(app: &AppHandle) {
+        if let Some(command @ ("start" | "import")) = task_command(std::env::args()) {
+            if app.state::<Desktop>().page.lock().unwrap().missed.is_none() {
+                super::run(app, command);
+            }
         }
     }
 
@@ -126,11 +102,6 @@ mod jump_list {
         if let Err(e) = write(&tasks) {
             eprintln!("no quick actions in the taskbar: {e}");
         }
-    }
-
-    /// Folio is quitting: leave what it offers when it isn't running.
-    pub fn exiting() {
-        update(Phase::Idle);
     }
 
     fn write(tasks: &[MenuEntry]) -> std::result::Result<(), String> {
@@ -164,41 +135,32 @@ mod jump_list {
 
     unsafe fn add_tasks(list: &ICustomDestinationList, exe: &HSTRING, tasks: &[MenuEntry]) -> Result<()> {
         unsafe {
+            // With none, the list is left without Folio's section.
+            if tasks.is_empty() {
+                return Ok(());
+            }
             let collection: IObjectCollection =
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
-            let mut any = false;
             for entry in tasks {
                 match entry {
                     MenuEntry::Command { command, label, .. } => {
                         let Some(arg) = task_arg(command) else { continue };
                         collection.AddObject(&task(exe, arg, label)?)?;
-                        any = true;
                     }
                     MenuEntry::Separator => collection.AddObject(&separator()?)?,
                     // Windows can't grey a task out, so there are none.
                     MenuEntry::Status(_) => {}
                 }
             }
-            // With none, the list is left without Folio's section.
-            if any {
-                list.AddUserTasks(&collection.cast::<IObjectArray>()?)?;
-            }
-            Ok(())
+            list.AddUserTasks(&collection.cast::<IObjectArray>()?)
         }
     }
 
     /// A line between tasks: a link that says it is one.
     unsafe fn separator() -> Result<IShellLinkW> {
         unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            let mut value = PROPVARIANT::default();
-            let inner = &mut value.Anonymous.Anonymous;
-            inner.vt = VT_BOOL;
-            inner.Anonymous.boolVal = VARIANT_TRUE;
-            let store: IPropertyStore = link.cast()?;
-            store.SetValue(&PKEY_AppUserModel_IsDestListSeparator, &value)?;
-            store.Commit()?;
-            Ok(link)
+            let link = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            with_property(link, &PKEY_AppUserModel_IsDestListSeparator, &PROPVARIANT::from(true))
         }
     }
 
@@ -215,8 +177,18 @@ mod jump_list {
             // A copy from COM's allocator: dropping `value` frees it with that
             // allocator (`PropVariantClear`), so it can't point at Rust memory.
             inner.Anonymous.pwszVal = SHStrDupW(&HSTRING::from(title))?;
+            with_property(link, &PKEY_Title, &value)
+        }
+    }
+
+    unsafe fn with_property(
+        link: IShellLinkW,
+        key: &PROPERTYKEY,
+        value: &PROPVARIANT,
+    ) -> Result<IShellLinkW> {
+        unsafe {
             let store: IPropertyStore = link.cast()?;
-            store.SetValue(&PKEY_Title, &value)?;
+            store.SetValue(key, value)?;
             store.Commit()?;
             Ok(link)
         }
@@ -229,8 +201,8 @@ mod dock {
     use std::sync::OnceLock;
 
     use muda::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{class, ffi, msg_send, sel};
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::sel;
     use tauri::AppHandle;
 
     use crate::anywhere::menu::{quick_actions, MenuEntry};
@@ -247,8 +219,7 @@ mod dock {
     }
 
     /// Give Folio's Dock icon its menu. Tauri has no way to, so this adds
-    /// `applicationDockMenu:` to its app delegate, as `quit.rs` adds
-    /// `applicationShouldTerminate:`. Main thread, once.
+    /// `applicationDockMenu:` to its app delegate. Main thread, once.
     pub fn start(app: &AppHandle) {
         if APP.set(app.clone()).is_err() {
             return;
@@ -260,19 +231,12 @@ mod dock {
         });
         let method: extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> *mut AnyObject =
             dock_menu;
-        // SAFETY: on the main thread while the app starts, after tao has set the
-        // app's delegate. The method has the signature AppKit calls it with, and
-        // the type string says so ("@@:@": an object, from an object, a selector
-        // and an object).
+        // SAFETY: on the main thread while the app starts. The method has the
+        // signature AppKit calls it with, and the type string says so ("@@:@":
+        // an object, from an object, a selector and an object).
         let added = unsafe {
-            let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let delegate: *mut AnyObject = msg_send![ns_app, delegate];
-            !delegate.is_null() && {
-                let class = ffi::object_getClass(delegate) as *mut AnyClass;
-                let imp = std::mem::transmute::<_, Imp>(method);
-                ffi::class_addMethod(class, sel!(applicationDockMenu:), imp, c"@@:@".as_ptr())
-                    .as_bool()
-            }
+            let imp = std::mem::transmute::<_, Imp>(method);
+            crate::quit::add_to_app_delegate(sel!(applicationDockMenu:), imp, c"@@:@")
         };
         if !added {
             eprintln!("no quick actions in the Dock");

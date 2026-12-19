@@ -11,7 +11,8 @@
 //! Recording itself is always run by the app's page, which also saves the
 //! transcript. Whatever someone chooses here is sent to it as a `tray-command`
 //! event: "start", "pause", "resume" or "stop", and "import" from the quick
-//! actions. The tab sends "open" the same way, which is handled here. The page says `page-ready` once it listens, and
+//! actions. The tab sends "open" the same way. Both "open" and "import" bring up
+//! Folio's window here. The page says `page-ready` once it listens, and
 //! `start-declined` when it can't start a recording asked for from here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +32,7 @@ mod desktop;
 #[path = "none.rs"]
 mod desktop;
 
-pub use desktop::{apply_settings, choosing_shortcut, exiting, plugins, set_app_id, settings_view};
+pub use desktop::{apply_settings, choosing_shortcut, exiting, plugins, settings_view};
 
 /// What a notification is about.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
@@ -58,8 +59,8 @@ const TASK_ARGS: [(&str, &str); 5] = [
 
 /// What a Jump List task asks for, from the arguments Folio was started with.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn task_command<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
-    args.iter().find_map(|arg| {
+pub fn task_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Option<&'static str> {
+    args.into_iter().find_map(|arg| {
         TASK_ARGS.iter().find(|(task, _)| *task == arg.as_ref()).map(|(_, command)| *command)
     })
 }
@@ -155,7 +156,10 @@ pub fn in_front(app: &AppHandle) -> bool {
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     app.listen("tray-command", move |event| {
-        if serde_json::from_str::<String>(event.payload()).is_ok_and(|command| command == "open") {
+        // Import: the page opens the file picker on its import card.
+        let opens = serde_json::from_str::<String>(event.payload())
+            .is_ok_and(|command| matches!(command.as_str(), "open" | "import"));
+        if opens {
             open_main(&handle);
         }
     });
@@ -432,10 +436,10 @@ mod tests {
     #[test]
     fn a_jump_list_task_asks_for_what_its_argument_says() {
         let exe = r"C:\Program Files\Folio\Folio.exe";
-        assert_eq!(task_command(&[exe, "--start-recording"]), Some("start"));
-        assert_eq!(task_command(&[exe, "--import-recordings"]), Some("import"));
-        assert_eq!(task_command(&[exe, "--start"]), None);
-        assert_eq!(task_command(&[exe]), None);
+        assert_eq!(task_command([exe, "--start-recording"]), Some("start"));
+        assert_eq!(task_command([exe, "--import-recordings"]), Some("import"));
+        assert_eq!(task_command([exe, "--start"]), None);
+        assert_eq!(task_command([exe]), None);
     }
 
     #[test]

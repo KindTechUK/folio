@@ -27,14 +27,28 @@ pub fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn command(command: &'static str, label: &str) -> MenuEntry {
+    MenuEntry::Command { command, label: label.into(), shortcut: None }
+}
+
 pub fn tray_menu(state: &MenuState) -> Vec<MenuEntry> {
+    let mut menu = recording_menu(state);
+    menu.push(command("open", "Open Folio"));
+    menu.push(MenuEntry::Separator);
+    // The dots say a question comes first.
+    menu.push(command("quit", if state.phase.busy() { "Quit Folio…" } else { "Quit Folio" }));
+    menu
+}
+
+/// The top of the menu bar menu: starting, or what the recording is doing.
+fn recording_menu(state: &MenuState) -> Vec<MenuEntry> {
     let command = |command: &'static str, label: &str| MenuEntry::Command {
         command,
         label: label.into(),
         shortcut: matches!(command, "start" | "stop").then(|| state.shortcut.clone()).flatten(),
     };
     let status = |doing: &str| MenuEntry::Status(format!("{doing} · {}", clock(state.elapsed_s)));
-    let mut menu = match state.phase {
+    match state.phase {
         Phase::Idle | Phase::Saved => vec![command("start", "Start recording")],
         Phase::Recording => vec![
             status("Recording"),
@@ -47,27 +61,17 @@ pub fn tray_menu(state: &MenuState) -> Vec<MenuEntry> {
             command("stop", "Stop and create transcript"),
         ],
         Phase::Finishing => vec![status("Finishing")],
-    };
-    menu.push(command("open", "Open Folio"));
-    menu.push(MenuEntry::Separator);
-    // The dots say a question comes first.
-    menu.push(command("quit", if state.phase.busy() { "Quit Folio…" } else { "Quit Folio" }));
-    menu
+    }
 }
 
 /// What right-clicking Folio's button in the taskbar (Windows) or its icon in
 /// the Dock (Mac) offers, above the system's own items. Recording and importing
 /// are kept apart by a line: Start works with Folio's window closed, and Import
-/// brings it up. The Mac's follow the menu bar menu, time included. Windows lists these as tasks, which can't be
-/// greyed out and are kept until Folio changes them, so there is no time, and
-/// nothing while the transcript is being made: nothing can be started then.
+/// brings it up. While recording, the Mac's follow the menu bar menu, time
+/// included. Windows lists these as tasks, which can't be greyed out and are
+/// kept until Folio changes them, so there is no time, and nothing while the
+/// transcript is being made: nothing can be started then.
 pub fn quick_actions(phase: Phase, elapsed_s: u64, os: Os) -> Vec<MenuEntry> {
-    let command = |command: &'static str, label: &str| MenuEntry::Command {
-        command,
-        label: label.into(),
-        shortcut: None,
-    };
-    let status = |doing: &str| MenuEntry::Status(format!("{doing} · {}", clock(elapsed_s)));
     let stop = || command("stop", "Stop and create transcript");
     match (os, phase) {
         (Os::Linux, _) => vec![],
@@ -79,9 +83,7 @@ pub fn quick_actions(phase: Phase, elapsed_s: u64, os: Os) -> Vec<MenuEntry> {
         (Os::Windows, Phase::Recording) => vec![command("pause", "Pause recording"), stop()],
         (Os::Windows, Phase::Paused) => vec![command("resume", "Resume recording"), stop()],
         (Os::Windows, Phase::Finishing) => vec![],
-        (Os::Mac, Phase::Recording) => vec![status("Recording"), command("pause", "Pause"), stop()],
-        (Os::Mac, Phase::Paused) => vec![status("Paused"), command("resume", "Resume"), stop()],
-        (Os::Mac, Phase::Finishing) => vec![status("Finishing")],
+        (Os::Mac, _) => recording_menu(&MenuState { phase, elapsed_s, shortcut: None }),
     }
 }
 
@@ -119,10 +121,6 @@ mod tests {
                 "Quit Folio…"
             ]
         );
-    }
-
-    fn command(command: &'static str, label: &str) -> MenuEntry {
-        MenuEntry::Command { command, label: label.into(), shortcut: None }
     }
 
     fn quick(phase: Phase, os: Os) -> Vec<MenuEntry> {
