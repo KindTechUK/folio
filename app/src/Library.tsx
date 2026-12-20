@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useInlineConfirm } from "./inlineConfirm";
 import type { SessionMeta } from "./session";
 import { Button, Chip } from "./ui";
 
@@ -16,15 +17,26 @@ interface LibraryProps {
 
 export default function Library({ onOpen, onImport, onRemove, changes }: LibraryProps) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
-  const [status, setStatus] = useState<string | null>(null);
+  // What happened last: a failure, or a transcript removed.
+  const [status, setStatus] = useState<{ text: string; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
+  const removeConfirm = useInlineConfirm();
+  // Each row's Open, where the focus goes when the row before it is removed.
+  const openButtons = useRef(new Map<string, HTMLButtonElement>());
+  const importRef = useRef<HTMLButtonElement>(null);
 
-  async function refresh() {
+  /** Whether the list loaded: when it didn't, the status says so. */
+  async function refresh(): Promise<boolean> {
     try {
       setSessions(await invoke<SessionMeta[]>("list_sessions"));
       setStatus(null);
+      return true;
     } catch (e) {
-      setStatus(`Couldn't load your transcripts. Select Refresh list to try again. Details: ${String(e)}`);
+      setStatus({
+        text: `Couldn't load your transcripts. Select Refresh list to try again. Details: ${String(e)}`,
+        failed: true,
+      });
+      return false;
     }
   }
 
@@ -39,20 +51,31 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
       )
     : sessions;
 
-  async function remove(id: string) {
-    if (
-      !window.confirm(
-        "Remove this saved transcript? The source recording will not be deleted.",
-      )
-    ) {
+  async function remove(session: SessionMeta) {
+    const row = visibleSessions.findIndex((s) => s.id === session.id);
+    const next = visibleSessions[row + 1] ?? visibleSessions[row - 1];
+    try {
+      await onRemove(session.id);
+    } catch (e) {
+      removeConfirm.keep();
+      setStatus({
+        text: `Couldn't remove this transcript. Try again. Details: ${String(e)}`,
+        failed: true,
+      });
       return;
     }
-    try {
-      await onRemove(id);
-      await refresh();
-    } catch (e) {
-      setStatus(`Couldn't remove this transcript. Try again. Details: ${String(e)}`);
+    removeConfirm.close();
+    // A list that couldn't be loaded says so, in place of this.
+    if (await refresh()) {
+      setStatus({
+        text: session.audioExists
+          ? `Removed ${session.audioFilename}. Its recording is still on this computer.`
+          : `Removed ${session.audioFilename}.`,
+        failed: false,
+      });
     }
+    // Its row has gone: on to the next one, the one before, or Import when none are left.
+    (next ? openButtons.current.get(next.id) : importRef.current)?.focus();
   }
 
   return (
@@ -71,17 +94,22 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
         <Button variant="ghost" onClick={() => void refresh()}>
           Refresh list
         </Button>
-        <Button variant="primary" onClick={onImport} style={{ marginLeft: "auto" }}>
+        <Button ref={importRef} variant="primary" onClick={onImport} style={{ marginLeft: "auto" }}>
           Import recording
         </Button>
-        {status && (
-          <span
-            role="status"
-            style={{ color: "var(--danger)", flexBasis: "100%", fontSize: "var(--text-sm)" }}
-          >
-            {status}
-          </span>
-        )}
+        {/* Kept in place, and in the accessibility tree while empty, so what
+            it says is read out as it changes. */}
+        <span
+          role="status"
+          className={status ? undefined : "sr-only"}
+          style={{
+            color: status?.failed ? "var(--danger)" : "var(--privacy)",
+            flexBasis: "100%",
+            fontSize: "var(--text-sm)",
+          }}
+        >
+          {status?.text}
+        </span>
       </div>
 
       {sessions.length === 0 ? (
@@ -153,23 +181,48 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                       {s.audioAvailable ? "Available" : s.audioExists ? "Can’t play" : "Missing"}
                     </Chip>
                   </td>
-                  <td style={{ whiteSpace: "nowrap" }}>
-                    <Button
-                      size="sm"
-                      data-testid={`open-${s.id}`}
-                      onClick={() => onOpen(s.id)}
-                      style={{ marginRight: 8 }}
-                    >
-                      Open
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      data-testid={`delete-${s.id}`}
-                      onClick={() => void remove(s.id)}
-                    >
-                      Remove transcript
-                    </Button>
+                  <td>
+                    {removeConfirm.confirming === s.id ? (
+                      <span key="confirm" className="library-confirm" role="group" aria-label="Confirm remove">
+                        <span>
+                          {s.audioExists
+                            ? "Remove this transcript? The recording stays on this computer."
+                            : "Remove this transcript? Its recording is missing, so this is the only copy of what was said."}
+                        </span>
+                        <Button size="sm" ref={removeConfirm.keepRef} onClick={removeConfirm.keep}>
+                          Keep
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => void remove(s)}>
+                          Remove
+                        </Button>
+                      </span>
+                    ) : (
+                      <span key="actions" className="library-actions">
+                        <Button
+                          size="sm"
+                          data-testid={`open-${s.id}`}
+                          ref={(el) => {
+                            if (el) openButtons.current.set(s.id, el);
+                            else openButtons.current.delete(s.id);
+                          }}
+                          onClick={() => onOpen(s.id)}
+                        >
+                          Open
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-testid={`delete-${s.id}`}
+                          ref={removeConfirm.triggerRef(s.id)}
+                          onClick={() => {
+                            setStatus(null);
+                            removeConfirm.ask(s.id);
+                          }}
+                        >
+                          Remove transcript
+                        </Button>
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

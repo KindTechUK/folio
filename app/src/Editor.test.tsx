@@ -1053,3 +1053,20 @@ describe("Editor speaker labels", () => {
     expect(document.activeElement).toBe(within(rows[0]!).getByRole("button", { name: "Counsel" }));
   });
 });
+
+describe("Export", () => {
+  it("opens on Word document, moves with the arrow keys, and closes back to Export", () => {
+    render(<Editor state={loadTranscript(PARAS)} setState={() => {}} />);
+    const exportButton = screen.getByRole("button", { name: "Export" });
+
+    fireEvent.click(exportButton);
+    expect(screen.getByRole("menuitem", { name: "Word document (.docx)" })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(screen.getByRole("menuitem", { name: "Plain text (.txt)" })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(exportButton).toHaveFocus();
+  });
+});

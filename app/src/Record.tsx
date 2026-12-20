@@ -7,10 +7,11 @@ import type { Transcript } from "@core/types";
 import { liveJoinLabel } from "./continued";
 import type { Continuing, Join, Line, RecordedTranscript } from "./continued";
 import { mmss } from "./format";
+import { useInlineConfirm } from "./inlineConfirm";
 import { withProgress } from "./progress";
 import type { ProgressView } from "./progress";
-import SpeakerBar from "./SpeakerBar";
-import { requestedSpeakers } from "./SpeakerOptions";
+import SpeakerBar, { requestedSpeakers } from "./SpeakerBar";
+import Tabs, { VIEW_TABS } from "./Tabs";
 import { Banner, Button } from "./ui";
 import { RecordHint } from "./Device";
 import type { DeviceProfile } from "./Device";
@@ -103,6 +104,8 @@ const LIVE_EMPTY = {
 const NOTES_SAVE_DELAY = 800;
 /** Show the catching-up note once live text is this far behind (seconds). */
 const BACKLOG_NOTE_S = 15;
+/** Said once when it starts: the note on screen counts the seconds, which would be read out each one. */
+const CATCHING_UP = "Live text is catching up. The recording itself is safe.";
 const IDLE_LEVEL: Level = { level: 0, speaking: false, elapsedS: 0, backlogS: 0 };
 const NO_WARNINGS: Warnings = { silent: false, narrowband: false };
 
@@ -217,7 +220,7 @@ export default function Record({
   const [deviceName, setDeviceName] = useState<string | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const discardConfirm = useInlineConfirm();
   const [progress, setProgress] = useState<ProgressView | null>(null);
   const [tab, setTab] = useState<"transcript" | "notes">("transcript");
   const [notes, setNotes] = useState("");
@@ -320,7 +323,7 @@ export default function Record({
     setWarnings(NO_WARNINGS);
     setDeviceStatus(null);
     setDeviceName(null);
-    setConfirmDiscard(false);
+    discardConfirm.close();
     setProgress(null);
     setTab("transcript");
     notesRef.current = "";
@@ -420,7 +423,7 @@ export default function Record({
     const audioPath = audioPathRef.current;
     if (!audioPath) return;
     setPhase("stopping");
-    setConfirmDiscard(false);
+    discardConfirm.close();
     // Back up what was typed just before Stop; typing can carry on while it finishes.
     flushNotes();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
@@ -613,6 +616,7 @@ export default function Record({
         : phase === "discarding"
           ? "Discarding…"
           : "Recording";
+  const catchingUp = level.backlogS > BACKLOG_NOTE_S && phase === "recording";
   const nothingSaid = !utterances.some((u) => !join || u.start >= join.atSec);
 
   return (
@@ -659,28 +663,7 @@ export default function Record({
         </p>
       )}
 
-      <div className="recording-tabs" role="tablist" aria-label="Recording view">
-        <button
-          type="button"
-          role="tab"
-          id="tab-transcript"
-          aria-selected={tab === "transcript"}
-          aria-controls="panel-transcript"
-          onClick={() => setTab("transcript")}
-        >
-          Transcript
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-notes"
-          aria-selected={tab === "notes"}
-          aria-controls="panel-notes"
-          onClick={() => setTab("notes")}
-        >
-          Your notes
-        </button>
-      </div>
+      <Tabs label="Recording view" tabs={VIEW_TABS} selected={tab} onSelect={setTab} />
 
       {/* What is added to a transcript has speakers if the transcript does. */}
       {!adding && (
@@ -735,8 +718,11 @@ export default function Record({
             {LIVE_EMPTY[live]}
           </p>
         )}
+        {/* Not read out: the live region should say only what was said. */}
         {phase === "recording" && level.speaking && (
-          <p className="live-listening">Listening…</p>
+          <p className="live-listening" aria-hidden="true">
+            Listening…
+          </p>
         )}
       </div>
 
@@ -752,15 +738,15 @@ export default function Record({
         </div>
       )}
 
-      {confirmDiscard ? (
-        <div className="recording-actions" role="group" aria-label="Confirm discard">
+      {discardConfirm.confirming !== null ? (
+        <div key="confirm" className="recording-actions" role="group" aria-label="Confirm discard">
           <span>
             {continuing
               ? "Delete what you've just recorded? The transcript stays as it was."
               : "Delete this recording? Nothing will be saved."}
           </span>
           {/* The safe choice comes first, where the pointer was over Discard. */}
-          <Button onClick={() => setConfirmDiscard(false)} disabled={busy}>
+          <Button ref={discardConfirm.keepRef} onClick={discardConfirm.keep} disabled={busy}>
             Keep recording
           </Button>
           <Button variant="danger" onClick={() => void discard()} disabled={busy}>
@@ -768,14 +754,19 @@ export default function Record({
           </Button>
         </div>
       ) : (
-        <div className="recording-actions">
+        <div key="actions" className="recording-actions">
           <Button onClick={() => void togglePause()} disabled={busy}>
             {phase === "paused" ? "Resume" : "Pause"}
           </Button>
           <Button variant="primary" onClick={() => void stop()} disabled={busy}>
             {adding ? "Stop and add to transcript" : "Stop and create transcript"}
           </Button>
-          <Button variant="ghost" onClick={() => setConfirmDiscard(true)} disabled={busy}>
+          <Button
+            variant="ghost"
+            ref={discardConfirm.triggerRef()}
+            onClick={() => discardConfirm.ask()}
+            disabled={busy}
+          >
             Discard
           </Button>
         </div>
@@ -813,12 +804,15 @@ export default function Record({
           {NARROWBAND_MESSAGE}
         </Banner>
       )}
-      {level.backlogS > BACKLOG_NOTE_S && phase === "recording" && (
-        <p className="live-backlog" role="status">
+      {catchingUp && (
+        <p className="live-backlog">
           Live text is catching up (about {Math.round(level.backlogS)} s behind). The recording
           itself is safe.
         </p>
       )}
+      <p className="sr-only" role="status">
+        {catchingUp ? CATCHING_UP : ""}
+      </p>
 
     </section>
     </>

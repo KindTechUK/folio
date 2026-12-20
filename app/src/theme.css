@@ -818,6 +818,28 @@ td {
   background: var(--slate-50);
 }
 
+.library-actions {
+  display: flex;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+/* Remove's question, in place of the row's buttons: the words above, the
+   choices under them, so the column keeps its width. */
+.library-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 300px;
+  font-size: var(--text-sm);
+  color: var(--slate-700);
+}
+
+.library-confirm > span {
+  flex-basis: 100%;
+}
+
 .transcript-library {
   container: transcripts / inline-size;
 }
@@ -1834,6 +1856,29 @@ td {
   .chip,
   .join-chip {
     border-color: CanvasText;
+  }
+
+  /* Windows drops background colours here, which would leave the input level
+     empty: give it an edge and draw its fill. The edge tab's bars are below,
+     after their own rules. */
+  .level-meter {
+    border: 1px solid CanvasText;
+  }
+
+  .level-meter > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  /* The pair of tabs is otherwise bare text, and the selected one is told
+     apart only by its background. Focus draws its own ring, outside. */
+  .recording-tabs {
+    border: 1px solid ButtonText;
+  }
+
+  .recording-tabs > button[aria-selected="true"]:not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 
@@ -2882,6 +2927,25 @@ td {
 .indicator-text {
   color: var(--slate-700);
   font-size: var(--text-sm);
+}
+
+/* High Contrast drops background colours, which would leave the level and
+   saving bars empty and the › button bare: give each an edge, and draw the
+   bars' fill. After the rules above, which it overrides. */
+@media (forced-colors: active) {
+  .indicator-bar {
+    border: 1px solid CanvasText;
+  }
+
+  .indicator-bar > div,
+  .indicator-bar.saving > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .indicator-hide {
+    border: 1px solid ButtonText;
+  }
 }
 
 /* Windows: rounded, with room for its shadow in a see-through window. */

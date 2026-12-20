@@ -139,7 +139,7 @@ export default function Indicator() {
           <button
             type="button"
             className="indicator-hide"
-            aria-label="Hide controls"
+            aria-label={phase === "saved" ? "Close" : "Hide controls"}
             onClick={() => (phase === "saved" ? void emit("indicator-done") : toggle(false))}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
