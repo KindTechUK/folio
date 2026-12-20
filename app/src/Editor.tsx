@@ -386,11 +386,29 @@ export default function Editor({
   );
   const heard = findText.trim();
   const written = replaceText.trim();
-  const canAddFix = heard !== "" && written !== "";
+  const filled = heard !== "" && written !== "";
+  // A vocabulary fix matches whole words and ignores capitals, so it's only
+  // saved from a search that matches the same way.
+  const canAddFix = filled && findWhole && !findCase;
+  // Whenever the pair can't be saved, the box is unticked for real, so it
+  // never ticks itself again for the next pair.
+  if (alsoFix && !canAddFix) setAlsoFix(false);
+  const alsoFixHint = !filled
+    ? "Adds the pair to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals."
+    : !canAddFix
+      ? `New transcripts match whole words and ignore capitals, so to save this pair, ${[
+          !findWhole && "turn on Whole word",
+          findCase && "turn off Match case",
+        ]
+          .filter(Boolean)
+          .join(" and ")}.`
+      : alsoFix
+        ? `From now on, Folio will write “${written}” wherever it hears “${heard}” as a whole word, in any capitals. Transcripts you already have don’t change.`
+        : `Adds “${heard} → ${written}” to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals.`;
 
   // Replace all; with the box ticked, the pair is also saved as a vocabulary
-  // fix. The box is unticked after every Replace all, and when either field
-  // is cleared, so it never carries on to the next pair unseen.
+  // fix. The box is unticked after every Replace all too, so it never carries
+  // on to the next pair unseen.
   async function replaceEverywhere() {
     const { state: next, count } = replaceAll(state, findText, replaceText, findOpts);
     setState(next);
@@ -1036,7 +1054,6 @@ export default function Editor({
               onChange={(e) => {
                 setFindText(e.target.value);
                 setReplaced(null);
-                if (e.target.value.trim() === "") setAlsoFix(false);
               }}
             />
           </label>
@@ -1048,7 +1065,6 @@ export default function Editor({
               onChange={(e) => {
                 setReplaceText(e.target.value);
                 setReplaced(null);
-                if (e.target.value.trim() === "") setAlsoFix(false);
               }}
             />
           </label>
@@ -1102,11 +1118,7 @@ export default function Editor({
                   Also fix in future transcripts
                 </label>
                 <span id="find-future-hint" className="find-future-hint">
-                  {!canAddFix
-                    ? "Adds the pair to your vocabulary, so new transcripts get it right."
-                    : alsoFix
-                      ? `From now on, Folio will write “${written}” wherever it hears “${heard}”. Transcripts you already have don’t change.`
-                      : `Adds “${heard} → ${written}” to your vocabulary, so new transcripts get it right.`}
+                  {alsoFixHint}
                 </span>
               </div>
             )}

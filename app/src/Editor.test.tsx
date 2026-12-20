@@ -485,6 +485,8 @@ describe("Editor (jsdom)", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
       target: { value: "Okafor" },
     });
+    expect(box).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
     expect(box).toBeEnabled();
     expect(box).not.toBeChecked();
 
@@ -506,6 +508,7 @@ describe("Editor (jsdom)", () => {
     const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
     fireEvent.change(find, { target: { value: "witness" } });
     fireEvent.change(replace, { target: { value: "Witness" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
     fireEvent.click(box);
     expect(box).toBeChecked();
 
@@ -517,6 +520,40 @@ describe("Editor (jsdom)", () => {
     fireEvent.click(screen.getByTestId("replace-all"));
     expect(await screen.findByText("Replaced 1 in this transcript.")).toBeInTheDocument();
     expect(onAddFix).not.toHaveBeenCalled();
+  });
+
+  it("find & replace: “Also fix in future transcripts” needs Whole word on and Match case off, as new transcripts match that way", () => {
+    render(<Harness onState={capture} diarized={false} onAddFix={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), { target: { value: "witness" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Witness" },
+    });
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    const whole = screen.getByRole("checkbox", { name: "Whole word" });
+    const matchCase = screen.getByRole("checkbox", { name: "Match case" });
+    expect(box).toBeDisabled();
+    expect(box).toHaveAccessibleDescription(
+      "New transcripts match whole words and ignore capitals, so to save this pair, turn on Whole word.",
+    );
+
+    fireEvent.click(whole);
+    expect(box).toBeEnabled();
+    expect(box).toHaveAccessibleDescription(
+      "Adds “witness → Witness” to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals.",
+    );
+
+    fireEvent.click(box);
+    fireEvent.click(matchCase);
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(
+      "New transcripts match whole words and ignore capitals, so to save this pair, turn off Match case.",
+    );
+
+    fireEvent.click(matchCase);
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
   });
 
   it("the playback slider says its position as minutes and seconds", async () => {
