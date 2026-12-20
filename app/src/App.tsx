@@ -1507,6 +1507,17 @@ export default function App() {
                       onRedo={onRedo}
                       canUndo={history ? canUndo(history) : false}
                       canRedo={history ? canRedo(history) : false}
+                      onAddFix={async (heard, written) => {
+                        await invoke("add_vocabulary_fix", {
+                          heard,
+                          written,
+                          source: `Find & replace in “${transcriptTitle}”`,
+                        });
+                      }}
+                      onRemoveFix={async (heard) => {
+                        await invoke("remove_vocabulary_fix", { heard });
+                      }}
+                      onOpenVocabulary={() => navigate("vocabulary")}
                     />
                   </div>
                 </>

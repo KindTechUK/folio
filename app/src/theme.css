@@ -1757,6 +1757,70 @@ td {
   color: var(--slate-600);
 }
 
+/* "Also fix in future transcripts", and what the last Replace all did. */
+.find-more {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+}
+
+.find-future {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--slate-100);
+}
+
+.find-future-label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.find-future-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.find-future-hint {
+  padding-left: 24px;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
+.find-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--privacy-soft);
+  color: var(--privacy);
+  font-size: var(--text-sm);
+}
+
+.find-done--bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.find-done-action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Windows High Contrast: system colours replace ours. Keep the playing word
    marked, and keep boxes outlined. */
 @media (forced-colors: active) {

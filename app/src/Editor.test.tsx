@@ -153,11 +153,13 @@ function Harness({
   diarized = true,
   transcript = FIXTURE,
   audioSrc,
+  onAddFix,
 }: {
   onState: (s: EditorState) => void;
   diarized?: boolean;
   transcript?: Transcript;
   audioSrc?: string;
+  onAddFix?: (heard: string, written: string) => Promise<void>;
 }) {
   const [history, setHistory] = useState(() => initHistory(loadTranscript(transcript)));
   const state = history.present;
@@ -173,6 +175,7 @@ function Harness({
       }}
       onUndo={() => setHistory(undo)}
       canUndo={canUndo(history)}
+      onAddFix={onAddFix}
     />
   );
 }
@@ -449,6 +452,49 @@ describe("Editor (jsdom)", () => {
 
     fireEvent.change(find, { target: { value: "the" } });
     expect(screen.getByRole("status")).toHaveTextContent("2 matches");
+  });
+
+  it("find & replace: “Also fix in future transcripts” saves the pair with Replace all, then unticks", async () => {
+    const t: Transcript = {
+      segments: [
+        {
+          start: 0,
+          end: 3,
+          text: "Thanks, Ms Ocafor. Ocafor signed.",
+          words: [
+            { word: "Thanks,", start: 0, end: 0.5 },
+            { word: "Ms", start: 0.5, end: 0.8 },
+            { word: "Ocafor.", start: 0.8, end: 1.5 },
+            { word: "Ocafor", start: 1.5, end: 2.2 },
+            { word: "signed.", start: 2.2, end: 3 },
+          ],
+        },
+      ],
+    };
+    const onAddFix = vi.fn().mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} transcript={t} onAddFix={onAddFix} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    expect(box).not.toBeChecked();
+    expect(box).toBeDisabled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), {
+      target: { value: "Ocafor" },
+    });
+    expect(box).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Okafor" },
+    });
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
+
+    fireEvent.click(box);
+    fireEvent.click(screen.getByTestId("replace-all"));
+
+    expect(onAddFix).toHaveBeenCalledTimes(1);
+    expect(onAddFix).toHaveBeenCalledWith("Ocafor", "Okafor");
+    expect(await screen.findByText(/Added to your vocabulary/)).toBeInTheDocument();
+    expect(box).not.toBeChecked();
   });
 
   it("the playback slider says its position as minutes and seconds", async () => {

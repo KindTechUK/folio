@@ -177,6 +177,45 @@ export interface EditorProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  /**
+   * Find & replace's "Also fix in future transcripts": save the pair as a
+   * vocabulary fix. Rejects with why it wasn't saved. Without it, the box
+   * isn't shown.
+   */
+  onAddFix?: (heard: string, written: string) => Promise<void>;
+  /** Take back a fix `onAddFix` saved. Rejects with why it couldn't. */
+  onRemoveFix?: (heard: string) => Promise<void>;
+  /** Show the Vocabulary page. */
+  onOpenVocabulary?: () => void;
+}
+
+/** What the last Replace all did, and what became of its vocabulary fix. */
+type Replaced = {
+  count: number;
+  fix?: {
+    heard: string;
+    written: string;
+    outcome: "added" | "removed" | "refused";
+    error?: string;
+  };
+};
+
+function ReplacedNote({ replaced }: { replaced: Replaced }) {
+  const { count, fix } = replaced;
+  if (!fix) return <span>Replaced {count} in this transcript.</span>;
+  if (fix.outcome === "added")
+    return (
+      <span>
+        Replaced {count}. Added to your vocabulary: {fix.heard} → {fix.written}.
+      </span>
+    );
+  if (fix.outcome === "removed")
+    return <span>Removed from your vocabulary. This transcript keeps “{fix.written}”.</span>;
+  return (
+    <span>
+      Replaced {count}. {fix.error}
+    </span>
+  );
 }
 
 export default function Editor({
@@ -192,6 +231,9 @@ export default function Editor({
   onRedo,
   canUndo = false,
   canRedo = false,
+  onAddFix,
+  onRemoveFix,
+  onOpenVocabulary,
 }: EditorProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -228,6 +270,9 @@ export default function Editor({
   const [replaceText, setReplaceText] = useState("");
   const [findCase, setFindCase] = useState(false);
   const [findWhole, setFindWhole] = useState(false);
+  const [alsoFix, setAlsoFix] = useState(false);
+  const [replaced, setReplaced] = useState<Replaced | null>(null);
+  const alsoFixBox = useRef<HTMLInputElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [follow, setFollow] = useState(true);
   // The source the player gave up on, and why. Tied to the source so a new one
@@ -339,6 +384,41 @@ export default function Editor({
     () => countReplacements(state, findText, replaceText, findOpts),
     [state, findText, replaceText, findOpts],
   );
+  const heard = findText.trim();
+  const written = replaceText.trim();
+  const canAddFix = heard !== "" && written !== "";
+
+  // Replace all; with the box ticked, the pair is also saved as a vocabulary
+  // fix. The box is unticked after every Replace all, so it never carries on
+  // to the next pair unseen.
+  async function replaceEverywhere() {
+    const { state: next, count } = replaceAll(state, findText, replaceText, findOpts);
+    setState(next);
+    const saving = alsoFix && canAddFix && onAddFix;
+    setAlsoFix(false);
+    if (!saving) {
+      setReplaced({ count });
+      return;
+    }
+    try {
+      await onAddFix(heard, written);
+      setReplaced({ count, fix: { heard, written, outcome: "added" } });
+    } catch (e) {
+      setReplaced({ count, fix: { heard, written, outcome: "refused", error: String(e) } });
+    }
+  }
+
+  async function takeBackFix() {
+    const fix = replaced?.fix;
+    if (!fix || !onRemoveFix) return;
+    try {
+      await onRemoveFix(fix.heard);
+      setReplaced({ ...replaced, fix: { ...fix, outcome: "removed" } });
+    } catch (e) {
+      setReplaced({ ...replaced, fix: { ...fix, outcome: "refused", error: String(e) } });
+    }
+    alsoFixBox.current?.focus();
+  }
 
   // rAF playback-highlight loop; the highlight is frozen while a sentence is being edited.
   useEffect(() => {
@@ -953,7 +1033,10 @@ export default function Editor({
             <input
               data-testid="find-input"
               value={findText}
-              onChange={(e) => setFindText(e.target.value)}
+              onChange={(e) => {
+                setFindText(e.target.value);
+                setReplaced(null);
+              }}
             />
           </label>
           <label className="find-field">
@@ -961,7 +1044,10 @@ export default function Editor({
             <input
               data-testid="replace-input"
               value={replaceText}
-              onChange={(e) => setReplaceText(e.target.value)}
+              onChange={(e) => {
+                setReplaceText(e.target.value);
+                setReplaced(null);
+              }}
             />
           </label>
           <label className="find-option">
@@ -994,12 +1080,61 @@ export default function Editor({
             variant="primary"
             data-testid="replace-all"
             disabled={findText === "" || findCount === 0}
-            onClick={() =>
-              setState(replaceAll(state, findText, replaceText, findOpts).state)
-            }
+            onClick={() => void replaceEverywhere()}
           >
             Replace all
           </Button>
+          <div className="find-more">
+            {onAddFix && (
+              <div className="find-future">
+                <label className="find-future-label">
+                  <input
+                    ref={alsoFixBox}
+                    type="checkbox"
+                    data-testid="also-fix"
+                    checked={alsoFix && canAddFix}
+                    disabled={!canAddFix}
+                    aria-describedby="find-future-hint"
+                    onChange={(e) => setAlsoFix(e.target.checked)}
+                  />
+                  Also fix in future transcripts
+                </label>
+                <span id="find-future-hint" className="find-future-hint">
+                  {!canAddFix
+                    ? "Adds the pair to your vocabulary, so new transcripts get it right."
+                    : alsoFix
+                      ? `From now on, Folio will write “${written}” wherever it hears “${heard}”. Transcripts you already have don’t change.`
+                      : `Adds “${heard} → ${written}” to your vocabulary, so new transcripts get it right.`}
+                </span>
+              </div>
+            )}
+            {/* Always there, so what it says is announced when it appears. */}
+            <div aria-live="polite" data-testid="find-done">
+              {replaced && (
+                <div
+                  className={
+                    replaced.fix?.outcome === "refused" ? "find-done find-done--bad" : "find-done"
+                  }
+                >
+                  <ReplacedNote replaced={replaced} />
+                  {replaced.fix?.outcome === "added" && onRemoveFix && (
+                    <button
+                      type="button"
+                      className="find-done-action"
+                      onClick={() => void takeBackFix()}
+                    >
+                      Remove from vocabulary
+                    </button>
+                  )}
+                  {replaced.fix?.outcome === "added" && onOpenVocabulary && (
+                    <button type="button" className="find-done-action" onClick={onOpenVocabulary}>
+                      Open vocabulary
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
