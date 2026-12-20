@@ -1,0 +1,47 @@
+# Fetches the pinned sherpa-onnx static libs, checks them against their
+# SHA-256, and points SHERPA_ONNX_LIB_DIR at them, outside target/.
+#
+# Without this, sherpa-onnx-sys's build script downloads the libs into
+# target/sherpa-onnx-prebuilt/. Swatinem/rust-cache deletes that folder before
+# saving the cache but keeps the build script's output, which still points
+# there. A run that restores a cache saved under another Cargo.lock and has to
+# rebuild sherpa-onnx-sys then fails with "could not find native static
+# library `sherpa-onnx-c-api`".
+name: sherpa-onnx static libs
+description: Fetch the pinned sherpa-onnx static libs and set SHERPA_ONNX_LIB_DIR.
+runs:
+  using: composite
+  steps:
+    - name: Fetch the pinned sherpa-onnx static libs
+      shell: bash
+      env:
+        # Must match engine/Cargo.toml's sherpa-onnx pin; checked below.
+        SHERPA_VERSION: 2.0.4
+        # The release's published digests (GitHub's asset `digest`).
+        SHA256_LINUX: 26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed
+        SHA256_WINDOWS: e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3
+      run: |
+        set -euo pipefail
+        pin="$(sed -nE 's/^sherpa-onnx = \{ version = "=([^"]+)".*/\1/p' "$GITHUB_WORKSPACE/engine/Cargo.toml")"
+        if [ "$pin" != "$SHERPA_VERSION" ]; then
+          echo "engine/Cargo.toml pins sherpa-onnx $pin, but this action fetches $SHERPA_VERSION; update .github/actions/sherpa-onnx-libs/action.yml" >&2
+          exit 1
+        fi
+        case "$RUNNER_OS" in
+          Linux) archive="sherpa-onnx-v$SHERPA_VERSION-linux-x64-static-lib.tar.bz2"; sha="$SHA256_LINUX" ;;
+          Windows) archive="sherpa-onnx-v$SHERPA_VERSION-win-x64-static-MT-Release-lib.tar.bz2"; sha="$SHA256_WINDOWS" ;;
+          *) echo "no pinned sherpa-onnx libs for $RUNNER_OS" >&2; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/sherpa-onnx"
+        mkdir -p "$dir"
+        # Relative names from here: GNU tar reads "D:\..." as a remote host.
+        cd "$dir"
+        curl -sSfL --retry 3 -o "$archive" \
+          "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SHERPA_VERSION/$archive"
+        echo "$sha  $archive" | sha256sum -c -
+        tar -xjf "$archive"
+        rm "$archive"
+        lib="$dir/${archive%.tar.bz2}/lib"
+        if command -v cygpath >/dev/null; then lib="$(cygpath -w "$lib")"; fi
+        ls "$lib"
+        echo "SHERPA_ONNX_LIB_DIR=$lib" >> "$GITHUB_ENV"
