@@ -22,6 +22,7 @@ APP_MANIFEST="$REPO_ROOT/app/src-tauri/Cargo.toml"
 ENGINE_MANIFEST="$REPO_ROOT/engine/Cargo.toml"
 MODELPACK_MANIFEST="$REPO_ROOT/modelpack/Cargo.toml"
 SPIKE_LLAMA_MANIFEST="$REPO_ROOT/spikes/s5-llama/Cargo.toml"
+SPIKE_CALL_MANIFEST="$REPO_ROOT/spikes/s8-call-capture/Cargo.toml"
 
 # Denylist: HTTP/WebSocket clients, TLS stacks, and Tauri plugins that open
 # network connections or external URLs. Matched as whole crate names at the
@@ -86,6 +87,8 @@ scan() {
 for target in x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-unknown-linux-gnu; do
   scan "app/src-tauri (default features, $target)"    "$APP_MANIFEST" --target "$target"
   scan "app/src-tauri (--features hardened, $target)" "$APP_MANIFEST" --target "$target" --features hardened
+  # Spike S8's dev-only call capture (sonora, the process tap's bindings).
+  scan "app/src-tauri (--features hardened,call-capture-spike, $target)" "$APP_MANIFEST" --target "$target" --features hardened,call-capture-spike
 done
 scan "engine (default features)"          "$ENGINE_MANIFEST"
 # The model-pack verification crate runs at the Rust trust boundary and must be
@@ -97,11 +100,13 @@ scan "modelpack (default features)"        "$MODELPACK_MANIFEST"
 # llama.cpp's own CMake build is outside `cargo tree`; see
 # docs/spikes/s5-llm-packaging.md for how that was checked.
 scan "spikes/s5-llama (llama.cpp + engine, all targets)" "$SPIKE_LLAMA_MANIFEST" --target all
+# Spike S8: the echo bench and tap probe (sonora, cpal, the engine).
+scan "spikes/s8-call-capture (all targets)" "$SPIKE_CALL_MANIFEST" --target all
 
 echo
 if [[ "$FAIL" -ne 0 ]]; then
   echo "FAIL: zero-egress gate tripped — a network crate is in the dependency graph." >&2
   exit 1
 fi
-echo "PASS: zero-egress gate clean — no network crates in app, engine, modelpack, or the S5 llama spike."
+echo "PASS: zero-egress gate clean — no network crates in app, engine, modelpack, or the S5 and S8 spikes."
 exit 0
