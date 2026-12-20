@@ -121,7 +121,7 @@ export default function Vocabulary() {
       setLists(await invoke<Lists>("get_vocabulary"));
       setReadError(null);
     } catch (e) {
-      setReadError(`Folio couldn’t read your vocabulary: ${String(e)}`);
+      setReadError(String(e));
     }
   }
 
@@ -261,9 +261,10 @@ export default function Vocabulary() {
 
       <section className="vocab-card" aria-labelledby="vocab-mine-h">
         <h2 id="vocab-mine-h" ref={mineHeading} tabIndex={-1}>
-          Your fixes <span className="vocab-count">· {mine.length}</span>
+          Your fixes {lists && <span className="vocab-count">· {mine.length}</span>}
         </h2>
-        {lists && mine.length === 0 ? (
+        {/* Until the list is read, or when it can't be, nothing claims a number. */}
+        {!lists ? null : mine.length === 0 ? (
           <p className="vocab-empty">
             None yet. Add one above, or tick “Also fix in future transcripts” in a transcript’s
             Find & replace.

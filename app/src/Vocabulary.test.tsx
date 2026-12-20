@@ -77,4 +77,17 @@ describe("Vocabulary", () => {
       expect(screen.queryByRole("rowheader", { name: "Okafor" })).toBeNull(),
     );
   });
+
+  it("when Folio can't read your vocabulary, it says why once and doesn't claim you have no fixes", async () => {
+    const unreadable =
+      "Folio can’t read your vocabulary file, so it won’t change it, and new transcripts don’t get your fixes. Restore the file from a backup, or move it away to start again: /data/my-vocabulary.json (EOF while parsing)";
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "get_vocabulary" ? Promise.reject(unreadable) : Promise.resolve(null),
+    );
+    render(<Vocabulary />);
+
+    expect(await screen.findByText(unreadable)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your fixes" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
 });

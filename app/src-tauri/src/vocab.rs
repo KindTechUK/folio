@@ -79,8 +79,14 @@ fn key(heard: &str) -> String {
 /// The person's own fixes, oldest first; missing is none. A file that can't be
 /// read is an error, so nothing writes over the fixes in it.
 fn read_mine_in(data: &Path) -> Result<Vec<Fix>, String> {
-    let fail = |e: String| format!("cannot read {MINE}: {e}");
-    match std::fs::read(data.join(MINE)) {
+    let path = data.join(MINE);
+    let fail = |e: String| {
+        format!(
+            "Folio can’t read your vocabulary file, so it won’t change it, and new transcripts don’t get your fixes. Restore the file from a backup, or move it away to start again: {} ({e})",
+            path.display()
+        )
+    };
+    match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(fail(e.to_string())),
@@ -391,8 +397,14 @@ mod tests {
         let damaged = "[{\"heard\": \"ocafor\", \"written\": \"Okafor\"";
         std::fs::write(dir.join("my-vocabulary.json"), damaged).unwrap();
 
-        assert!(add_fix_in(&dir, "kind tech", "KindTech", "Added here", NOW).is_err());
+        let refused = add_fix_in(&dir, "kind tech", "KindTech", "Added here", NOW).unwrap_err();
         assert!(remove_fix_in(&dir, "ocafor").is_err());
+
+        // It says what happened, what to do, and where the file is.
+        assert!(refused.starts_with(&format!(
+            "Folio can’t read your vocabulary file, so it won’t change it, and new transcripts don’t get your fixes. Restore the file from a backup, or move it away to start again: {} (",
+            dir.join("my-vocabulary.json").display()
+        )));
 
         assert_eq!(std::fs::read_to_string(dir.join("my-vocabulary.json")).unwrap(), damaged);
     }

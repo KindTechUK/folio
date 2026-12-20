@@ -495,8 +495,26 @@ describe("Editor (jsdom)", () => {
 
     expect(onAddFix).toHaveBeenCalledTimes(1);
     expect(onAddFix).toHaveBeenCalledWith("Ocafor", "Okafor");
-    expect(await screen.findByText(/Added to your vocabulary/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Replaced 2. Added “Ocafor → Okafor” to your vocabulary."),
+    ).toBeInTheDocument();
     expect(box).not.toBeChecked();
+  });
+
+  it("find & replace: a fix written with a full stop is reported without a second one", async () => {
+    render(<Harness onState={capture} diarized={false} onAddFix={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), { target: { value: "witness" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Witness." },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Also fix in future transcripts" }));
+    fireEvent.click(screen.getByTestId("replace-all"));
+
+    expect(
+      await screen.findByText("Replaced 1. Added “witness → Witness.” to your vocabulary."),
+    ).toBeInTheDocument();
   });
 
   it("find & replace: clearing a field unticks “Also fix in future transcripts” for good", async () => {

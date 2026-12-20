@@ -206,7 +206,7 @@ function ReplacedNote({ replaced }: { replaced: Replaced }) {
   if (fix.outcome === "added")
     return (
       <span>
-        Replaced {count}. Added to your vocabulary: {fix.heard} → {fix.written}.
+        Replaced {count}. Added “{fix.heard} → {fix.written}” to your vocabulary.
       </span>
     );
   if (fix.outcome === "removed")
