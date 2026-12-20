@@ -743,7 +743,7 @@ describe("Importing several recordings", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe 3 recordings" }));
 
     expect(
@@ -809,8 +809,8 @@ describe("speaker count", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
-    fireEvent.change(screen.getByTestId("speaker-count"), { target: { value: "2" } });
+    fireEvent.click(await screen.findByTestId("label-speakers"));
+    fireEvent.click(screen.getByRole("button", { name: "More speakers" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
     await waitFor(() =>
@@ -818,7 +818,7 @@ describe("speaker count", () => {
     );
     expect(invokeMock).toHaveBeenCalledWith(
       "transcribe",
-      expect.objectContaining({ numSpeakers: 2 }),
+      expect.objectContaining({ diarize: true, numSpeakers: 2 }),
     );
   });
 
@@ -833,7 +833,7 @@ describe("speaker count", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
     expect(
@@ -1291,6 +1291,27 @@ describe("Your notes", () => {
   });
 });
 
+describe("Transcript and Your notes", () => {
+  it("are one Tab stop, moved along with the arrow keys", async () => {
+    render(<App />);
+    await importAndCreate();
+    const transcriptTab = screen.getByRole("tab", { name: "Transcript" });
+    const notesTab = screen.getByRole("tab", { name: "Your notes" });
+    expect(transcriptTab).toHaveAttribute("tabindex", "0");
+    expect(notesTab).toHaveAttribute("tabindex", "-1");
+
+    transcriptTab.focus();
+    fireEvent.keyDown(transcriptTab, { key: "ArrowRight" });
+    expect(notesTab).toHaveFocus();
+    expect(notesTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Your notes" })).toBeVisible();
+
+    fireEvent.keyDown(notesTab, { key: "Home" });
+    expect(transcriptTab).toHaveFocus();
+    expect(transcriptTab).toHaveAttribute("aria-selected", "true");
+  });
+});
+
 describe("Opening a transcript", () => {
   it("puts the focus on the title of a transcript opened from Transcripts", async () => {
     sessions = [{ ...SECOND_SESSION, audioAvailable: true }];
@@ -1466,7 +1487,7 @@ describe("Recordings without a transcript", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
 
     fireEvent.click(screen.getByRole("button", { name: "Recover transcript" }));
 

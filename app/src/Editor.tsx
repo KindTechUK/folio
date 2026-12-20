@@ -28,6 +28,7 @@ import {
 import { saveDocx } from "./docx";
 import { joinLabel } from "./continued";
 import { displayName, mmss } from "./format";
+import { menuItems, menuKeyDown } from "./menuKeys";
 import { Banner, Button } from "./ui";
 import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
 
@@ -229,6 +230,8 @@ export default function Editor({
   const [findCase, setFindCase] = useState(false);
   const [findWhole, setFindWhole] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const exportButton = useRef<HTMLButtonElement | null>(null);
+  const exportMenu = useRef<HTMLDivElement | null>(null);
   const [follow, setFollow] = useState(true);
   // The source the player gave up on, and why. Tied to the source so a new one
   // (after "Find the file…") gets a fresh try.
@@ -415,6 +418,7 @@ export default function Editor({
 
   useEffect(() => {
     if (!exportOpen) return;
+    menuItems(exportMenu.current)[0]?.focus();
     function onPointerDown(e: PointerEvent): void {
       if (!(e.target as Element | null)?.closest(".export-menu")) setExportOpen(false);
     }
@@ -428,6 +432,12 @@ export default function Editor({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [exportOpen]);
+
+  /** Closes Export's menu, its focus going back to Export. */
+  function closeExport(): void {
+    setExportOpen(false);
+    exportButton.current?.focus();
+  }
 
   // Clamped to [0, duration]; duration is NaN until metadata loads.
   function seek(t: number): void {
@@ -892,17 +902,32 @@ export default function Editor({
               data-testid="export-menu"
               aria-haspopup="menu"
               aria-expanded={exportOpen}
+              ref={exportButton}
               onClick={() => setExportOpen((open) => !open)}
+              onKeyDown={(e) => {
+                // Enter and Space open it as a click does; ↓ too.
+                if (e.key === "ArrowDown" && !exportOpen) {
+                  e.preventDefault();
+                  setExportOpen(true);
+                }
+              }}
             >
               Export
             </Button>
             {exportOpen && (
-              <div className="export-menu-popover" role="menu">
+              <div
+                ref={exportMenu}
+                className="export-menu-popover"
+                role="menu"
+                aria-label="Export"
+                onKeyDown={(e) => menuKeyDown(e, closeExport)}
+              >
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-docx"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     void saveDocx(state, { diarized });
                   }}
                 >
@@ -910,9 +935,10 @@ export default function Editor({
                 </button>
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-text"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     download(
                       exportTextWithDisclaimer(state, diarized),
                       "transcript_edited.txt",
@@ -924,9 +950,10 @@ export default function Editor({
                 </button>
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-json"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     download(
                       JSON.stringify(exportJSONWithDisclaimer(state, diarized), null, 2),
                       "transcript_edited.json",
@@ -1370,11 +1397,9 @@ function SpeakerMenu({
 }) {
   const menu = useRef<HTMLDivElement | null>(null);
   const groupId = useId();
-  const items = (): HTMLElement[] =>
-    Array.from(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
 
   useEffect(() => {
-    items()[1]?.focus();
+    menuItems(menu.current)[1]?.focus();
     // A click outside the menu and its button closes it.
     function onPointerDown(e: PointerEvent): void {
       const cell = menu.current?.parentElement;
@@ -1391,23 +1416,7 @@ function SpeakerMenu({
       aria-label="Speaker for this sentence"
       className="speaker-menu"
       onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        const all = items();
-        const at = all.indexOf(document.activeElement as HTMLElement);
-        let next = -1;
-        if (e.key === "ArrowDown") next = (at + 1) % all.length;
-        else if (e.key === "ArrowUp") next = (at - 1 + all.length) % all.length;
-        else if (e.key === "Home") next = 0;
-        else if (e.key === "End") next = all.length - 1;
-        else if (e.key === "Escape" || e.key === "Tab") {
-          // Back to the speaker button, so focus is never lost with the menu.
-          e.preventDefault();
-          onClose(true);
-          return;
-        } else return;
-        e.preventDefault();
-        all[next]?.focus();
-      }}
+      onKeyDown={(e) => menuKeyDown(e, () => onClose(true))}
     >
       <button type="button" role="menuitem" tabIndex={-1} onClick={onRename}>
         Rename {nameOf(current)}…

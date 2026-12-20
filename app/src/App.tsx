@@ -34,8 +34,9 @@ import {
 import type { Continuing, RecordedTranscript } from "./continued";
 import { clockTime, mmss, recordingLabel } from "./format";
 import QuitDialog from "./QuitDialog";
-import SpeakerOptions, { requestedSpeakers } from "./SpeakerOptions";
+import SpeakerBar, { requestedSpeakers } from "./SpeakerBar";
 import Sidebar from "./Sidebar";
+import Tabs, { VIEW_TABS } from "./Tabs";
 import TitleBar from "./TitleBar";
 import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
@@ -1365,9 +1366,10 @@ export default function App() {
                     </div>
                   )}
 
-                  <SpeakerOptions
-                    detectSpeakers={detectSpeakers}
-                    onDetectSpeakers={setDetectSpeakers}
+                  <SpeakerBar
+                    when="transcribe"
+                    labelSpeakers={detectSpeakers}
+                    onLabelSpeakers={setDetectSpeakers}
                     speakerCount={speakerCount}
                     onSpeakerCount={setSpeakerCount}
                   />
@@ -1449,33 +1451,14 @@ export default function App() {
                       {transcriptNote}
                     </Banner>
                   )}
-                  <div
-                    className="recording-tabs"
-                    role="tablist"
-                    aria-label="Transcript view"
+                  <Tabs
+                    label="Transcript view"
+                    idPrefix="review-"
+                    tabs={VIEW_TABS}
+                    selected={reviewTab}
+                    onSelect={setReviewTab}
                     style={{ marginTop: "var(--space-3)" }}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      id="review-tab-transcript"
-                      aria-selected={reviewTab === "transcript"}
-                      aria-controls="review-panel-transcript"
-                      onClick={() => setReviewTab("transcript")}
-                    >
-                      Transcript
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      id="review-tab-notes"
-                      aria-selected={reviewTab === "notes"}
-                      aria-controls="review-panel-notes"
-                      onClick={() => setReviewTab("notes")}
-                    >
-                      Your notes
-                    </button>
-                  </div>
+                  />
                   <div
                     className="notes-panel review-notes"
                     role="tabpanel"

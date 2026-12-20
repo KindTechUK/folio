@@ -10,8 +10,8 @@ import { mmss } from "./format";
 import { useInlineConfirm } from "./inlineConfirm";
 import { withProgress } from "./progress";
 import type { ProgressView } from "./progress";
-import SpeakerBar from "./SpeakerBar";
-import { requestedSpeakers } from "./SpeakerOptions";
+import SpeakerBar, { requestedSpeakers } from "./SpeakerBar";
+import Tabs, { VIEW_TABS } from "./Tabs";
 import { Banner, Button } from "./ui";
 import { RecordHint } from "./Device";
 import type { DeviceProfile } from "./Device";
@@ -663,28 +663,7 @@ export default function Record({
         </p>
       )}
 
-      <div className="recording-tabs" role="tablist" aria-label="Recording view">
-        <button
-          type="button"
-          role="tab"
-          id="tab-transcript"
-          aria-selected={tab === "transcript"}
-          aria-controls="panel-transcript"
-          onClick={() => setTab("transcript")}
-        >
-          Transcript
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-notes"
-          aria-selected={tab === "notes"}
-          aria-controls="panel-notes"
-          onClick={() => setTab("notes")}
-        >
-          Your notes
-        </button>
-      </div>
+      <Tabs label="Recording view" tabs={VIEW_TABS} selected={tab} onSelect={setTab} />
 
       {/* What is added to a transcript has speakers if the transcript does. */}
       {!adding && (
