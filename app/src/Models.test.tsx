@@ -290,10 +290,28 @@ describe("Recording from anywhere", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("choose_shortcut", { choosing: false });
   });
 
+  it("says the new shortcut once it is set", async () => {
+    holdsSettings();
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    );
+    render(<Models />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change…" }));
+    fireEvent.keyDown(window, { code: "KeyK", key: "k", ctrlKey: true, altKey: true });
+
+    expect(await screen.findByText("Shortcut is now Control-Option-K")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
   it("says when another app already uses the shortcut", async () => {
     holdsSettings("Ctrl+Alt+R");
     render(<Models />);
 
-    expect(await screen.findByText("Another app already uses Ctrl+Alt+R")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Another app already uses Ctrl+Alt+R. Choose other keys with Change…"),
+    ).toBeInTheDocument();
   });
 });

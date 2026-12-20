@@ -1080,6 +1080,30 @@ describe("Record", () => {
     expect(screen.queryByText(/Live text is catching up/)).not.toBeInTheDocument();
   });
 
+  it("reads out what was said, not that Folio is listening", async () => {
+    await startRecordingFromSidebar();
+
+    emit("record-level", { level: 0.5, speaking: true, elapsedS: 3, backlogS: 0 });
+
+    expect(screen.getByText("Listening…")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("says once, not every second, that live text is catching up", async () => {
+    await startRecordingFromSidebar();
+    const told = () =>
+      Array.from(document.querySelectorAll('[role="status"], [role="alert"], [aria-live]'))
+        .map((region) => region.textContent)
+        .join(" | ");
+
+    emit("record-level", { level: 0.2, speaking: false, elapsedS: 60, backlogS: 40 });
+    const first = told();
+    expect(first).toContain("Live text is catching up. The recording itself is safe.");
+
+    emit("record-level", { level: 0.2, speaking: false, elapsedS: 65, backlogS: 45 });
+    expect(told()).toBe(first);
+    expect(screen.getByText(/about 45 s behind/)).toBeInTheDocument();
+  });
+
   it("shows which microphone is recording, and follows a switch", async () => {
     await startRecordingFromSidebar();
 

@@ -73,6 +73,17 @@ describe("The tab on the edge of the screen", () => {
     expect(screen.getByText("Recording 17 Dec 15:10 is in Transcripts.")).toBeInTheDocument();
   });
 
+  it("names its › button Close once the transcript is saved, and closes", async () => {
+    render(<Indicator />);
+    await tell("recording");
+    await tell("finishing");
+    await tell("saved");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(emitMock).toHaveBeenLastCalledWith("indicator-done");
+  });
+
   it("starts small again for the next recording", async () => {
     render(<Indicator />);
     await tell("recording");

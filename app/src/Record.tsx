@@ -103,6 +103,8 @@ const LIVE_EMPTY = {
 const NOTES_SAVE_DELAY = 800;
 /** Show the catching-up note once live text is this far behind (seconds). */
 const BACKLOG_NOTE_S = 15;
+/** Said once when it starts: the note on screen counts the seconds, which would be read out each one. */
+const CATCHING_UP = "Live text is catching up. The recording itself is safe.";
 const IDLE_LEVEL: Level = { level: 0, speaking: false, elapsedS: 0, backlogS: 0 };
 const NO_WARNINGS: Warnings = { silent: false, narrowband: false };
 
@@ -613,6 +615,7 @@ export default function Record({
         : phase === "discarding"
           ? "Discarding…"
           : "Recording";
+  const catchingUp = level.backlogS > BACKLOG_NOTE_S && phase === "recording";
   const nothingSaid = !utterances.some((u) => !join || u.start >= join.atSec);
 
   return (
@@ -735,8 +738,11 @@ export default function Record({
             {LIVE_EMPTY[live]}
           </p>
         )}
+        {/* Not read out: the live region should say only what was said. */}
         {phase === "recording" && level.speaking && (
-          <p className="live-listening">Listening…</p>
+          <p className="live-listening" aria-hidden="true">
+            Listening…
+          </p>
         )}
       </div>
 
@@ -813,12 +819,15 @@ export default function Record({
           {NARROWBAND_MESSAGE}
         </Banner>
       )}
-      {level.backlogS > BACKLOG_NOTE_S && phase === "recording" && (
-        <p className="live-backlog" role="status">
+      {catchingUp && (
+        <p className="live-backlog">
           Live text is catching up (about {Math.round(level.backlogS)} s behind). The recording
           itself is safe.
         </p>
       )}
+      <p className="sr-only" role="status">
+        {catchingUp ? CATCHING_UP : ""}
+      </p>
 
     </section>
     </>

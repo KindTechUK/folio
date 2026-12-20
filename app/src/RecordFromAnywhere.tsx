@@ -69,7 +69,11 @@ export default function RecordFromAnywhere() {
   // Waiting for the keys of a new shortcut.
   const [choosing, setChoosing] = useState(false);
   const [unusable, setUnusable] = useState(false);
+  // Said once a new shortcut is in force.
+  const [changedTo, setChangedTo] = useState("");
   const windows = isWindows();
+  // How a screen reader should say it: words on a Mac, where the symbols are easy to mix up.
+  const spoken = (shortcut: string) => (windows ? shortcutText(shortcut) : macShortcutName(shortcut));
 
   useEffect(() => {
     let left = false;
@@ -87,9 +91,10 @@ export default function RecordFromAnywhere() {
   }, []);
 
   /** One change at a time, each on top of the last, so a quick second one keeps the first. */
-  function change(changed: Partial<Settings>) {
+  function change(changed: Partial<Settings>): Promise<void> {
     setError("");
-    saving.current = saving.current.then(async () => {
+    setChangedTo("");
+    return (saving.current = saving.current.then(async () => {
       if (!latest.current) return;
       const { shortcutTaken: _, ...current } = latest.current;
       try {
@@ -97,7 +102,7 @@ export default function RecordFromAnywhere() {
       } catch (e) {
         setError(String(e));
       }
-    });
+    }));
   }
 
   useEffect(() => {
@@ -118,7 +123,10 @@ export default function RecordFromAnywhere() {
       setUnusable(shortcut === null);
       if (shortcut && shortcut !== "incomplete") {
         stop();
-        void change({ shortcut });
+        void change({ shortcut }).then(() => {
+          // Another app had them, and the shortcut before stays: the note below says so.
+          if (latest.current?.shortcut === shortcut) setChangedTo(`Shortcut is now ${spoken(shortcut)}`);
+        });
       }
     };
     window.addEventListener("keydown", press, true);
@@ -161,7 +169,7 @@ export default function RecordFromAnywhere() {
           {choosing ? (
             <span role="status">Press the new keys…</span>
           ) : (
-            <span aria-label={windows ? shortcutText(settings.shortcut) : macShortcutName(settings.shortcut)}>
+            <span>
               {shortcutKeys(settings.shortcut).map((key, i) => (
                 <span key={key}>
                   {i > 0 && (windows ? " + " : " ")}
@@ -187,9 +195,13 @@ export default function RecordFromAnywhere() {
         )}
         {!choosing && settings.shortcutTaken && (
           <span className="anywhere-problem" role="alert">
-            Another app already uses {shortcutText(settings.shortcutTaken)}
+            Another app already uses {spoken(settings.shortcutTaken)}. Choose other keys with
+            Change…
           </span>
         )}
+        <span className="sr-only" role="status">
+          {changedTo}
+        </span>
         <span className="anywhere-note">
           {windows
             ? "Works in any app while Folio is running. If another app already uses it, Folio says so here."

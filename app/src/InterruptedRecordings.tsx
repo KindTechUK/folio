@@ -51,8 +51,9 @@ function savedLabel({ durationSec, savedThroughSec, hasNotes }: InterruptedRecor
   );
 }
 
+/** With a no-break space, so "2 min" never splits across two lines. */
 function durationLabel(sec: number): string {
-  return sec < 60 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
+  return sec < 60 ? `${Math.round(sec)}\u00a0s` : `${Math.round(sec / 60)}\u00a0min`;
 }
 
 interface Props {
