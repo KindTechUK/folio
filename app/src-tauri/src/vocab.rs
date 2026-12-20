@@ -76,12 +76,24 @@ fn key(heard: &str) -> String {
     heard.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
 }
 
-/// The person's own fixes, oldest first. Missing or unreadable: none.
-pub(crate) fn mine_in(data: &Path) -> Vec<Fix> {
-    std::fs::read(data.join(MINE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// The person's own fixes, oldest first; missing is none. A file that can't be
+/// read is an error, so nothing writes over the fixes in it.
+fn read_mine_in(data: &Path) -> Result<Vec<Fix>, String> {
+    let fail = |e: String| format!("cannot read {MINE}: {e}");
+    match std::fs::read(data.join(MINE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(fail(e.to_string())),
+    }
+}
+
+/// [`read_mine_in`] for transcribing: a file that can't be read is logged and
+/// treated as empty, never failing a transcript.
+fn mine_in(data: &Path) -> Vec<Fix> {
+    read_mine_in(data).unwrap_or_else(|e| {
+        eprintln!("vocabulary: {e}");
+        Vec::new()
+    })
 }
 
 fn save_mine_in(data: &Path, mine: &[Fix]) -> Result<(), String> {
@@ -179,7 +191,7 @@ pub(crate) fn add_fix_in(
 ) -> Result<Fix, String> {
     let (heard, written) = checked(heard, written)?;
     let _held = lock();
-    let mut mine = mine_in(data);
+    let mut mine = read_mine_in(data)?;
     if let Some(refusal) = already(&mine, &heard) {
         return Err(refusal);
     }
@@ -191,7 +203,7 @@ pub(crate) fn add_fix_in(
 
 pub(crate) fn remove_fix_in(data: &Path, heard: &str) -> Result<(), String> {
     let _held = lock();
-    let mut mine = mine_in(data);
+    let mut mine = read_mine_in(data)?;
     mine.retain(|fix| key(&fix.heard) != key(heard));
     save_mine_in(data, &mine)
 }
@@ -206,7 +218,7 @@ pub(crate) fn import_from(data: &Path, file: &Path, source: &str, now: &str) -> 
     let mut report =
         Imported { added: 0, duplicates: 0, terms: vocab.terms().len(), unusable: skipped.len() };
     let _held = lock();
-    let mut mine = mine_in(data);
+    let mut mine = read_mine_in(data)?;
     for (heard, written) in vocab.replacements() {
         match checked(heard, written) {
             Err(_) => report.unusable += 1,
@@ -225,7 +237,7 @@ pub(crate) fn import_from(data: &Path, file: &Path, source: &str, now: &str) -> 
 
 /// Write the person's own fixes as a vocabulary file IT can install.
 pub(crate) fn export_to(data: &Path, file: &Path) -> Result<usize, String> {
-    let mine = mine_in(data);
+    let mine = read_mine_in(data)?;
     let mut text = String::from(
         "# Folio vocabulary: fixes applied to every new transcript.\n# Each line: how Folio hears it => how to write it.\n",
     );
@@ -245,7 +257,7 @@ pub async fn get_vocabulary(app: AppHandle) -> Result<VocabularyView, String> {
     let data = crate::library::data_dir(&app)?;
     let theirs = organisation_in(&data);
     Ok(VocabularyView {
-        mine: mine_in(&data),
+        mine: read_mine_in(&data)?,
         organisation: theirs
             .replacements()
             .map(|(heard, written)| OrganisationFix { heard: heard.into(), written: written.into() })
@@ -365,6 +377,18 @@ mod tests {
         let mine = mine_in(&dir);
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].written, "Okafor");
+    }
+
+    #[test]
+    fn a_vocabulary_file_folio_cannot_read_is_never_overwritten() {
+        let dir = folder("unreadable");
+        let damaged = "[{\"heard\": \"ocafor\", \"written\": \"Okafor\"";
+        std::fs::write(dir.join("my-vocabulary.json"), damaged).unwrap();
+
+        assert!(add_fix_in(&dir, "kind tech", "KindTech", "Added here", NOW).is_err());
+        assert!(remove_fix_in(&dir, "ocafor").is_err());
+
+        assert_eq!(std::fs::read_to_string(dir.join("my-vocabulary.json")).unwrap(), damaged);
     }
 
     #[test]
