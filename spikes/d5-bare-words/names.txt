@@ -1,0 +1,46 @@
+# D5 name list: picked from the earnings22-long references by candidates.py,
+# then pruned by hand to people, companies, places and products, as a user
+# would type them. Acronyms, months, languages and job titles are left out.
+# No hypothesis was read before this list was fixed.
+
+# 4483046 (TDK)
+Yamanishi
+
+# 4474955 (Qudian)
+Qudian
+Wanlimu
+Frank Zhang
+Luo
+Credit Suisse
+
+# 4468919_trimmed (Loma Negra)
+Loma Negra
+L'Amalí
+Faifman
+Sergio
+Alejandra
+
+# 4482968 (Gold Road)
+Yamarna
+Aircore
+Gruyere
+Waffler
+Duncan Gibbs
+Gilmour
+Darcy
+
+# 4471586 (Polyus)
+Olympiada
+Sukhoi Log
+Blagodatnoye
+Verninskoye
+Natalka
+Kuranakh
+Krasnoyarsk
+Blaga
+Eurobonds
+
+# 4475604 (Arqit)
+Arqit
+QuantumCloud
+Centricus
