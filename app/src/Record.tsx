@@ -7,6 +7,7 @@ import type { Transcript } from "@core/types";
 import { liveJoinLabel } from "./continued";
 import type { Continuing, Join, Line, RecordedTranscript } from "./continued";
 import { mmss } from "./format";
+import { useInlineConfirm } from "./inlineConfirm";
 import { withProgress } from "./progress";
 import type { ProgressView } from "./progress";
 import SpeakerBar from "./SpeakerBar";
@@ -219,7 +220,7 @@ export default function Record({
   const [deviceName, setDeviceName] = useState<string | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const discardConfirm = useInlineConfirm();
   const [progress, setProgress] = useState<ProgressView | null>(null);
   const [tab, setTab] = useState<"transcript" | "notes">("transcript");
   const [notes, setNotes] = useState("");
@@ -322,7 +323,7 @@ export default function Record({
     setWarnings(NO_WARNINGS);
     setDeviceStatus(null);
     setDeviceName(null);
-    setConfirmDiscard(false);
+    discardConfirm.close();
     setProgress(null);
     setTab("transcript");
     notesRef.current = "";
@@ -422,7 +423,7 @@ export default function Record({
     const audioPath = audioPathRef.current;
     if (!audioPath) return;
     setPhase("stopping");
-    setConfirmDiscard(false);
+    discardConfirm.close();
     // Back up what was typed just before Stop; typing can carry on while it finishes.
     flushNotes();
     setProgress({ fraction: 0.95, label: "Finishing transcript…" });
@@ -758,15 +759,15 @@ export default function Record({
         </div>
       )}
 
-      {confirmDiscard ? (
-        <div className="recording-actions" role="group" aria-label="Confirm discard">
+      {discardConfirm.confirming !== null ? (
+        <div key="confirm" className="recording-actions" role="group" aria-label="Confirm discard">
           <span>
             {continuing
               ? "Delete what you've just recorded? The transcript stays as it was."
               : "Delete this recording? Nothing will be saved."}
           </span>
           {/* The safe choice comes first, where the pointer was over Discard. */}
-          <Button onClick={() => setConfirmDiscard(false)} disabled={busy}>
+          <Button ref={discardConfirm.keepRef} onClick={discardConfirm.keep} disabled={busy}>
             Keep recording
           </Button>
           <Button variant="danger" onClick={() => void discard()} disabled={busy}>
@@ -774,14 +775,19 @@ export default function Record({
           </Button>
         </div>
       ) : (
-        <div className="recording-actions">
+        <div key="actions" className="recording-actions">
           <Button onClick={() => void togglePause()} disabled={busy}>
             {phase === "paused" ? "Resume" : "Pause"}
           </Button>
           <Button variant="primary" onClick={() => void stop()} disabled={busy}>
             {adding ? "Stop and add to transcript" : "Stop and create transcript"}
           </Button>
-          <Button variant="ghost" onClick={() => setConfirmDiscard(true)} disabled={busy}>
+          <Button
+            variant="ghost"
+            ref={discardConfirm.triggerRef()}
+            onClick={() => discardConfirm.ask()}
+            disabled={busy}
+          >
             Discard
           </Button>
         </div>

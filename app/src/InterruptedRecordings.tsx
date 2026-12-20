@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef } from "react";
 import type { Segment } from "@core/types";
 import { mmss, recordingLabel } from "./format";
+import { useInlineConfirm } from "./inlineConfirm";
 import { Banner, Button } from "./ui";
 
 // Mirrors the Rust `InterruptedRecording` returned by `list_interrupted_recordings`.
@@ -65,6 +66,8 @@ interface Props {
   onOpen: (recording: InterruptedRecording) => void;
   onContinue: (recording: InterruptedRecording) => void;
   onDelete: (recording: InterruptedRecording) => void;
+  /** The last notice went, with the focus in it: the page puts the focus on its heading. */
+  onNoneLeft: () => void;
 }
 
 // One notice per recording left without a transcript (the app closed or
@@ -78,8 +81,31 @@ export default function InterruptedRecordings({
   onOpen,
   onContinue,
   onDelete,
+  onNoneLeft,
 }: Props) {
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const confirm = useInlineConfirm();
+  // Each notice's first button, where the focus goes when the notice before it goes.
+  const firstButtons = useRef(new Map<string, HTMLButtonElement>());
+  const shown = useRef(recordings);
+  // The notice to put the focus in ("" for the page heading), once its buttons work again.
+  const focusNext = useRef<string | null>(null);
+
+  useEffect(() => {
+    const before = shown.current;
+    shown.current = recordings;
+    const gone = before.findIndex((r) => !recordings.some((x) => x.audioPath === r.audioPath));
+    // Only when the focus went with the notice: elsewhere it stays where it is.
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (gone >= 0 && lost) {
+      focusNext.current = (recordings[gone] ?? recordings[gone - 1])?.audioPath ?? "";
+    }
+    if (focusNext.current === null || busy) return;
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next) firstButtons.current.get(next)?.focus();
+    else onNoneLeft();
+  }, [recordings, busy]);
+
   return (
     <>
       {recordings.map((r) => (
@@ -109,10 +135,10 @@ export default function InterruptedRecordings({
                 </span>
               )}
             </span>
-            {confirming === r.audioPath ? (
-              <span className="interrupted-actions" role="group" aria-label="Confirm delete">
+            {confirm.confirming === r.audioPath ? (
+              <span key="confirm" className="interrupted-actions" role="group" aria-label="Confirm delete">
                 <span>Delete this recording permanently?</span>
-                <Button size="sm" onClick={() => setConfirming(null)}>
+                <Button size="sm" ref={confirm.keepRef} onClick={confirm.keep}>
                   Keep
                 </Button>
                 <Button
@@ -120,7 +146,7 @@ export default function InterruptedRecordings({
                   variant="danger"
                   disabled={busy}
                   onClick={() => {
-                    setConfirming(null);
+                    confirm.close();
                     onDelete(r);
                   }}
                 >
@@ -128,8 +154,17 @@ export default function InterruptedRecordings({
                 </Button>
               </span>
             ) : (
-              <span className="interrupted-actions">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => onOpen(r)}>
+              <span key="actions" className="interrupted-actions">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy}
+                  ref={(el) => {
+                    if (el) firstButtons.current.set(r.audioPath, el);
+                    else firstButtons.current.delete(r.audioPath);
+                  }}
+                  onClick={() => onOpen(r)}
+                >
                   {hasSavedTranscript(r) ? "Open transcript" : "Recover transcript"}
                 </Button>
                 {/* One added to a saved transcript is opened with it, which has
@@ -140,7 +175,13 @@ export default function InterruptedRecordings({
                   </Button>
                 )}
                 {!r.sessionId && (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(r.audioPath)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    ref={confirm.triggerRef(r.audioPath)}
+                    onClick={() => confirm.ask(r.audioPath)}
+                  >
                     Delete
                   </Button>
                 )}

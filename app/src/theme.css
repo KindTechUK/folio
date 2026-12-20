@@ -817,6 +817,28 @@ td {
   background: var(--slate-50);
 }
 
+.library-actions {
+  display: flex;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+/* Remove's question, in place of the row's buttons: the words above, the
+   choices under them, so the column keeps its width. */
+.library-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 300px;
+  font-size: var(--text-sm);
+  color: var(--slate-700);
+}
+
+.library-confirm > span {
+  flex-basis: 100%;
+}
+
 .transcript-library {
   container: transcripts / inline-size;
 }

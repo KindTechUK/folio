@@ -252,6 +252,8 @@ export default function App() {
   // Where the recording has got to, for the quit dialog.
   const recordingRef = useRef({ active: false, finishing: false, elapsedS: 0 });
   const mainRef = useRef<HTMLElement>(null);
+  // The page's title: a transcript's name, or the page's own heading.
+  const headingRef = useRef<HTMLHeadingElement>(null);
   // What the Record page is asked to do from outside it.
   const [recordRequest, setRecordRequest] = useState<RecordRequest | null>(null);
   const requestIdRef = useRef(0);
@@ -403,6 +405,12 @@ export default function App() {
   useEffect(() => {
     if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
   }, [view, currentSessionMeta?.id]);
+
+  // The page that held the focus has gone: start from the transcript's title.
+  const openedId = view === "transcribe" && state !== null ? currentSessionMeta?.id : undefined;
+  useEffect(() => {
+    if (openedId) headingRef.current?.focus({ preventScroll: true });
+  }, [openedId]);
 
   // Folio is being quit while it records (Quit in its icon's menu, ⌘Q, Quit
   // in the Dock): the backend holds it open, so ask.
@@ -1191,7 +1199,9 @@ export default function App() {
         {reviewing ? (
           <header className="draft-header">
             <div style={{ minWidth: 0 }}>
-              <h1 title={transcriptTitle}>{transcriptTitle}</h1>
+              <h1 ref={headingRef} tabIndex={-1} title={transcriptTitle}>
+                {transcriptTitle}
+              </h1>
               <div className="draft-meta">Draft transcript</div>
             </div>
             {/* The save badge leads the header's actions, where you look before
@@ -1225,7 +1235,9 @@ export default function App() {
           </header>
         ) : (
           <header className="page-header">
-            <h1>{heading.title}</h1>
+            <h1 ref={headingRef} tabIndex={-1}>
+              {heading.title}
+            </h1>
             <p>{heading.subtitle}</p>
           </header>
         )}
@@ -1255,6 +1267,7 @@ export default function App() {
           onOpen={(r) => void recoverRecording(r)}
           onContinue={(r) => void continueInterrupted(r)}
           onDelete={(r) => void deleteInterrupted(r)}
+          onNoneLeft={() => headingRef.current?.focus()}
         />
 
         <div className="page-content">

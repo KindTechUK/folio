@@ -1052,6 +1052,16 @@ describe("Record", () => {
     ).toHaveLength(1);
   });
 
+  it("puts the focus on Keep recording when Discard asks, and back on Discard after", async () => {
+    await startRecordingFromSidebar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByRole("button", { name: "Keep recording" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep recording" }));
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+  });
+
   it("warns while the microphone delivers no sound, and clears when it does", async () => {
     await startRecordingFromSidebar();
 
@@ -1282,6 +1292,17 @@ describe("Your notes", () => {
 });
 
 describe("Opening a transcript", () => {
+  it("puts the focus on the title of a transcript opened from Transcripts", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true }];
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-second"));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "second" })).toHaveFocus(),
+    );
+  });
+
   it("keeps the transcript opened last when one opened before it loads later", async () => {
     const FIRST = {
       ...SECOND_SESSION,
@@ -1526,6 +1547,36 @@ describe("Recordings without a transcript", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
     expect(await within(notice).findByText(/permission denied/)).toBeInTheDocument();
+  });
+
+  it("puts the focus on Keep when Delete asks, and back on Delete after Keep", async () => {
+    interrupted = [LEFT];
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+  });
+
+  it("puts the focus on the next notice when one is deleted", async () => {
+    interrupted = [
+      LEFT,
+      {
+        ...LEFT,
+        audioPath: "/library/recordings/Recording 2026-11-13 09-30-12.wav",
+        name: "Recording 2026-11-13 09-30-12",
+      },
+    ];
+    render(<App />);
+    const [first, second] = await screen.findAllByTestId("interrupted-recording");
+
+    fireEvent.click(within(first!).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(first!).getByRole("button", { name: "Delete permanently" }));
+
+    await waitFor(() => expect(screen.getAllByTestId("interrupted-recording")).toHaveLength(1));
+    expect(within(second!).getByRole("button", { name: "Recover transcript" })).toHaveFocus();
   });
 
   it("deletes one only after confirmation", async () => {
@@ -2000,10 +2051,9 @@ describe("Record more", () => {
   it("doesn't bring back a transcript removed while its interrupted addition was transcribed", async () => {
     const { transcribed } = await openClosedWhileAdding();
     fireEvent.click(screen.getByRole("button", { name: /^Transcripts/ }));
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(await screen.findByTestId("delete-second"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(called("delete_session")).toHaveLength(1));
-    confirm.mockRestore();
 
     await transcribed();
 
