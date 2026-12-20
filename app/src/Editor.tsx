@@ -389,8 +389,8 @@ export default function Editor({
   const canAddFix = heard !== "" && written !== "";
 
   // Replace all; with the box ticked, the pair is also saved as a vocabulary
-  // fix. The box is unticked after every Replace all, so it never carries on
-  // to the next pair unseen.
+  // fix. The box is unticked after every Replace all, and when either field
+  // is cleared, so it never carries on to the next pair unseen.
   async function replaceEverywhere() {
     const { state: next, count } = replaceAll(state, findText, replaceText, findOpts);
     setState(next);
@@ -1036,6 +1036,7 @@ export default function Editor({
               onChange={(e) => {
                 setFindText(e.target.value);
                 setReplaced(null);
+                if (e.target.value.trim() === "") setAlsoFix(false);
               }}
             />
           </label>
@@ -1047,6 +1048,7 @@ export default function Editor({
               onChange={(e) => {
                 setReplaceText(e.target.value);
                 setReplaced(null);
+                if (e.target.value.trim() === "") setAlsoFix(false);
               }}
             />
           </label>

@@ -497,6 +497,28 @@ describe("Editor (jsdom)", () => {
     expect(box).not.toBeChecked();
   });
 
+  it("find & replace: clearing a field unticks “Also fix in future transcripts” for good", async () => {
+    const onAddFix = vi.fn().mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} onAddFix={onAddFix} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    const find = screen.getByRole("textbox", { name: "Find" });
+    const replace = screen.getByRole("textbox", { name: "Replace with" });
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    fireEvent.change(find, { target: { value: "witness" } });
+    fireEvent.change(replace, { target: { value: "Witness" } });
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+
+    fireEvent.change(replace, { target: { value: "" } });
+    expect(box).not.toBeChecked();
+    fireEvent.change(replace, { target: { value: "witnesses" } });
+    expect(box).not.toBeChecked();
+
+    fireEvent.click(screen.getByTestId("replace-all"));
+    expect(await screen.findByText("Replaced 1 in this transcript.")).toBeInTheDocument();
+    expect(onAddFix).not.toHaveBeenCalled();
+  });
+
   it("the playback slider says its position as minutes and seconds", async () => {
     render(<Harness onState={capture} audioSrc="clip.wav" />);
     const audio = screen.getByTestId("audio") as HTMLAudioElement;
