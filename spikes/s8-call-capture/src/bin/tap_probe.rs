@@ -1,7 +1,7 @@
 //! Spike S8 macOS probe for the Core Audio process tap the prototype uses.
 //!
-//! tap_probe permission
-//!     The system-audio permission (asked without prompting) and the default output.
+//! tap_probe output
+//!     The default output, and whether the call track would take it for headphones.
 //! tap_probe self-test SECONDS WAV OUT_DIR
 //!     Silent: this process plays WAV through a tap of itself that keeps the
 //!     sound off the speakers, captures it back, and runs it through the call
@@ -19,6 +19,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 #[path = "../../../../app/src-tauri/src/call_capture/macos_tap.rs"]
+#[allow(dead_code)] // The probe reads the tap through cpal; the app uses the IO proc.
 mod macos_tap;
 
 #[cfg(target_os = "macos")]
@@ -184,8 +185,7 @@ mod probe {
     pub fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
-            Some("permission") => {
-                println!("permission: {:?}", macos_tap::permission());
+            Some("output") => {
                 println!("default output: {:?}", macos_tap::default_output());
             }
             Some("self-test") => {
@@ -193,7 +193,6 @@ mod probe {
                 let (clip, sr) = engine::load_wav_16k_mono(&args[2]).unwrap();
                 let out = PathBuf::from(&args[3]);
                 std::fs::create_dir_all(&out).unwrap();
-                eprintln!("permission before: {:?}", macos_tap::permission());
                 // An output stream first, so this process has an audio object to tap.
                 let device = cpal::default_host().default_output_device().unwrap();
                 let config = device.default_output_config().unwrap();
@@ -244,7 +243,6 @@ mod probe {
                 let (lag_ms, corr) = best_lag(&played[..window.len().min(played.len())], window, 50);
                 report["played_vs_tapped_lag_ms"] = lag_ms.into();
                 report["played_vs_tapped_correlation"] = corr.into();
-                report["permission_after"] = format!("{:?}", macos_tap::permission()).into();
                 write_wav(&out.join("self-test-raw.wav"), &raw);
                 write_wav(&out.join("self-test-track.wav"), &track);
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -253,7 +251,6 @@ mod probe {
                 let seconds: f64 = args[1].parse().unwrap();
                 let out = PathBuf::from(&args[2]);
                 std::fs::create_dir_all(&out).unwrap();
-                eprintln!("permission: {:?}", macos_tap::permission());
                 let tap = Tap::everything_but_us().expect("tap");
                 let cap = capture(&tap);
                 let mut report = run(&cap, seconds);
@@ -263,7 +260,7 @@ mod probe {
                 write_wav(&out.join("global-track.wav"), &track);
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
             }
-            _ => eprintln!("usage: tap_probe permission | self-test SECONDS WAV OUT_DIR | global SECONDS OUT_DIR"),
+            _ => eprintln!("usage: tap_probe output | self-test SECONDS WAV OUT_DIR | global SECONDS OUT_DIR"),
         }
     }
 }

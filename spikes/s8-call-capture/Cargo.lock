@@ -1442,6 +1442,7 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation",
+ "regex",
  "serde",
  "serde_json",
  "sonora",

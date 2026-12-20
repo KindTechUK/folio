@@ -1,19 +1,20 @@
 //! SPIKE S8. The call's sound on macOS 14.2+: a Core Audio process tap of
-//! everything the Mac plays except Folio itself, inside a private aggregate
-//! device that cpal then opens like any microphone.
+//! everything the Mac plays except Folio itself, in a private aggregate device
+//! that holds only the tap, read by an IO proc.
 //!
-//! A global tap doesn't depend on which output the call app uses, so there's
-//! nothing to follow when the user switches to headphones. It needs the
-//! "System Audio Recording Only" permission (Info.plist
-//! `NSAudioCaptureUsageDescription`). Without it, macOS still creates the tap,
-//! but it delivers exact zeros: [`permission`] asks TCC without prompting, and
-//! the call track's zero watch catches the rest.
+//! This is how Anarlog's capture helper sets it up
+//! (`fastrepl/anarlog@2fab7ca:tools/meeting-capture/Sources/CaptureCore/CallAudio.swift`):
+//! private, mono, tap auto-start and drift compensation on, the output device
+//! left out "so switching outputs never removes a device from under it". The
+//! call track rebuilds the tap when the default output or the tap's format
+//! changes, or when it stalls (see `mod.rs`).
 //!
-//! The same calls as cpal's own loopback (`cpal/src/host/coreaudio/macos/
-//! loopback.rs`), which taps one output device and only when that device has
-//! no input; Folio needs every device, and headsets have inputs.
+//! It needs the "System Audio Recording Only" permission (Info.plist
+//! `NSAudioCaptureUsageDescription`). Like Anarlog, the spike doesn't ask
+//! macOS whether it has it (there is no public way): a tap that won't open is
+//! reported with its OSStatus, and a refused one delivers silence.
 //!
-//! No Tauri types here: the spike's probe includes this file too.
+//! No Tauri types here.
 
 use std::ffi::{c_void, CStr};
 use std::ptr::NonNull;
@@ -27,8 +28,8 @@ use objc2_core_audio::{
     AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDataSource,
     kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBluetooth,
-    kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeDisplayPort,
-    kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeUSB, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB,
+    kAudioObjectPropertyName, kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, AudioHardwareCreateAggregateDevice,
@@ -201,18 +202,26 @@ impl Tap {
         Ok(Self { tap, aggregate, uid })
     }
 
-    /// The tap's sample rate and channel count.
+    /// The tap's sample rate and channel count, if it delivers 32-bit float
+    /// PCM, which is all the IO proc reads (Anarlog's check).
     pub fn format(&self) -> Option<(f64, u32)> {
-        let asbd: objc2_core_audio_types::AudioStreamBasicDescription =
+        use objc2_core_audio_types::{kAudioFormatFlagIsFloat, kAudioFormatLinearPCM, AudioStreamBasicDescription};
+        let asbd: AudioStreamBasicDescription =
             property(self.tap, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, None)?;
+        if asbd.mFormatID != kAudioFormatLinearPCM
+            || asbd.mFormatFlags & kAudioFormatFlagIsFloat == 0
+            || asbd.mBitsPerChannel != 32
+        {
+            return None;
+        }
         let rate: f64 =
             property(self.aggregate, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, None)
                 .unwrap_or(asbd.mSampleRate);
         Some((rate, asbd.mChannelsPerFrame.max(1)))
     }
 
-    /// Read it with an IO proc of our own, if cpal can't find the device:
-    /// interleaved f32 frames to `tx`.
+    /// Read it with an IO proc on the aggregate device, as Anarlog, Sokki and
+    /// OpenWhispr all do: interleaved f32 frames to `tx`.
     pub fn start_ioproc(&self, tx: std::sync::mpsc::Sender<Vec<f32>>) -> Result<IoProc, String> {
         let ctx = Box::new(tx);
         let mut id: AudioDeviceIOProcID = None;
@@ -235,7 +244,8 @@ impl Tap {
         Ok(IoProc { device: self.aggregate, id, _ctx: ctx })
     }
 
-    /// Open it with cpal, like a microphone.
+    /// Spike switch only (`FOLIO_CALL_TAP_CPAL=1`): open it with cpal, like a
+    /// microphone, as the first prototype did.
     pub fn device(&self) -> Option<cpal::Device> {
         use cpal::traits::HostTrait;
         let id = cpal::DeviceId::new(cpal::platform::HostId::CoreAudio, &self.uid);
@@ -321,40 +331,9 @@ impl Drop for Tap {
     }
 }
 
-/// The system-audio permission, asked without prompting (TCC's own preflight,
-/// a private framework, as AudioCap does): `Some(true)` granted,
-/// `Some(false)` denied, `None` not decided yet or unknown.
-pub fn permission() -> Option<bool> {
-    type Preflight = unsafe extern "C" fn(*const c_void, *const c_void) -> i32;
-    unsafe {
-        let lib = libc_dlopen(c"/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC".as_ptr(), 2 /* RTLD_NOW */);
-        if lib.is_null() {
-            return None;
-        }
-        let sym = libc_dlsym(lib, c"TCCAccessPreflight".as_ptr());
-        if sym.is_null() {
-            return None;
-        }
-        let preflight: Preflight = std::mem::transmute(sym);
-        let service = CFString::from_str("kTCCServiceAudioCapture");
-        match preflight(&*service as *const CFString as *const c_void, std::ptr::null()) {
-            0 => Some(true),
-            1 => Some(false),
-            _ => None,
-        }
-    }
-}
-
-extern "C" {
-    #[link_name = "dlopen"]
-    fn libc_dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut c_void;
-    #[link_name = "dlsym"]
-    fn libc_dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
-}
-
 /// Other processes playing sound now (`kAudioProcessPropertyIsRunningOutput`),
-/// by PID: a tap giving only zeros while one plays has died (Sokki's watchdog,
-/// `feynnon/sokki@3b700d1:src-tauri/src/meeting/system_tap.rs#L687-L726`).
+/// by PID: whether the tap should be receiving sound (Anarlog's `expectsAudio`,
+/// `fastrepl/anarlog@2fab7ca:tools/meeting-capture/Sources/CaptureCore/CallAudio.swift`).
 pub fn others_playing() -> Vec<i32> {
     use objc2_core_audio::{
         kAudioHardwarePropertyProcessObjectList, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
@@ -395,47 +374,75 @@ pub fn others_playing() -> Vec<i32> {
         .collect()
 }
 
-/// What the default output is, for whether to cancel echo: headphones (or a
-/// headset) don't put the call back into the microphone.
+/// The default output, for whether to cancel echo. Ported from Anarlog's
+/// `OutputRoute` (`fastrepl/anarlog@2fab7ca5fd75c7e0fc12b638f16df45f3a62c692:
+/// tools/meeting-capture/Sources/CaptureCore/OutputRoute.swift`, MIT,
+/// Copyright (c) 2023-present Fastrepl, Inc.; the full notice is in `dedup.rs`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Output {
     pub name: String,
+    pub uid: String,
+    /// The transport's four-character code ('bltn', 'blue', 'usb ', 'dprt').
     pub transport: String,
     pub headphones: bool,
 }
 
+/// Anarlog's `isHeadphones`, conservative on purpose: whatever it can't place
+/// keeps echo cancellation, because a speaker taken for headphones would put
+/// the call's echo on the microphone. Only these count:
+/// - built-in output whose data source is headphones ('hdpn'), or whose UID or
+///   name says headphone ("External Headphones" on Apple silicon);
+/// - Bluetooth or USB output named like headphones, unless the name also says
+///   speaker.
+fn is_headphones(name: &str, uid: &str, transport: u32, data_source: Option<u32>) -> bool {
+    use std::sync::LazyLock;
+    static HEADPHONE_NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)airpods|earpods|beats|\bbose\b.*\bqc|quietcomfort|\bw[hf]-|headset|headphone|earbud|\bbuds|earphone",
+        )
+        .unwrap()
+    });
+    static SPEAKER_NAME: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)speak|\bpill\b|soundlink|soundbar|homepod|sonos").unwrap());
+    const HEADPHONE_DATA_SOURCE: u32 = 0x6864_706E; // 'hdpn'
+    match transport {
+        t if t == kAudioDeviceTransportTypeBuiltIn => {
+            data_source == Some(HEADPHONE_DATA_SOURCE)
+                || uid.to_lowercase().contains("headphone")
+                || name.to_lowercase().contains("headphone")
+        }
+        t if t == kAudioDeviceTransportTypeBluetooth
+            || t == kAudioDeviceTransportTypeBluetoothLE
+            || t == kAudioDeviceTransportTypeUSB =>
+        {
+            HEADPHONE_NAME.is_match(name) && !SPEAKER_NAME.is_match(name)
+        }
+        _ => false,
+    }
+}
+
+fn string_property(object: AudioObjectID, selector: u32) -> Option<String> {
+    let s: *const CFString = property(object, selector, kAudioObjectPropertyScopeGlobal, None)?;
+    let s = NonNull::new(s as *mut CFString).map(|p| unsafe { CFRetained::from_raw(p) })?;
+    Some(s.to_string())
+}
+
 pub fn default_output() -> Option<Output> {
-    use cpal::traits::{DeviceTrait, HostTrait};
     let device: AudioObjectID = property(
         kAudioObjectSystemObject as u32,
         kAudioHardwarePropertyDefaultOutputDevice,
         kAudioObjectPropertyScopeGlobal,
         None,
     )?;
+    if device == 0 {
+        return None;
+    }
+    let name = string_property(device, kAudioObjectPropertyName).unwrap_or_default();
+    let uid = string_property(device, kAudioDevicePropertyDeviceUID).unwrap_or_default();
     let transport: u32 =
         property(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, None).unwrap_or(0);
-    let name = cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.description().ok().map(|d| d.name().to_string()))
-        .unwrap_or_default();
-    let lower = name.to_lowercase();
-    let (kind, headphones) = match transport {
-        t if t == kAudioDeviceTransportTypeBuiltIn => {
-            // The built-in output's data source: 'hdpn' when something is in the jack.
-            let source: u32 =
-                property(device, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, None).unwrap_or(0);
-            ("built-in", source == u32::from_be_bytes(*b"hdpn"))
-        }
-        // Bluetooth outputs are mostly earbuds and headsets; a Bluetooth
-        // speaker says so in its name.
-        t if t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE => {
-            ("bluetooth", !lower.contains("speaker"))
-        }
-        t if t == kAudioDeviceTransportTypeUSB => {
-            ("usb", ["headset", "headphone", "earbud", "jabra", "plantronics", "poly"].iter().any(|k| lower.contains(k)))
-        }
-        t if t == kAudioDeviceTransportTypeHDMI || t == kAudioDeviceTransportTypeDisplayPort => ("display", false),
-        _ => ("other", false),
-    };
-    Some(Output { name, transport: kind.into(), headphones })
+    let data_source: Option<u32> =
+        property(device, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, None);
+    let code = String::from_utf8_lossy(&transport.to_be_bytes()).into_owned();
+    Some(Output { headphones: is_headphones(&name, &uid, transport, data_source), name, uid, transport: code })
 }

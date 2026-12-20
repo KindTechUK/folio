@@ -54,6 +54,9 @@ zip = "2"
 # SPIKE S8 only (feature `call-capture-spike`): WebRTC's echo canceller (AEC3),
 # a pure-Rust port. BSD-3-Clause; no build script; network-free.
 sonora = { version = "=0.3.0", optional = true }
+# SPIKE S8 only: Anarlog's headphone-name patterns, ported as regexes
+# (call_capture/macos_tap.rs). Already in the lockfile; network-free.
+regex = { version = "1", optional = true }
 
 # In-app recording: microphone capture (CoreAudio / WASAPI / ALSA backends),
 # WAV writing, and local-time file names. All network-free.
@@ -90,6 +93,7 @@ call-capture-spike = [
   "objc2-core-audio/objc2-core-audio-types",
   "dep:objc2-core-audio-types",
   "objc2-foundation/NSUUID",
+  "dep:regex",
 ]
 
 # Reading whether the microphone offers raw capture (src/microphone.rs), and

@@ -204,7 +204,6 @@ struct Row {
     /// Your words transcribed again from the call track (own voice returned).
     own_twice: usize,
     removed_mic: usize,
-    removed_call: usize,
     aec_cpu_pct: Option<f64>,
     erle_db: Option<f64>,
     aec_delay_ms: Option<i32>,
@@ -386,12 +385,11 @@ fn main() {
             }
             eprintln!("{name:44} {variant:10} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% own twice {}", row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, row.own_twice);
             rows.push(row);
-            let (mut m, mut c) = (segs.clone(), call_segs.clone());
-            let removed = dedup::remove_echoes(&mut m, &mut c);
+            let (mut m, c) = (segs.clone(), call_segs.clone());
+            let removed = dedup::remove_echoes(&mut m, &c);
             let mut row = score(name, &format!("{variant}+dedup"), &m, &c, &placed, d, returns);
             row.removed_mic = removed.mic_words;
-            row.removed_call = removed.call_words;
-            eprintln!("{name:44} {:10} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% own twice {} (removed mic {}, call {})", format!("{variant}+dedup"), row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, row.own_twice, removed.mic_words, removed.call_words);
+            eprintln!("{name:44} {:10} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% own twice {} (removed mic {})", format!("{variant}+dedup"), row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, row.own_twice, removed.mic_words);
             rows.push(row);
         }
     }
@@ -504,12 +502,11 @@ fn analyse_recording(dir: &Path, models: &Path, mic: &Path, raw: &Path, call: &P
         let row = score("acoustic", variant, &segs, &call_segs, turns, 0.2, None);
         eprintln!("{variant:22} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}%", row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct);
         rows.push(row);
-        let (mut m, mut c) = (segs.clone(), call_segs.clone());
-        let removed = dedup::remove_echoes(&mut m, &mut c);
+        let (mut m, c) = (segs.clone(), call_segs.clone());
+        let removed = dedup::remove_echoes(&mut m, &c);
         let mut row = score("acoustic", &format!("{variant}+dedup"), &m, &c, turns, 0.2, None);
         row.removed_mic = removed.mic_words;
-        row.removed_call = removed.call_words;
-        eprintln!("{:22} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% (removed mic {}, call {})", format!("{variant}+dedup"), row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, removed.mic_words, removed.call_words);
+        eprintln!("{:22} echo {:4} ({:5.1}%) stray {:3} own WER {:5.1}% (removed mic {})", format!("{variant}+dedup"), row.echo_words, row.echo_pct, row.stray_words, row.own_wer_pct, removed.mic_words);
         rows.push(row);
     }
     let report = serde_json::json!({

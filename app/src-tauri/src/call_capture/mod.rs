@@ -9,13 +9,14 @@
 //!   microphone sample written has one call sample beside it ([`align`]), so
 //!   the tracks stay in step through silence, pauses and device gaps.
 //! - **Where the call comes from.** macOS: a process tap of everything the Mac
-//!   plays except Folio ([`macos_tap`]). Windows: loopback of the output the
-//!   call app is playing on ([`windows_loopback`]).
-//! - **Echo.** When the output isn't headphones, the microphone is cleaned
-//!   with AEC3, the call track as reference ([`echo`]), before it is written.
-//!   The raw microphone is kept beside it (`.mic-raw.wav`) for the spike's
-//!   measurements. At Stop, words heard on both tracks are removed from the
-//!   later copy ([`dedup`]).
+//!   plays except Folio ([`macos_tap`]). Windows: loopback of the output other
+//!   apps are playing on ([`windows_loopback`]). Both follow Anarlog's
+//!   capture code: which output, when to switch or rebuild, the watchdog.
+//! - **Echo.** When the output isn't headphones (Anarlog's test), the
+//!   microphone is cleaned with WebRTC's AEC3, the call track as reference
+//!   ([`echo`]), before it is written. The raw microphone is kept beside it
+//!   (`.mic-raw.wav`) for the spike's measurements. At Stop, microphone words
+//!   that repeat the call are removed (Anarlog's bleed filter, [`dedup`]).
 //! - **Who said what.** The microphone is "You"; the call is "Other side", or
 //!   "Other side 1", "Other side 2"… when speakers were asked for. These are
 //!   the transcript's speaker ids, so the app shows them without a change.
@@ -47,7 +48,10 @@ use align::Aligner;
 use echo::{EchoCanceller, FRAME};
 
 const SR: usize = 16_000;
-/// The microphone is held back this long for the echo canceller (Sokki: 50–300 ms all fine).
+/// The microphone is held back this long for the echo canceller, which only
+/// cancels an echo that comes after its reference. The tracks stay within
+/// 40 ms of each other (`align.rs`); the rest is room for the output's own
+/// latency. AEC3 measured 136 ms in the acoustic run, so the echo came after.
 const LEAD_MS: usize = 100;
 /// The call track's jitter buffer (`align.rs`): play at once; keep the lag
 /// under 40 ms, well inside the canceller's lead; bound it at 2 s.
@@ -81,8 +85,6 @@ fn report_path(recording: &Path) -> PathBuf {
 /// What the call source saw, for the spike's report.
 #[derive(Serialize, Default, Clone)]
 pub struct SourceLog {
-    /// macOS: the system-audio permission when recording started.
-    permission: Option<String>,
     /// Each output in use, from when (seconds into this recording).
     outputs: Vec<(f64, String, bool)>,
     /// Each time the capture was opened, and why.
@@ -322,7 +324,18 @@ pub fn stop() -> Option<CallRecording> {
 // The source: opens the loopback, resamples to 16 kHz, feeds the aligner.
 // ---------------------------------------------------------------------------
 
-/// What reads the capture: a cpal stream, or (macOS) our own IO proc on the tap.
+/// Anarlog's tap watchdog (`fastrepl/anarlog@2fab7ca:tools/meeting-capture/
+/// Sources/CaptureCore/CallAudio.swift`): a tap that had delivered since it
+/// opened, quiet this long while something else plays, has stalled.
+#[cfg(target_os = "macos")]
+const STALL: Duration = Duration::from_secs(3);
+/// After closing a tap, let a device that is switching settle (Anarlog).
+#[cfg(target_os = "macos")]
+const SETTLE: Duration = Duration::from_millis(250);
+/// While no capture can be opened, try again this often (Anarlog).
+const RETRY_EVERY: Duration = Duration::from_secs(1);
+
+/// What reads the capture: (macOS) an IO proc on the tap, or a cpal stream.
 #[allow(dead_code)]
 enum Reader {
     Cpal(cpal::Stream),
@@ -335,26 +348,26 @@ struct Open {
     _reader: Reader,
     rx: mpsc::Receiver<Vec<f32>>,
     resampler: engine::StreamResampler,
-    /// The rate the resampler assumes: the device's, until the arrival rate says otherwise.
     rate: u32,
     channels: u16,
     #[cfg(target_os = "macos")]
-    _tap: macos_tap::Tap,
+    tap: macos_tap::Tap,
+    /// The tap's format when it opened: a change means a rebuild (Anarlog).
+    #[cfg(target_os = "macos")]
+    format: (f64, u32),
 }
 
-/// Read a tap: through cpal if it can see the tap's device, else (or with
-/// `FOLIO_CALL_TAP_IOPROC=1`) with our own IO proc. Returns the rate and channels.
+/// Read a tap with an IO proc, as Anarlog, Sokki and OpenWhispr do; through
+/// cpal only with `FOLIO_CALL_TAP_CPAL=1`. Returns the rate and channels.
 #[cfg(target_os = "macos")]
 fn read_tap(tap: &macos_tap::Tap, shared: Option<&Shared>) -> Result<(Reader, mpsc::Receiver<Vec<f32>>, u32, u16, &'static str), String> {
-    let forced = std::env::var("FOLIO_CALL_TAP_IOPROC").is_ok_and(|v| v == "1");
-    if !forced {
-        if let Some(device) = tap.device() {
-            let config = device.default_input_config().map_err(|e| e.to_string())?;
-            let (stream, rx, rate, channels) = open_device(&device, config, shared)?;
-            return Ok((Reader::Cpal(stream), rx, rate, channels, "cpal"));
-        }
+    if std::env::var("FOLIO_CALL_TAP_CPAL").is_ok_and(|v| v == "1") {
+        let device = tap.device().ok_or("cpal can't see the tap's device")?;
+        let config = device.default_input_config().map_err(|e| e.to_string())?;
+        let (stream, rx, rate, channels) = open_device(&device, config, shared)?;
+        return Ok((Reader::Cpal(stream), rx, rate, channels, "cpal"));
     }
-    let (rate, channels) = tap.format().ok_or("couldn't read the tap's format")?;
+    let (rate, channels) = tap.format().ok_or("the tap doesn't deliver 32-bit float PCM")?;
     let (tx, rx) = mpsc::channel();
     let io = tap.start_ioproc(tx)?;
     if let Some(shared) = shared {
@@ -402,10 +415,11 @@ fn open_device(device: &cpal::Device, config: cpal::SupportedStreamConfig, share
 #[cfg(target_os = "macos")]
 fn open(shared: &Shared, why: &str) -> Result<Open, String> {
     let tap = macos_tap::Tap::everything_but_us()?;
+    let format = tap.format().ok_or("the tap doesn't deliver 32-bit float PCM")?;
     let (reader, rx, rate, channels, how) = read_tap(&tap, Some(shared))?;
     shared.log.lock().unwrap().opens.push((shared.at(), format!("tap via {how}, {rate} Hz x{channels}: {why}")));
     let resampler = engine::StreamResampler::new(rate, channels).map_err(|e| e.to_string())?;
-    Ok(Open { _reader: reader, rx, resampler, rate, channels, _tap: tap })
+    Ok(Open { _reader: reader, rx, resampler, rate, channels, tap, format })
 }
 
 #[cfg(windows)]
@@ -420,12 +434,14 @@ fn open_endpoint(shared: &Shared, endpoint: &windows_loopback::Endpoint, why: &s
     Ok(Open { _reader: Reader::Cpal(stream), rx, resampler, rate, channels })
 }
 
-/// What the source checks every [`CHECK_EVERY`]: which output is in use (and
-/// whether it is headphones), and whether something else is playing.
+/// What the source checks every [`CHECK_EVERY`]: the output in use, and
+/// whether it is headphones.
 struct Check {
     output: String,
     headphones: bool,
-    playing: bool,
+    /// macOS: the default output's UID; a change means a rebuild (Anarlog).
+    #[cfg(target_os = "macos")]
+    output_id: String,
     #[cfg(windows)]
     endpoint: Option<windows_loopback::Endpoint>,
 }
@@ -435,8 +451,8 @@ fn check() -> Check {
     let out = macos_tap::default_output();
     Check {
         output: out.as_ref().map_or("none".into(), |o| format!("{} ({})", o.name, o.transport)),
-        headphones: out.is_some_and(|o| o.headphones),
-        playing: !macos_tap::others_playing().is_empty(),
+        headphones: out.as_ref().is_some_and(|o| o.headphones),
+        output_id: out.map(|o| o.uid).unwrap_or_default(),
     }
 }
 
@@ -444,64 +460,67 @@ fn check() -> Check {
 fn check() -> Check {
     let endpoint = windows_loopback::pick();
     Check {
-        output: endpoint.as_ref().map_or("none".into(), |e| format!("{} [{}; {}]", e.name, e.why, e.apps.join(", "))),
+        output: endpoint
+            .as_ref()
+            .map_or("none".into(), |e| format!("{} ({}) [{}; {}]", e.name, e.transport, e.why, e.apps.join(", "))),
         headphones: endpoint.as_ref().is_some_and(|e| e.headphones),
-        playing: endpoint.as_ref().is_some_and(|e| !e.apps.is_empty()),
         endpoint,
     }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn check() -> Check {
-    Check { output: "unsupported".into(), headphones: true, playing: false }
+    Check { output: "unsupported".into(), headphones: true }
+}
+
+#[cfg(target_os = "macos")]
+fn open_now(shared: &Shared, _check: &Check, why: &str) -> Result<Open, String> {
+    open(shared, why)
+}
+
+#[cfg(windows)]
+fn open_now(shared: &Shared, check: &Check, why: &str) -> Result<Open, String> {
+    match &check.endpoint {
+        Some(e) => open_endpoint(shared, e, why),
+        None => Err("no output".into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn open_now(_shared: &Shared, _check: &Check, _why: &str) -> Result<Open, String> {
+    Err("unsupported".into())
 }
 
 fn source_thread(shared: Arc<Shared>) {
-    #[cfg(target_os = "macos")]
-    {
-        shared.log.lock().unwrap().permission = Some(format!("{:?}", macos_tap::permission()));
-    }
+    let log_error = |what: String| shared.log.lock().unwrap().errors.push(format!("{:.1}s {what}", shared.at()));
     let first = check();
-    #[cfg(windows)]
-    let first_id = first.endpoint.as_ref().map(|e| e.id.clone());
     shared.headphones.store(first.headphones, Ordering::Relaxed);
     shared.log.lock().unwrap().outputs.push((0.0, first.output.clone(), first.headphones));
-    #[cfg(target_os = "macos")]
-    let mut open_now = open(&shared, "start");
-    #[cfg(windows)]
-    let mut open_now = match &first.endpoint {
-        Some(e) => open_endpoint(&shared, e, "start"),
-        None => Err("no output".to_string()),
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let mut open_now: Result<Open, String> = Err("unsupported".into());
-    if let Err(e) = &open_now {
-        shared.log.lock().unwrap().errors.push(format!("{:.1}s open: {e}", shared.at()));
+    let mut capture = open_now(&shared, &first, "start");
+    if let Err(e) = &capture {
+        log_error(format!("open: {e}"));
     }
+    #[cfg(windows)]
+    let mut follower = windows_loopback::EndpointFollower::new(
+        first.endpoint.as_ref().filter(|_| capture.is_ok()).map(|e| e.id.clone()).unwrap_or_default(),
+    );
     let mut last = first;
     let mut next_check = Instant::now() + CHECK_EVERY;
-    // Dead-capture watch (Sokki's): exact zeros while something plays. A call
-    // app also plays true digital silence, which looks the same: the echo test
-    // reopened the tap 11 times in 3 minutes at a 3 s limit. So: 10 s, then
-    // twice as long after each reopen, up to 5 minutes; back to 10 s only
-    // when sound returns within 2 s of a reopen (the reopen fixed something).
-    let mut last_sound = Instant::now();
-    let mut reopened_at = Instant::now();
-    let mut zero_reopen = false;
-    let mut attempts = 0u32;
-    #[cfg(windows)]
-    let mut switch_votes = 0u8;
-    #[cfg(windows)]
-    let mut open_id: Option<String> = open_now.is_ok().then(|| first_id.clone()).flatten();
+    let mut next_retry = Instant::now() + RETRY_EVERY;
+    // The last buffer since the capture opened, for the stall watchdog.
+    #[cfg(target_os = "macos")]
+    let mut last_buffer: Option<Instant> = None;
+    #[cfg(target_os = "macos")]
+    let mut next_stall_check = Instant::now();
+    // Report only: the arrival rate while buffers come steadily (gaps under
+    // 100 ms). Sokki saw a tap deliver 16 kHz while it said 48 kHz with a
+    // Bluetooth headset in call mode; Anarlog rebuilds on a format change
+    // instead, as this does. The report shows whether that is enough.
     let (mut frames_in, mut rate_since) = (0u64, Instant::now());
-    // The arrival rate while callbacks come steadily (gaps under 100 ms): a
-    // Bluetooth headset in call mode makes a tap deliver 16 kHz while it says
-    // 48 kHz (Sokki, KNOWN_ISSUES R1), which would play the call 3x too fast.
-    let (mut steady_frames, mut steady_s, mut last_cb) = (0u64, 0.0f64, None::<Instant>);
+    let (mut steady_frames, mut steady_s, mut last_cb, mut rate_noted) = (0u64, 0.0f64, None::<Instant>, false);
     while !shared.stop.load(Ordering::Relaxed) {
-        let mut reopen: Option<String> = None;
-        let mut zeros = false;
-        match &mut open_now {
+        let mut rebuild: Option<String> = None;
+        match &mut capture {
             Ok(o) => match o.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(frames) => {
                     let channels = o.channels.max(1) as u64;
@@ -515,29 +534,39 @@ fn source_thread(shared: Arc<Shared>) {
                         }
                     }
                     last_cb = Some(now_cb);
-                    let silent = frames.iter().all(|s| *s == 0.0);
+                    #[cfg(target_os = "macos")]
+                    {
+                        last_buffer = Some(now_cb);
+                    }
                     {
                         let mut log = shared.log.lock().unwrap();
                         log.callbacks += 1;
-                        log.zero_callbacks += silent as u64;
-                    }
-                    if !silent {
-                        last_sound = Instant::now();
-                        if zero_reopen && reopened_at.elapsed() < Duration::from_secs(2) {
-                            shared.log.lock().unwrap().errors.push(format!("{:.1}s sound back after reopening", shared.at()));
-                            attempts = 0;
-                        }
-                        zero_reopen = false;
+                        log.zero_callbacks += frames.iter().all(|s| *s == 0.0) as u64;
                     }
                     if let Ok(out) = o.resampler.push(&frames) {
                         shared.aligner.lock().unwrap().push(&out);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => reopen = Some("stream ended".into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => rebuild = Some("stream ended".into()),
             },
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(100));
+                if Instant::now() >= next_retry {
+                    rebuild = Some("retrying".into());
+                }
+            }
         }
+        // Anarlog's watchdog, every 500 ms.
+        #[cfg(target_os = "macos")]
+        if rebuild.is_none() && capture.is_ok() && Instant::now() >= next_stall_check {
+            next_stall_check = Instant::now() + Duration::from_millis(500);
+            if last_buffer.is_some_and(|t| t.elapsed() > STALL) && !macos_tap::others_playing().is_empty() {
+                rebuild = Some(format!("stalled: no sound for {} s while something plays", STALL.as_secs()));
+            }
+        }
+        #[cfg(windows)]
+        let mut switch_to: Option<windows_loopback::Endpoint> = None;
         if Instant::now() >= next_check {
             next_check = Instant::now() + CHECK_EVERY;
             let now = check();
@@ -545,51 +574,40 @@ fn source_thread(shared: Arc<Shared>) {
                 shared.headphones.store(now.headphones, Ordering::Relaxed);
                 shared.log.lock().unwrap().outputs.push((shared.at(), now.output.clone(), now.headphones));
             }
+            // Anarlog rebuilds the tap when the default output or the tap's
+            // format changes (a Bluetooth headset switching profiles keeps the
+            // output but changes its rate).
             #[cfg(target_os = "macos")]
-            {
-                // The output changed: Sokki rebuilds; a global tap may not need to.
-                if now.output != last.output && std::env::var("FOLIO_CALL_REBUILD_ON_OUTPUT").is_ok_and(|v| v == "1") {
-                    reopen = Some(format!("output now {}", now.output));
+            if rebuild.is_none() {
+                if let Ok(o) = &capture {
+                    if now.output_id != last.output_id {
+                        rebuild = Some(format!("default output now {}", now.output));
+                    } else if o.tap.format() != Some(o.format) {
+                        rebuild = Some(format!("the tap's format changed from {:?} to {:?}", o.format, o.tap.format()));
+                    }
                 }
             }
+            // Anarlog's endpoint follower: switch after two polls agree.
             #[cfg(windows)]
-            {
-                let want = now.endpoint.as_ref().map(|e| e.id.clone());
-                // Two checks in a row must agree before switching (Anarlog).
-                switch_votes = if want.is_some() && want != open_id { switch_votes + 1 } else { 0 };
-                if switch_votes >= 2 || (open_now.is_err() && want.is_some()) {
-                    reopen = Some(format!("output now {}", now.output));
-                    switch_votes = 0;
+            match &now.endpoint {
+                Some(e) if capture.is_ok() => {
+                    if follower.observe(e.id.clone()).is_some() {
+                        switch_to = Some(e.clone());
+                    }
                 }
+                Some(_) => {}
+                None => follower.reset(),
             }
-            let limit = Duration::from_secs((10u64 << attempts.min(5)).min(300));
-            let quiet = last_sound.max(reopened_at).elapsed();
-            if reopen.is_none() && open_now.is_ok() && quiet >= limit && now.playing {
-                reopen = Some(format!("{:.0} s of exact zeros while something plays", quiet.as_secs_f64()));
-                attempts += 1;
-                zeros = true;
-            }
-            if let Ok(o) = &mut open_now {
+            if let Ok(o) = &capture {
                 let secs = rate_since.elapsed().as_secs_f64();
                 if secs > 0.0 {
                     shared.log.lock().unwrap().measured_rate = Some(frames_in as f64 / secs);
                 }
-                if steady_s >= 4.0 {
+                if steady_s >= 4.0 && !rate_noted {
                     let measured = steady_frames as f64 / steady_s;
-                    let snapped = [8_000u32, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000]
-                        .into_iter()
-                        .min_by(|a, b| (*a as f64 - measured).abs().total_cmp(&(*b as f64 - measured).abs()))
-                        .unwrap_or(o.rate);
-                    if snapped != o.rate && (measured / o.rate as f64 - 1.0).abs() > 0.15 {
-                        shared.log.lock().unwrap().errors.push(format!(
-                            "{:.1}s arrives at {measured:.0} Hz, not {} Hz: resampling from {snapped} Hz",
-                            shared.at(),
-                            o.rate
-                        ));
-                        if let Ok(r) = engine::StreamResampler::new(snapped, o.channels) {
-                            o.resampler = r;
-                            o.rate = snapped;
-                        }
+                    if (measured / o.rate as f64 - 1.0).abs() > 0.15 {
+                        log_error(format!("arrives at {measured:.0} Hz, not the {} Hz it reports", o.rate));
+                        rate_noted = true;
                     }
                     steady_frames = 0;
                     steady_s = 0.0;
@@ -597,32 +615,45 @@ fn source_thread(shared: Arc<Shared>) {
             }
             last = now;
         }
-        if let Some(why) = reopen {
-            shared.log.lock().unwrap().errors.push(format!("{:.1}s reopen: {why}", shared.at()));
-            // Let go of the old capture first (a tap, or the endpoint).
-            #[allow(unused_assignments)]
-            {
-                open_now = Err("reopening".into());
+        // Windows: open the new endpoint before letting go of the old one,
+        // and keep the old one if the new one fails (Anarlog).
+        #[cfg(windows)]
+        if let Some(e) = switch_to {
+            match open_endpoint(&shared, &e, &format!("output now {}", last.output)) {
+                Ok(next) => {
+                    capture = Ok(next);
+                    follower = windows_loopback::EndpointFollower::new(e.id.clone());
+                    (frames_in, rate_since, steady_frames, steady_s, last_cb) = (0, Instant::now(), 0, 0.0, None);
+                }
+                Err(err) => log_error(format!("switching to {} failed, keeping the current output: {err}", e.name)),
             }
+        }
+        if let Some(why) = rebuild {
+            if why != "retrying" {
+                log_error(format!("rebuild: {why}"));
+            }
+            // Let go of the old capture first (the tap, or the endpoint).
+            drop(std::mem::replace(&mut capture, Err("closed".into())));
             #[cfg(target_os = "macos")]
-            {
-                open_now = open(&shared, &why);
-            }
+            std::thread::sleep(SETTLE);
+            capture = open_now(&shared, &last, &why);
             #[cfg(windows)]
             {
-                if let Some(e) = &last.endpoint {
-                    open_now = open_endpoint(&shared, e, &why);
-                    open_id = open_now.is_ok().then(|| e.id.clone());
-                }
+                follower = windows_loopback::EndpointFollower::new(
+                    last.endpoint.as_ref().filter(|_| capture.is_ok()).map(|e| e.id.clone()).unwrap_or_default(),
+                );
             }
-            if let Err(e) = &open_now {
-                shared.log.lock().unwrap().errors.push(format!("{:.1}s open: {e}", shared.at()));
+            match &capture {
+                Ok(_) => {}
+                Err(e) if why != "retrying" => log_error(format!("open: {e}; retrying every {} s", RETRY_EVERY.as_secs())),
+                Err(_) => {}
             }
-            reopened_at = Instant::now();
-            zero_reopen = zeros;
-            frames_in = 0;
-            rate_since = Instant::now();
-            (steady_frames, steady_s, last_cb) = (0, 0.0, None);
+            next_retry = Instant::now() + RETRY_EVERY;
+            #[cfg(target_os = "macos")]
+            {
+                last_buffer = None;
+            }
+            (frames_in, rate_since, steady_frames, steady_s, last_cb) = (0, Instant::now(), 0, 0.0, None);
         }
     }
 }
@@ -691,12 +722,12 @@ pub fn transcript(
     let progress = move |p: engine::Progress| {
         let _ = progress_app.emit("transcribe-progress", p);
     };
-    let mut call_segs = SherpaEngine::new(cfg)?.transcribe(&samples, sr, &progress)?;
+    let call_segs = SherpaEngine::new(cfg)?.transcribe(&samples, sr, &progress)?;
     let asr_s = t.elapsed().as_secs_f64();
     let mut mic_segs = mic.to_vec();
     let (mic_words, call_words) =
         (mic_segs.iter().map(|s| s.words.len()).sum::<usize>(), call_segs.iter().map(|s| s.words.len()).sum::<usize>());
-    let removed = dedup::remove_echoes(&mut mic_segs, &mut call_segs);
+    let removed = dedup::remove_echoes(&mut mic_segs, &call_segs);
 
     // The other side's voices, from the call track alone.
     let mut voices: Option<usize> = None;
@@ -731,7 +762,6 @@ pub fn transcript(
         "mic_words": mic_words,
         "call_words": call_words,
         "removed_mic_words": removed.mic_words,
-        "removed_call_words": removed.call_words,
         "other_side_voices": voices,
     });
     let _ = std::fs::write(report_path(&call.recording), serde_json::to_string_pretty(&report).unwrap_or_default());
@@ -745,11 +775,11 @@ pub fn transcript(
 // ---------------------------------------------------------------------------
 
 /// `FOLIO_CALL_CAPTURE_ASK=<out.json>`: open the microphone and the call tap
-/// for 3 s, keeping nothing, so macOS asks for both permissions; then write
-/// the system-audio permission to `out.json` every second for 10 minutes.
-/// `FOLIO_CALL_CAPTURE_SELFTEST=<speech.wav>,<out dir>`: once the permission
-/// is granted, play the WAV inside Folio through a tap of Folio itself that
-/// keeps the sound off the speakers, and report what came back.
+/// for 3 s, keeping nothing, so macOS asks for both permissions; write what
+/// opened to `out.json`.
+/// `FOLIO_CALL_CAPTURE_SELFTEST=<speech.wav>,<out dir>`: play the WAV inside
+/// Folio through a tap of Folio itself that keeps the sound off the speakers,
+/// and report what came back (silence if the permission was refused).
 pub fn at_launch(app: &AppHandle) {
     if let Ok(dir) = std::env::var("FOLIO_CALL_CAPTURE_CONTROL") {
         let app = app.clone();
@@ -824,7 +854,6 @@ fn control(app: AppHandle, dir: PathBuf) {
 #[cfg(target_os = "macos")]
 fn ask(out: PathBuf) {
     use cpal::traits::HostTrait;
-    let before = format!("{:?}", macos_tap::permission());
     let mut notes = Vec::new();
     // The microphone: opened and dropped, nothing written anywhere.
     if let Some(mic) = cpal::default_host().default_input_device() {
@@ -857,16 +886,8 @@ fn ask(out: PathBuf) {
         },
         Err(e) => notes.push(format!("tap: {e}")),
     }
-    for i in 0..600 {
-        let report = serde_json::json!({
-            "before": before,
-            "now": format!("{:?}", macos_tap::permission()),
-            "seconds": i,
-            "notes": notes,
-        });
-        let _ = std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap_or_default());
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    let report = serde_json::json!({ "notes": notes });
+    let _ = std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap_or_default());
 }
 
 /// The process object of this process, once it has used audio.
@@ -1007,7 +1028,6 @@ fn selftest(wav: &Path, out: &Path) -> Result<serde_json::Value, String> {
     let pct = |v: &[f64], p: f64| v.get(((v.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
     let gain = rms(b) / rms(&a).max(1e-9);
     Ok(serde_json::json!({
-        "permission": format!("{:?}", macos_tap::permission()),
         "played_s": seconds,
         "tap_format": format!("{trate} Hz, {tch} ch, via {how}"),
         "callbacks": callbacks,
