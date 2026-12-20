@@ -55,6 +55,8 @@ interface StartedRecording {
   keepsAwake: boolean;
   /** Where in the recording it was picked up again, when it was. */
   resumedAtSec?: number | null;
+  /** The speech model was ready, so live text is too. */
+  liveReady?: boolean;
 }
 
 /** Something the Record page is asked to do from outside it (quitting, the tray). */
@@ -237,7 +239,8 @@ export default function Record({
   // Getting ready: the microphone is slow to open, so say why.
   const [openingSlow, setOpeningSlow] = useState(false);
   const openingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The speech model loads while recording starts; live text follows once it has.
+  // The speech model loads while recording starts, unless it was ready; live
+  // text follows once it has.
   const [live, setLive] = useState<keyof typeof LIVE_EMPTY>("loading");
   const [keepsAwake, setKeepsAwake] = useState(false);
   const [slept, setSlept] = useState<Slept | null>(null);
@@ -288,6 +291,17 @@ export default function Record({
   }, [request, phase, modelsChecked]); // acts once per request, when the page is ready for it
 
   useEffect(() => () => stopListening(), []);
+
+  // Get the speech model ready while the page is open, so live text needn't
+  // wait for it once recording starts. Not while an import is transcribing: it
+  // has a model of its own loaded.
+  useEffect(() => {
+    if (asrModel && !importRunning && phase === "idle") {
+      invoke("prepare_speech_model", { model: asrModel }).catch(() => {
+        // Recording loads the model itself, and says if it can't.
+      });
+    }
+  }, [asrModel, importRunning]); // on opening, and once the model is known or an import ends
 
   useEffect(() => {
     const target = focusNext.current?.current;
@@ -392,6 +406,7 @@ export default function Record({
         addTo: continuing?.kind === "transcript" ? continuing.sessionId : undefined,
       });
       audioPathRef.current = started.audioPath;
+      if (started.liveReady) setLive("ready");
       if (continuing) {
         const atSec = started.resumedAtSec ?? continuing.endsAtSec;
         setJoin({ atSec, resumedAt: new Date().toISOString() });
