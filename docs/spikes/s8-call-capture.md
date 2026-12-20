@@ -1,8 +1,9 @@
 # Spike S8: call capture
 
 > Status: **provisional GO**. On the Mac, the call track and echo cancellation pass a real acoustic test
-> (speech played through the laptop speakers) and a simulation. The pass test itself, a Teams call on
-> speakers and on headphones, is still to run on the Mac and on the Windows laptop: see
+> (speech played through the laptop speakers, run again on 2026-12-20 with Anarlog's code) and a
+> simulation. The pass test itself, a Teams call on speakers and on headphones, is still to run on the
+> Mac and on the Windows laptop: see
 > [The call test](#the-call-test-needs-a-person-and-a-real-teams-call). Recorded 2026-12-18.
 > Plan: [`next-phase-spikes.md`](next-phase-spikes.md#s8-call-capture-deferred-to-p4).
 > Prototype: `app/src-tauri/src/call_capture/`, compiled only with the dev-only Cargo feature
@@ -21,8 +22,8 @@ and our own words never twice.
 
 | Criterion | Mac | Windows |
 |---|---|---|
-| The call's audio is captured, in step with the microphone | **Pass.** A tap self-test and a 3.3-minute acoustic run | Builds (cross-compiled); laptop run to do |
-| The other side's words appear once, on speakers | **Pass (acoustic):** 1.2% of their words were duplicated with echo cancellation, against 98% without it | Laptop run to do |
+| The call's audio is captured, in step with the microphone | **Pass.** Tap self-tests and two 3.3-minute acoustic runs, the second with Anarlog's code | Builds (cross-compiled); laptop run to do |
+| The other side's words appear once, on speakers | **Pass (acoustic):** 0.4% of their words duplicated with echo cancellation, against 86% without it (1.2% against 98% in the first run) | Laptop run to do |
 | The other side's words appear once, on headphones | Simulated pass (0.8%); Teams run to do | Laptop run to do |
 | Your own words never appear twice | Simulated pass in normal calls. Open: when your voice comes back on the call, Anarlog's filter keeps it once, but as "Other side" (see Results) | Laptop run to do |
 | A real Teams call | To do (steps below) | To do (steps below) |
@@ -232,17 +233,43 @@ which also removed the call track's copy of your returning voice; it was replace
 AEC3's own figures: ERLE 11.7–13.7 dB, and delay estimates of 36 ms and 148 ms for the simulated 40 ms
 and 150 ms delays. With headphones (no echo), AEC did no harm: own WER 22.4% against 24.8% raw.
 
-### Acoustic run on the Mac: speech through the laptop speakers
+### Acoustic runs on the Mac: speech through the laptop speakers
 
-The spike Folio recorded through its control file, unattended. The conditions:
+The test Folio recorded through its control file. The setup:
 - **Output:** MacBook Pro speakers at 50% volume; built-in microphone.
 - **The call:** `far.wav`, played by a process the tap captured.
 - **"You":** `near.wav`, played by a second process the tap was told to leave out
   (`FOLIO_CALL_TAP_EXCLUDE_FILE`), through the same speakers.
 - **The conversation:** the same as the simulation, 3.3 minutes long.
-- The recordings were scored, then deleted.
-- This ran before the switch to Anarlog's code. The echo cancelling is unchanged. The "dedup" rows used
-  the first filter and can't be re-scored, because the recordings are gone.
+- Every run's recordings were scored, then deleted.
+
+**Retest, 20 December, with Anarlog's code** (IO proc, Anarlog's bleed filter and watchdog).
+- The user was present and agreed.
+- The microphone's input volume was raised from 33% to 75% for the run, then put back.
+- A first try at 33% was too quiet to measure. The microphone heard the speakers barely above the
+  room, which sat at −40 dBFS with nothing playing.
+
+| Variant | Echo words | Echo % | Own WER % | Mic words removed |
+|---|---|---|---|---|
+| raw microphone | 219 | 85.5 | 62.0 | |
+| raw + Anarlog's filter | 42 | 16.4 | 61.2 | 187 |
+| **as recorded (AEC3 live)** | **1** | **0.4** | **45.6** | |
+| as recorded + Anarlog's filter | 1 | 0.4 | 45.6 | 0 |
+
+- **Call track.** It lined up with the call audio at correlation 0.95, and its WER was 16.0%. It
+  received 200.6 s of call audio, plus 0.36 s of silence padding. There were no errors, stalls or
+  rebuilds. The measured arrival rate was 47,997 Hz, against the 48,000 Hz the tap reports.
+- **Level.** At the microphone, the call was 2.2 dB louder than "you". After AEC it was 2.9 dB quieter,
+  and the recognizer heard one word of it.
+- **AEC3.** It found a delay of 112 ms and reported 3.0 dB ERLE. It cost 10.3 ms per second of audio,
+  1.0% of one core, in the test build.
+- **Transcript.** "You" and "Other side" turns interleave in order.
+- **Own WER is higher than in the first run on both tracks** (raw 62% against 41%). That fits a noisier
+  room and a higher microphone gain. AEC still improved your words rather than harming them.
+
+**First run, 18 December, with the first prototype** (cpal, the first filter). The echo cancelling is
+unchanged since. The "first filter" rows can't be re-scored with Anarlog's, because the recordings are
+gone.
 
 | Variant | Echo words | Echo % | Own WER % | Removed (mic / call) |
 |---|---|---|---|---|
@@ -251,30 +278,35 @@ The spike Folio recorded through its control file, unattended. The conditions:
 | **as recorded (AEC3 live)** | **3** | **1.2** | **28.8** | |
 | as recorded + first filter | 3 | 1.2 | 28.8 | 0 / 0 |
 
-- **Call track.** It lined up with the call audio at correlation 0.97, and its WER was 13.7%. It
-  received 195.4 s of call audio, plus 4.9 s of silence padding.
-- **Level.** At the microphone, the call was 1.8 dB louder than "you". After AEC it was 7.2 dB quieter.
-- **AEC3.** It found a delay of 136 ms (the 100 ms lead plus the real path) and reported 6.2 dB ERLE.
-- **Transcript.** It interleaves 18 "You" turns and 15 "Other side" turns, in order.
-- **The dead-tap watch misfired.** At its original 3 s limit, it reopened the tap 11 times during the
-  call's own silences: a player, like a call app, can play true digital silence. It cost padding but no
+- **Call track:** correlation 0.97, WER 13.7%, 195.4 s received, plus 4.9 s of padding.
+- **Level:** at the microphone the call was 1.8 dB louder than "you"; after AEC, 7.2 dB quieter.
+- **AEC3:** delay 136 ms, ERLE 6.2 dB. Unoptimised, it cost 22% of a core.
+- **The first prototype's dead-tap watch misfired.** It reopened the tap 11 times during the call's own
+  silences, because a player, like a call app, can play true digital silence. It cost padding but no
   words. The prototype no longer reopens on zeros (see Risks).
 
 ### Tap self-test (silent)
 
-Folio played a 17.4 s speech clip into a tap of itself that kept the sound off the speakers:
-- the tap gave it back at correlation 0.986, level 0.985 and lag 0.1 ms;
-- callbacks came every 10.67 ms (p99 10.8 ms) at 48 kHz mono.
+Folio played a 17.4 s speech clip into a tap of itself that kept the sound off the speakers.
 
-This and the acoustic run read the tap through cpal. The prototype now reads it with an IO proc, as
-the other three projects do. That path needs the same self-test once the user has allowed the rebuilt
-app; it runs silently.
+| | First prototype (cpal) | Now (IO proc) |
+|---|---|---|
+| Correlation with what was played | 0.986 | 0.965 |
+| Level ratio | 0.985 | 0.985 |
+| Lag | 0.1 ms | 0.1 ms |
+| Callback interval p50 / p99 | 10.67 / 10.8 ms | 10.67 / 10.72 ms |
+
+At the start, the capture began slightly ahead of the test's 10 ms clock. The drift control trimmed
+the 0.27 s excess, as designed.
+
+**Permission.** macOS asked again for System Audio Recording for the rebuilt test app, but not for the
+microphone: it still held that grant for the app's bundle id.
 
 ### CPU
 
 | Work | Mac (M5 Pro) | Modest Windows laptop |
 |---|---|---|
-| AEC3, 16 kHz mono, optimised | 0.3–0.7% of one core (bench, two runs) | To do: the laptop's `.call.json` gives it (`aec.cpu_ms_per_audio_s` ÷ 10 = % of one core) |
+| AEC3, 16 kHz mono, optimised | 0.3–0.7% of one core (bench, two runs); 1.0% in the test app | To do: the laptop's `.call.json` gives it (`aec.cpu_ms_per_audio_s` ÷ 10 = % of one core) |
 | AEC3, unoptimised (dev build) | 22% of one core | n/a: dev builds now optimise sonora |
 | De-duplication at Stop | negligible (two word lists) | negligible |
 | Transcribing the call track at Stop | 17.0 s for 187 s (4 threads) | At S1's Windows runner RTF of 0.158, a 60-minute call adds about 9.5 minutes at Stop |
