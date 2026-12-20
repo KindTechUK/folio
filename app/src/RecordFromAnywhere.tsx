@@ -60,7 +60,7 @@ export default function RecordFromAnywhere() {
   const [settings, setSettingsState] = useState<SettingsView | null>(null);
   // The settings as last saved, and the change being saved now.
   const latest = useRef<SettingsView | null>(null);
-  const saving = useRef<Promise<void>>(Promise.resolve());
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const setSettings = (view: SettingsView) => {
     latest.current = view;
     setSettingsState(view);
@@ -97,7 +97,7 @@ export default function RecordFromAnywhere() {
   function change(changed: Partial<Settings>): Promise<boolean> {
     setError("");
     setChangedTo("");
-    const saved = saving.current.then(async () => {
+    const saved: Promise<boolean> = saving.current.then(async () => {
       if (!latest.current) return false;
       const { shortcutTaken: _, ...current } = latest.current;
       try {
@@ -108,7 +108,7 @@ export default function RecordFromAnywhere() {
         return false;
       }
     });
-    saving.current = saved.then(() => {});
+    saving.current = saved;
     return saved;
   }
 

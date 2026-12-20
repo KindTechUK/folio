@@ -10,18 +10,24 @@ const LABELLED: Record<When, string> = {
   transcribe: "Speakers will be labelled in the transcript",
 };
 
-/** What will be done about speakers, in words. */
-export function speakerSummary(labelSpeakers: boolean, speakerCount: string, when: When = "stop"): string {
-  if (!labelSpeakers) return "Speakers won't be labelled.";
+/** The number of speakers in `speakerCount`, or 0 for automatic. */
+function countOf(speakerCount: string): number {
   const n = parseInt(speakerCount, 10);
-  if (!Number.isFinite(n) || n < 1) return `${LABELLED[when]}. Folio will work out how many.`;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** What will be done about speakers, in words. */
+function speakerSummary(labelSpeakers: boolean, speakerCount: string, when: When): string {
+  if (!labelSpeakers) return "Speakers won't be labelled.";
+  const n = countOf(speakerCount);
+  if (n === 0) return `${LABELLED[when]}. Folio will work out how many.`;
   return `${LABELLED[when]}, assuming ${n} ${n === 1 ? "person" : "people"}.`;
 }
 
 /** The speaker count to ask for, or undefined for automatic or no labelling. */
 export function requestedSpeakers(labelSpeakers: boolean, speakerCount: string): number | undefined {
-  const n = parseInt(speakerCount, 10);
-  return labelSpeakers && Number.isFinite(n) && n > 0 ? n : undefined;
+  const n = countOf(speakerCount);
+  return labelSpeakers && n > 0 ? n : undefined;
 }
 
 export default function SpeakerBar({
@@ -40,8 +46,7 @@ export default function SpeakerBar({
   onSpeakerCount: (count: string) => void;
   disabled?: boolean;
 }) {
-  const n = parseInt(speakerCount, 10);
-  const count = Number.isFinite(n) && n > 0 ? n : 0;
+  const count = countOf(speakerCount);
   // Below 1 the count goes back to automatic; up from automatic starts at 2.
   const fewer = () => onSpeakerCount(count <= 1 ? "" : String(count - 1));
   const more = () => onSpeakerCount(String(count === 0 ? 2 : Math.min(count + 1, MAX_SPEAKERS)));
