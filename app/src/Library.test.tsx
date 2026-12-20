@@ -90,6 +90,46 @@ describe("Library", () => {
     );
   });
 
+  it("doesn't promise a missing recording is still on this computer", async () => {
+    const onRemove = vi.fn(async () => {
+      invokeMock.mockResolvedValue([sessions[0]]);
+    });
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-2"));
+    expect(screen.getByRole("group", { name: "Confirm remove" })).toHaveTextContent(
+      "Remove this transcript? Its recording is missing, so this is the only copy of what was said.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(screen.queryByText("witness-statement.wav")).not.toBeInTheDocument());
+    expect(screen.getByRole("status")).toHaveTextContent(/^Removed witness-statement\.wav\.$/);
+  });
+
+  it("says the list couldn't be loaded when it fails after a removal", async () => {
+    const onRemove = vi.fn(async () => {
+      invokeMock.mockRejectedValue("disk unavailable");
+    });
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-1"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith("transcript-1"));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Couldn't load your transcripts. Select Refresh list to try again. Details: disk unavailable",
+      ),
+    );
+  });
+
+  it("keeps its status in the accessibility tree while it is empty, so a new message is read out", async () => {
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
+    await screen.findByText("client-interview.m4a");
+
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
   it("starts the import flow from the primary action", async () => {
     const onImport = vi.fn();
     render(<Library onOpen={() => {}} onImport={onImport} onRemove={async () => {}} />);

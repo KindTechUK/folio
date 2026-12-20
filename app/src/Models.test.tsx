@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PackStatus } from "./Models";
 
 // Mock the Tauri IPC + dialog so the component can be exercised in jsdom. The
@@ -304,6 +304,28 @@ describe("Recording from anywhere", () => {
       "role",
       "status",
     );
+  });
+
+  it("doesn't say a shortcut another app still has is now in use", async () => {
+    holdsSettings("Ctrl+Alt+R");
+    const commands = invokeMock.getMockImplementation()!;
+    // The same keys again: another app still has them, and the backend keeps the one before.
+    invokeMock.mockImplementation((cmd: string, args?: unknown) =>
+      cmd === "set_settings"
+        ? Promise.resolve({ ...settings, shortcutTaken: "Ctrl+Alt+R" })
+        : commands(cmd, args),
+    );
+    render(<Models />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change…" }));
+    fireEvent.keyDown(window, { code: "KeyR", key: "r", ctrlKey: true, altKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_settings", { settings }),
+    );
+    // Let the save's reply land.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(screen.queryByText(/Shortcut is now/)).not.toBeInTheDocument();
   });
 
   it("says when another app already uses the shortcut", async () => {

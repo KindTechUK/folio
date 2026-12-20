@@ -90,19 +90,26 @@ export default function RecordFromAnywhere() {
     };
   }, []);
 
-  /** One change at a time, each on top of the last, so a quick second one keeps the first. */
-  function change(changed: Partial<Settings>): Promise<void> {
+  /**
+   * One change at a time, each on top of the last, so a quick second one keeps
+   * the first. Resolves to whether it was saved.
+   */
+  function change(changed: Partial<Settings>): Promise<boolean> {
     setError("");
     setChangedTo("");
-    return (saving.current = saving.current.then(async () => {
-      if (!latest.current) return;
+    const saved = saving.current.then(async () => {
+      if (!latest.current) return false;
       const { shortcutTaken: _, ...current } = latest.current;
       try {
         setSettings(await invoke<SettingsView>("set_settings", { settings: { ...current, ...changed } }));
+        return true;
       } catch (e) {
         setError(String(e));
+        return false;
       }
-    }));
+    });
+    saving.current = saved.then(() => {});
+    return saved;
   }
 
   useEffect(() => {
@@ -123,9 +130,13 @@ export default function RecordFromAnywhere() {
       setUnusable(shortcut === null);
       if (shortcut && shortcut !== "incomplete") {
         stop();
-        void change({ shortcut }).then(() => {
-          // Another app had them, and the shortcut before stays: the note below says so.
-          if (latest.current?.shortcut === shortcut) setChangedTo(`Shortcut is now ${spoken(shortcut)}`);
+        void change({ shortcut }).then((saved) => {
+          // Not when another app has them (the note below says so), even keys
+          // that were already the shortcut, nor when it couldn't be saved.
+          const now = latest.current;
+          if (saved && now?.shortcut === shortcut && !now.shortcutTaken) {
+            setChangedTo(`Shortcut is now ${spoken(shortcut)}`);
+          }
         });
       }
     };

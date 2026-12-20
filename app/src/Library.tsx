@@ -25,15 +25,18 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
   const importRef = useRef<HTMLButtonElement>(null);
 
-  async function refresh() {
+  /** Whether the list loaded: when it didn't, the status says so. */
+  async function refresh(): Promise<boolean> {
     try {
       setSessions(await invoke<SessionMeta[]>("list_sessions"));
       setStatus(null);
+      return true;
     } catch (e) {
       setStatus({
         text: `Couldn't load your transcripts. Select Refresh list to try again. Details: ${String(e)}`,
         failed: true,
       });
+      return false;
     }
   }
 
@@ -62,11 +65,15 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
       return;
     }
     removeConfirm.close();
-    await refresh();
-    setStatus({
-      text: `Removed ${session.audioFilename}. Its recording is still on this computer.`,
-      failed: false,
-    });
+    // A list that couldn't be loaded says so, in place of this.
+    if (await refresh()) {
+      setStatus({
+        text: session.audioExists
+          ? `Removed ${session.audioFilename}. Its recording is still on this computer.`
+          : `Removed ${session.audioFilename}.`,
+        failed: false,
+      });
+    }
     // Its row has gone: on to the next one, the one before, or Import when none are left.
     (next ? openButtons.current.get(next.id) : importRef.current)?.focus();
   }
@@ -90,14 +97,15 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
         <Button ref={importRef} variant="primary" onClick={onImport} style={{ marginLeft: "auto" }}>
           Import recording
         </Button>
-        {/* Kept in place, so what it says is read out as it changes. */}
+        {/* Kept in place, and in the accessibility tree while empty, so what
+            it says is read out as it changes. */}
         <span
           role="status"
+          className={status ? undefined : "sr-only"}
           style={{
             color: status?.failed ? "var(--danger)" : "var(--privacy)",
             flexBasis: "100%",
             fontSize: "var(--text-sm)",
-            display: status ? undefined : "none",
           }}
         >
           {status?.text}
@@ -176,7 +184,11 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                   <td>
                     {removeConfirm.confirming === s.id ? (
                       <span key="confirm" className="library-confirm" role="group" aria-label="Confirm remove">
-                        <span>Remove this transcript? The recording stays on this computer.</span>
+                        <span>
+                          {s.audioExists
+                            ? "Remove this transcript? The recording stays on this computer."
+                            : "Remove this transcript? Its recording is missing, so this is the only copy of what was said."}
+                        </span>
                         <Button size="sm" ref={removeConfirm.keepRef} onClick={removeConfirm.keep}>
                           Keep
                         </Button>
