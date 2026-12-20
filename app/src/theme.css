@@ -2196,7 +2196,7 @@ td {
   vertical-align: top;
 }
 
-.vocab-table td,
+/* Row headers get the border every td has. */
 .vocab-table tbody th {
   border-bottom: 1px solid var(--slate-100);
 }

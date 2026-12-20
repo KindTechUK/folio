@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "./ui";
 import { dayMonth } from "./format";
@@ -9,7 +9,7 @@ import { dayMonth } from "./format";
 // organisation's `vocabulary.txt`, shown read-only.
 
 /** Mirrors the Rust `Fix`. */
-export type Fix = { heard: string; written: string; source: string; addedAt: string };
+type Fix = { heard: string; written: string; source: string; addedAt: string };
 
 /** Mirrors the Rust `VocabularyView`. */
 type Lists = {
@@ -28,7 +28,7 @@ function plural(n: number, one: string, many: string): string {
 }
 
 /** What an import did, in one or two sentences. */
-export function importedNote(r: Imported): string {
+function importedNote(r: Imported): string {
   const added = r.added === 0 ? "No fixes added." : `Added ${plural(r.added, "fix", "fixes")}.`;
   const left = [
     r.duplicates > 0 && `${plural(r.duplicates, "fix", "fixes")} you already have`,
@@ -40,6 +40,67 @@ export function importedNote(r: Imported): string {
   const list =
     left.length === 1 ? left[0] : `${left.slice(0, -1).join(", ")} and ${left[left.length - 1]}`;
   return `${added} Left out ${list}.`;
+}
+
+/** One row of a fixes table. */
+type Row = { key: string; heard: string; written: string; source: string };
+
+/** A table of fixes. With `onRemove`, each row has a Remove button. */
+function FixTable({
+  rows,
+  onRemove,
+  bodyRef,
+}: {
+  rows: Row[];
+  onRemove?: (row: number) => void;
+  bodyRef?: Ref<HTMLTableSectionElement>;
+}) {
+  return (
+    <div className="vocab-scroll">
+      <table className="vocab-table">
+        <thead>
+          <tr>
+            <th scope="col" style={{ width: "24%" }}>
+              Folio hears
+            </th>
+            <th scope="col" style={{ width: "22%" }}>
+              Written as
+            </th>
+            <th scope="col" style={{ width: onRemove ? "40%" : "54%" }}>
+              Added
+            </th>
+            {onRemove && (
+              <th scope="col" style={{ width: "14%" }}>
+                <span className="sr-only">Actions</span>
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody ref={bodyRef}>
+          {rows.map((r, row) => (
+            <tr key={r.key}>
+              <td className="vocab-heard">{r.heard}</td>
+              <th scope="row">{r.written}</th>
+              <td className="vocab-source">{r.source}</td>
+              {onRemove && (
+                <td>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="vocab-remove"
+                    aria-label={`Remove ${r.heard} → ${r.written}`}
+                    onClick={() => onRemove(row)}
+                  >
+                    Remove
+                  </Button>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export default function Vocabulary() {
@@ -83,10 +144,6 @@ export default function Vocabulary() {
 
   async function add(e: FormEvent) {
     e.preventDefault();
-    if (heard.trim() === "" || written.trim() === "") {
-      setNote({ text: "Fill in both: how Folio hears it, and how to write it.", bad: true });
-      return;
-    }
     try {
       const fix = await invoke<Fix>("add_vocabulary_fix", {
         heard,
@@ -212,48 +269,16 @@ export default function Vocabulary() {
             Find & replace.
           </p>
         ) : (
-          <div className="vocab-scroll">
-            <table className="vocab-table">
-              <thead>
-                <tr>
-                  <th scope="col" style={{ width: "24%" }}>
-                    Folio hears
-                  </th>
-                  <th scope="col" style={{ width: "22%" }}>
-                    Written as
-                  </th>
-                  <th scope="col" style={{ width: "40%" }}>
-                    Added
-                  </th>
-                  <th scope="col" style={{ width: "14%" }}>
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody ref={mineTable}>
-                {mine.map((fix, row) => (
-                  <tr key={fix.heard}>
-                    <td className="vocab-heard">{fix.heard}</td>
-                    <th scope="row">{fix.written}</th>
-                    <td className="vocab-source">
-                      {fix.source}, {dayMonth(fix.addedAt)}
-                    </td>
-                    <td>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="vocab-remove"
-                        aria-label={`Remove ${fix.heard} → ${fix.written}`}
-                        onClick={() => void remove(fix, row)}
-                      >
-                        Remove
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <FixTable
+            rows={mine.map((fix) => ({
+              key: fix.heard,
+              heard: fix.heard,
+              written: fix.written,
+              source: `${fix.source}, ${dayMonth(fix.addedAt)}`,
+            }))}
+            onRemove={(row) => void remove(mine[row], row)}
+            bodyRef={mineTable}
+          />
         )}
       </section>
 
@@ -269,32 +294,14 @@ export default function Vocabulary() {
               ` Its file also has ${plural(terms, "line that names", "lines that name")} a word without saying how to write it, which Folio can’t use.`}
           </p>
           {organisation.length > 0 && (
-            <div className="vocab-scroll">
-              <table className="vocab-table">
-                <thead>
-                  <tr>
-                    <th scope="col" style={{ width: "24%" }}>
-                      Folio hears
-                    </th>
-                    <th scope="col" style={{ width: "22%" }}>
-                      Written as
-                    </th>
-                    <th scope="col" style={{ width: "54%" }}>
-                      Added
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {organisation.map((fix, i) => (
-                    <tr key={i}>
-                      <td className="vocab-heard">{fix.heard}</td>
-                      <th scope="row">{fix.written}</th>
-                      <td className="vocab-source">vocabulary.txt, installed by IT</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <FixTable
+              rows={organisation.map((fix, i) => ({
+                key: String(i),
+                heard: fix.heard,
+                written: fix.written,
+                source: "vocabulary.txt, installed by IT",
+              }))}
+            />
           )}
         </section>
       )}

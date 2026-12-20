@@ -97,12 +97,23 @@ fn mine_in(data: &Path) -> Vec<Fix> {
 }
 
 fn save_mine_in(data: &Path, mine: &[Fix]) -> Result<(), String> {
-    let fail = |e: String| format!("cannot save your vocabulary: {e}");
-    std::fs::create_dir_all(data).map_err(|e| fail(e.to_string()))?;
-    let json = serde_json::to_vec_pretty(mine).map_err(|e| fail(e.to_string()))?;
-    let tmp = data.join(format!("{MINE}.tmp"));
-    std::fs::write(&tmp, json).map_err(|e| fail(e.to_string()))?;
-    std::fs::rename(&tmp, data.join(MINE)).map_err(|e| fail(e.to_string()))
+    let save = || -> std::io::Result<()> {
+        std::fs::create_dir_all(data)?;
+        let tmp = data.join(format!("{MINE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(mine)?)?;
+        std::fs::rename(&tmp, data.join(MINE))
+    };
+    save().map_err(|e| format!("cannot save your vocabulary: {e}"))
+}
+
+/// One fix as a line of a vocabulary file.
+fn line(heard: &str, written: &str) -> String {
+    format!("{heard} => {written}\n")
+}
+
+/// The person's fix for the same heard words, if they have one.
+fn same<'a>(mine: &'a [Fix], heard: &str) -> Option<&'a Fix> {
+    mine.iter().find(|fix| key(&fix.heard) == key(heard))
 }
 
 /// The organisation's file, parsed. Fail-soft: missing is empty, and an
@@ -132,11 +143,11 @@ pub(crate) fn load_in(data: &Path) -> engine::Vocabulary {
     let theirs = organisation_in(data);
     let mut text = String::new();
     for fix in &mine {
-        text.push_str(&format!("{} => {}\n", fix.heard, fix.written));
+        text.push_str(&line(&fix.heard, &fix.written));
     }
     for (heard, written) in theirs.replacements() {
-        if !mine.iter().any(|fix| key(&fix.heard) == key(heard)) {
-            text.push_str(&format!("{heard} => {written}\n"));
+        if same(&mine, heard).is_none() {
+            text.push_str(&line(heard, written));
         }
     }
     for term in theirs.terms() {
@@ -160,24 +171,16 @@ fn checked(heard: &str, written: &str) -> Result<(String, String), String> {
     if heard.is_empty() || written.is_empty() {
         return Err("Fill in both: how Folio hears it, and how to write it.".into());
     }
+    // The parser reads "=>" in `written`, or a lone carriage return, as part
+    // of the fix, so they're refused here; anything else it can't read back
+    // as exactly this fix is caught by the round trip.
     let one_line = |s: &str| !s.contains("=>") && !s.contains(['\n', '\r']);
-    let (vocab, skipped) = engine::Vocabulary::parse(&format!("{heard} => {written}"));
+    let (vocab, _) = engine::Vocabulary::parse(&line(heard, written));
     let read: Vec<_> = vocab.replacements().collect();
-    if !one_line(heard) || !one_line(written) || !skipped.is_empty() || read != [(heard, written)] {
+    if !one_line(heard) || !one_line(written) || read != [(heard, written)] {
         return Err(format!("Folio can’t use “{heard} → {written}” as a fix. Use words, without “=>”."));
     }
     Ok((key(heard), written.to_string()))
-}
-
-/// The refusal for a fix whose heard words already have one of the
-/// person's own.
-fn already(mine: &[Fix], heard: &str) -> Option<String> {
-    mine.iter().find(|fix| key(&fix.heard) == key(heard)).map(|same| {
-        format!(
-            "Folio already writes “{}” when it hears “{}”. Remove that fix first to change it.",
-            same.written, same.heard
-        )
-    })
 }
 
 /// Add one of the person's own fixes. Refuses one for heard words they
@@ -192,8 +195,11 @@ pub(crate) fn add_fix_in(
     let (heard, written) = checked(heard, written)?;
     let _held = lock();
     let mut mine = read_mine_in(data)?;
-    if let Some(refusal) = already(&mine, &heard) {
-        return Err(refusal);
+    if let Some(fix) = same(&mine, &heard) {
+        return Err(format!(
+            "Folio already writes “{}” when it hears “{}”. Remove that fix first to change it.",
+            fix.written, fix.heard
+        ));
     }
     let fix = Fix { heard, written, source: source.to_string(), added_at: now.to_string() };
     mine.push(fix.clone());
@@ -222,7 +228,7 @@ pub(crate) fn import_from(data: &Path, file: &Path, source: &str, now: &str) -> 
     for (heard, written) in vocab.replacements() {
         match checked(heard, written) {
             Err(_) => report.unusable += 1,
-            Ok((heard, _)) if already(&mine, &heard).is_some() => report.duplicates += 1,
+            Ok((heard, _)) if same(&mine, &heard).is_some() => report.duplicates += 1,
             Ok((heard, written)) => {
                 mine.push(Fix { heard, written, source: source.to_string(), added_at: now.to_string() });
                 report.added += 1;
@@ -242,7 +248,7 @@ pub(crate) fn export_to(data: &Path, file: &Path) -> Result<usize, String> {
         "# Folio vocabulary: fixes applied to every new transcript.\n# Each line: how Folio hears it => how to write it.\n",
     );
     for fix in &mine {
-        text.push_str(&format!("{} => {}\n", fix.heard, fix.written));
+        text.push_str(&line(&fix.heard, &fix.written));
     }
     std::fs::write(file, text).map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
     Ok(mine.len())

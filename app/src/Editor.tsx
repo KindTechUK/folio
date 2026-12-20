@@ -412,7 +412,7 @@ export default function Editor({
   async function replaceEverywhere() {
     const { state: next, count } = replaceAll(state, findText, replaceText, findOpts);
     setState(next);
-    const saving = alsoFix && canAddFix && onAddFix;
+    const saving = alsoFix && onAddFix;
     setAlsoFix(false);
     if (!saving) {
       setReplaced({ count });
@@ -1110,7 +1110,7 @@ export default function Editor({
                     ref={alsoFixBox}
                     type="checkbox"
                     data-testid="also-fix"
-                    checked={alsoFix && canAddFix}
+                    checked={alsoFix}
                     disabled={!canAddFix}
                     aria-describedby="find-future-hint"
                     onChange={(e) => setAlsoFix(e.target.checked)}

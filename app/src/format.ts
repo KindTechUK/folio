@@ -34,8 +34,7 @@ export function dayMonth(iso: string): string {
 
 /** An ISO time on this computer's clock, with the day: "17 Dec, 10:30". */
 export function dayAndTime(iso: string): string {
-  const at = new Date(iso);
-  return `${at.getDate()} ${MONTHS[at.getMonth()]}, ${clockTime(iso)}`;
+  return `${dayMonth(iso)}, ${clockTime(iso)}`;
 }
 
 /** A speaker's renamed label, or its positional id if not renamed. */
