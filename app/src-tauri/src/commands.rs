@@ -95,8 +95,9 @@ fn diarizer_for(
 }
 
 /// Diarize `samples` with `diarizer` (from [`speaker_diarizer`]) and attach
-/// speakers to the transcribed `segments`. When those go on the end of an
-/// `earlier` transcript, its speakers keep their labels.
+/// speakers to the transcribed `segments`, numbered in the order they first
+/// speak. When those go on the end of an `earlier` transcript, its speakers
+/// keep their labels.
 pub(crate) fn label_speakers(
     diarizer: &Diarizer,
     samples: &[f32],
@@ -108,7 +109,7 @@ pub(crate) fn label_speakers(
     let spans = diarizer.diarize(samples, sample_rate, num_speakers)?;
     Ok(match earlier {
         Some(earlier) => carry_speakers(earlier, &spans, segments),
-        None => merge::merge(segments, &spans),
+        None => engine::speakers::attach(segments, &spans),
     })
 }
 

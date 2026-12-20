@@ -28,6 +28,13 @@ Long-form sets (one clip per recording; segmentation only matters on long audio)
 - earnings22-long: the leaderboard's Earnings22-Cleaned-AA, 6 whole calls (115 min) with
   corrected transcripts (ArtificialAnalysis/Earnings22-Cleaned-AA, Apache-2.0).
 
+Speaker references, no audio (for the speaker-label test in engine/tests/meetings.rs):
+
+- ami-sdm-long-speakers: who spoke when in the ami-sdm-long meetings, as
+  audio/ami-sdm-long/<meeting>.speakers.tsv (start, end and speaker letter per line, in
+  seconds). Built from the same AMI word files: one speaker's words less than 0.5 s apart
+  make one turn.
+
 Downloads are cached in <pack>/.cache; delete it after building.
 """
 
@@ -189,22 +196,48 @@ def ami_ihm(pack: Pack) -> None:
     print(f"ami-ihm: {SAMPLE} of {len(ids)} clips", file=sys.stderr)
 
 
-def ami_words(pack: Pack) -> dict[str, str]:
-    """Reference text per meeting from the AMI manual word annotations."""
+def ami_meeting_words(pack: Pack):
+    """Each long meeting with its spoken words from the AMI manual word annotations,
+    as (speaker letter, start, end, text), punctuation and empty words left out."""
     z = zipfile.ZipFile(download(AMI_WORDS, pack.cache / "ami_public_manual_1.6.2.zip"))
-    refs = {}
     for meeting in LONG_MEETINGS:
         words = []
         for name in z.namelist():
-            if re.fullmatch(rf"words/{meeting}\.[A-Z]\.words\.xml", name):
-                root = ElementTree.fromstring(z.read(name))
-                for w in root.iter("w"):
+            if m := re.fullmatch(rf"words/{meeting}\.([A-Z])\.words\.xml", name):
+                for w in ElementTree.fromstring(z.read(name)).iter("w"):
                     if w.get("punc") == "true" or not (w.text or "").strip():
                         continue
-                    words.append((float(w.get("starttime", "nan")), w.text.strip()))
-        words.sort(key=lambda x: x[0])
-        refs[meeting] = " ".join(t for _, t in words)
+                    start, end = float(w.get("starttime", "nan")), float(w.get("endtime", "nan"))
+                    words.append((m[1], start, end, w.text.strip()))
+        yield meeting, words
+
+
+def ami_words(pack: Pack) -> dict[str, str]:
+    """Reference text per meeting from the AMI manual word annotations."""
+    refs = {}
+    for meeting, words in ami_meeting_words(pack):
+        words.sort(key=lambda w: w[1])
+        refs[meeting] = " ".join(w[3] for w in words)
     return refs
+
+
+def ami_sdm_long_speakers(pack: Pack) -> None:
+    """Who spoke when in each long meeting, from the AMI manual word annotations."""
+    for meeting, words in ami_meeting_words(pack):
+        turns = []
+        # By speaker, then in time: their words less than 0.5 s apart make one turn.
+        for who, start, end in sorted((who, start, end) for who, start, end, _ in words if start < end):
+            if turns and turns[-1][2] == who and start - turns[-1][1] < 0.5:
+                turns[-1][1] = max(turns[-1][1], end)
+            else:
+                turns.append([start, end, who])
+        if not turns:
+            raise SystemExit(f"ami-sdm-long-speakers: no words for {meeting}")
+        turns.sort()
+        out = pack.root / f"audio/ami-sdm-long/{meeting}.speakers.tsv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("".join(f"{s:.3f}\t{e:.3f}\t{who}\n" for s, e, who in turns))
+    print(f"ami-sdm-long-speakers: {len(LONG_MEETINGS)} meetings", file=sys.stderr)
 
 
 def ami_sdm_long(pack: Pack) -> None:
@@ -252,6 +285,7 @@ SETS = {
     "ami-ihm": ami_ihm,
     "earnings22": lambda p: short_from_shard(p, "earnings22", "distil-whisper/earnings22", "chunked", "transcription", "file_id"),
     "ami-sdm-long": ami_sdm_long,
+    "ami-sdm-long-speakers": ami_sdm_long_speakers,
     "earnings22-long": earnings22_long,
 }
 

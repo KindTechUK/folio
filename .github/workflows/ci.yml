@@ -4,7 +4,7 @@
 #   gate          — network-crate denylist gate (the zero-egress guarantee).
 #   core          — shared TS core: tsc --noEmit + vitest.
 #   frontend      — React/Vite frontend build + app vitest.
-#   engine        — Rust engine unit tests (links sherpa-onnx; build-time lib fetch).
+#   engine        — Rust engine unit tests (links sherpa-onnx's pinned static libs).
 #   app-backend   — Tauri backend tests on Linux (incl. the unix-only symlink tests).
 #   modelpack     — model-pack verifier cross-language conformance.
 #   modelpack-sign— producer signer conformance (Rust signer == TS signature).
@@ -67,7 +67,7 @@ jobs:
           {
             echo "code=$(touches -v '^(docs/|mkdocs\.yml$|requirements-docs\.txt$)|\.md$')"
             echo "s5=$(touches '^(spikes/s5-llama/|engine/|\.github/workflows/ci\.yml$)')"
-            echo "tools=$(touches '^(tools/asr-bench/|tools/modelpack-sign/|engine/|modelpack/|fixtures/modelpack/|\.github/workflows/ci\.yml$)')"
+            echo "tools=$(touches '^(tools/asr-bench/|tools/modelpack-sign/|engine/|modelpack/|fixtures/modelpack/|\.github/workflows/ci\.yml$|\.github/actions/sherpa-onnx-libs/)')"
           } | tee -a "$GITHUB_OUTPUT"
 
   gate:
@@ -125,6 +125,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
+      - uses: ./.github/actions/sherpa-onnx-libs
       # The model-gated integration test is #[ignore]d (needs local models).
       - name: Run engine unit tests
         run: cargo test --manifest-path engine/Cargo.toml
@@ -140,6 +141,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
+      - uses: ./.github/actions/sherpa-onnx-libs
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -189,6 +191,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tools/asr-bench
+      - uses: ./.github/actions/sherpa-onnx-libs
       # No models needed: the tests score fixture text and synthetic audio.
       - name: Run asr-bench tests
         run: cargo test --manifest-path tools/asr-bench/Cargo.toml
@@ -208,6 +211,7 @@ jobs:
             app/src-tauri
             tools/modelpack-sign
             tools/asr-bench
+      - uses: ./.github/actions/sherpa-onnx-libs
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
