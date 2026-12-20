@@ -26,6 +26,12 @@ export function clockTime(iso: string): string {
   return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
+/** The day of an ISO time on this computer's clock: "17 Dec". */
+export function dayMonth(iso: string): string {
+  const at = new Date(iso);
+  return `${at.getDate()} ${MONTHS[at.getMonth()]}`;
+}
+
 /** An ISO time on this computer's clock, with the day: "17 Dec, 10:30". */
 export function dayAndTime(iso: string): string {
   const at = new Date(iso);

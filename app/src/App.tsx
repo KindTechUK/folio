@@ -20,6 +20,7 @@ import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
 import type { PackStatus } from "./Models";
 import Library from "./Library";
+import Vocabulary from "./Vocabulary";
 import Record from "./Record";
 import { ImportEstimate, UNCHECKED } from "./Device";
 import type { DeviceProfile } from "./Device";
@@ -68,6 +69,11 @@ const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   models: {
     title: "Models & settings",
     subtitle: "Folio's speech model turns speech into text on this computer.",
+  },
+  vocabulary: {
+    title: "Vocabulary",
+    subtitle:
+      "Folio fixes these in every new transcript, after it transcribes. It can’t be taught a name in advance, so each fix says how Folio hears a word and how to write it. Transcripts you already have don’t change.",
   },
 };
 
@@ -1535,6 +1541,8 @@ export default function App() {
             />
           ) : view === "models" ? (
             <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
+          ) : view === "vocabulary" ? (
+            <Vocabulary />
           ) : (
             <Library
               onOpen={(id) => void openSession(id)}
