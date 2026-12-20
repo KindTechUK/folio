@@ -6,7 +6,7 @@
 # saving the cache but keeps the build script's output, which still points
 # there. A run that restores a cache saved under another Cargo.lock and has to
 # rebuild sherpa-onnx-sys then fails with "could not find native static
-# library `sherpa-onnx-c-api`" (PR #62, after adding muda).
+# library `sherpa-onnx-c-api`".
 name: sherpa-onnx static libs
 description: Fetch the pinned sherpa-onnx static libs and set SHERPA_ONNX_LIB_DIR.
 runs:
@@ -34,11 +34,11 @@ runs:
         esac
         dir="$RUNNER_TEMP/sherpa-onnx"
         mkdir -p "$dir"
+        # Relative names from here: GNU tar reads "D:\..." as a remote host.
         cd "$dir"
         curl -sSfL --retry 3 -o "$archive" \
           "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SHERPA_VERSION/$archive"
         echo "$sha  $archive" | sha256sum -c -
-        # Relative names: GNU tar reads "D:\..." as a remote host.
         tar -xjf "$archive"
         rm "$archive"
         lib="$dir/${archive%.tar.bz2}/lib"

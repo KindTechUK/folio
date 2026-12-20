@@ -78,11 +78,11 @@ runtime. The shipped binary contains the libraries statically; it opens no
 sockets. The gate therefore scopes to *linked runtime crates*. For a
 **provably-offline build** (not just runtime), vendor the libs and set
 `SHERPA_ONNX_LIB_DIR` so even the build performs no fetch. The `engine`,
-`app-backend`, `asr-bench` and `windows` jobs in `ci.yml` do this: they fetch
+`app-backend`, `asr-bench` and `windows` jobs in `ci.yml`, and
+`bench-build.yml`, do this with `.github/actions/sherpa-onnx-libs`: they fetch
 the pinned archive, check its SHA-256 and set `SHERPA_ONNX_LIB_DIR`, so their
-build scripts download nothing. (🚧 The release and bench builds,
-`release.yml` and `bench-build.yml`, and the `s5-llama` spike job still let
-the build script fetch the libs.)
+build scripts download nothing. (🚧 The release build, `release.yml`, and the
+`s5-llama` spike job still let the build script fetch the libs.)
 
 ---
 
