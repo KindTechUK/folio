@@ -342,6 +342,144 @@ matters in practice.
   judge the two-pass option above.
 - **Dropped:** Ultra, v3, Redux and Qwen3-ASR.
 
+### D5: bare words, by hotwords or by fuzzy matching (Apple M5 Pro, 2026-12-20, sherpa-onnx 2.0.4)
+
+A **bare word** is a vocabulary line with no misheard form, just the name to write, such as
+`Okafor`. The engine stores these as terms and does nothing with them (`engine/src/vocab.rs`). Two
+ways to use them were measured on the same data:
+- **Hotwords** bias the decoder towards the names while it decodes.
+- **Fuzzy matching**, as Handy does it, rewrites near-misses in the text afterwards.
+
+Scripts, the name list and the hotwords file are in `spikes/d5-bare-words/`. Results are in
+`~/folio-bench-results/d5` on the bench Mac.
+
+**Setup.**
+- **Model and segmentation:** Parakeet v2 int8 at the shipped `energy:15/5`.
+- **Name list** (`names.txt`, from `candidates.py`): 30 names from the six `earnings22-long`
+  references, 133 mentions in all. The list was fixed before any transcript was read.
+  - A candidate is capitalised, not at the start of a sentence, used at least twice in its call, and
+    not an ordinary word.
+  - Non-names were then removed by hand ("March", "Executive"), leaving people, companies, places and
+    products.
+  - Every call is decoded with all 30 names, as an organisation's list would be. That way the other
+    calls' names test for invented names.
+- **Names right** (`score.py`): for each call and each of its own names, min(reference count,
+  transcript count), summed over all calls. The interval comes from a paired bootstrap over
+  (call, name) pairs.
+- **Names added:** mentions of any listed name beyond the reference count, on every set.
+- **WER:** `asr-bench report` against greedy, on `ami-ihm` and `earnings22` (150 clips each), to
+  catch damage to ordinary words.
+
+**Hotwords need names split into the model's own tokens.**
+- sherpa-onnx can turn a plain-text hotword into tokens only with a `bpe_vocab`, and Parakeet ships
+  only `tokens.txt`. Without one, it logs "Cannot find ID for token Yamanishi … Some hotwords failed
+  to encode and were skipped" and decodes as if there were no list.
+- A line already split into `tokens.txt` pieces, starting with `▁`, is used as written.
+- `tokenise.py` splits each name the way SentencePiece BPE would, by repeatedly merging the
+  neighbouring pair whose merged piece has the lowest id. For example, Yamanishi becomes
+  `▁Y am an ish i`.
+- All 30 names encoded, and no run logged a failure.
+- **So today's wiring (`EngineConfig.hotwords`) would skip every plain name without a word to
+  anyone.**
+
+**Hotwords: strength 2.0 gets 30 more points of names right, with no damage to ordinary speech.**
+
+| Decoding | Names right | Δ [95%] | Names added, all sets | earnings22 WER Δ [95%] | ami-ihm WER Δ [95%] | RTF earnings22 / ami-ihm |
+|---|--:|--:|--:|--:|--:|--:|
+| greedy (today) | 28 (21%) | baseline | 0 | 9.60 | 9.85 | 0.067 / 0.071 |
+| beam 4 | 31 (23%) | +2.3 [−0.8, +6.1] | 0 | −0.31 [−0.71, +0.07] | −1.85 [−3.90, −0.26] | 0.072 / 0.078 |
+| beam 4, hotwords 1.0 | 54 (41%) | +19.5 [+10.1, +32.2] | 0 | −0.10 [−0.48, +0.27] | −1.85 [−3.89, −0.24] | 0.071 / 0.074 |
+| **beam 4, hotwords 2.0** | **68 (51%)** | **+30.1 [+17.1, +46.1]** | **1** | **−0.03 [−0.36, +0.30]** | **−2.18 [−4.22, −0.53]** | **0.073 / 0.075** |
+| beam 4, hotwords 3.0 | 79 (59%) | +38.3 [+22.4, +57.3] | 80 | +0.35 [−0.18, +0.93] | −0.26 [−2.29, +1.59] | 0.073 / 0.076 |
+
+- **3.0 is a cliff.** The decoder starts writing names over speech they don't fit:
+  - in AMI clips, "sergio sergio sergio" and "duncan gibbs duncan gibbs duncan gibbs";
+  - "hand you over to Robert Eurobonds from investor relations";
+  - "decreasing by Frank Zhang Frank Zhang five basis points".
+- **At 2.0 there is one invented name:** "Sergio" in a question on the Polyus call.
+- **Some names are out of a hotword's reach.**
+  - Arqit, the most-mentioned name (26), is right 0 times at every strength: Parakeet writes "ARCIT"
+    or "ArcIT", and boosting `▁A r q it` doesn't move it.
+  - L'Amalí stays "Lamalie" (0 of 4).
+  - At 2.0, Blagodatnoye stops at "Blagodat" (0 of 3).
+  - Hotwords help with names the model nearly gets, not with a spelling it never proposes.
+- **WER on the long calls follows the same shape:** 7.7 greedy, 7.6 at 2.0, 8.4 at 3.0.
+- **Beam alone at `energy:15/5` helps on `ami-ihm`** (−1.85, empty clips 3 → 1). D4 found no
+  difference behind VAD. That rests on one set, with an interval that only just excludes 0, but it
+  means beam for hotwords costs no accuracy.
+- **Speed:** beam and hotwords ran 6–10% slower than greedy on the short sets, unlike D4. Other sessions
+  shared the machine (load 7–16), so these speeds are rough, and greedy on the long calls ran at the
+  busiest time, so its RTF isn't comparable. The Windows laptop should measure it.
+
+**Fuzzy matching: each setting that names more people also writes names over correct words.** The
+arms rewrite the greedy transcripts (`fuzzy.py`):
+- **F0:** Handy's `apply_custom_words` as shipped (MIT): n-grams of up to three words joined without
+  spaces; normalised edit distance, multiplied by 0.3 when the Soundex codes match; accepted under
+  0.18.
+- **F1:** F0 with a guard. It leaves alone any span whose words are all ordinary (Webster's 1934 list
+  plus the macOS spell checker, via `known.swift`), any span under 5 letters, and any name that is
+  already right.
+- **F2:** F1 without the Soundex boost.
+
+Each arm also ran on the **references**. A reference is correct, so every change there is a false
+positive.
+
+| Arm (on greedy) | Names right | Δ [95%] | Names added | Correct words changed: earnings22-long / earnings22 / ami-ihm / ami-sdm | earnings22-long WER |
+|---|--:|--:|--:|--:|--:|
+| none | 28 (21%) | baseline | 0 | – | 7.73 |
+| F0, Handy as shipped | 92 (69%) | +48.1 [+27.8, +64.8] | 67 | 93 / 9 / 6 / 0 | 8.03 |
+| F1, guarded | 74 (56%) | +34.6 [+15.0, +53.1] | 2 | 3 / 3 / 0 / 0 | 7.49 |
+| F2, guarded, no Soundex | 41 (31%) | +9.8 [+3.3, +19.0] | 0 | 0 / 0 / 0 / 0 | 7.64 |
+
+The kinds of failure:
+- **Real words become names (F0):**
+  - "contribution", "contracted", "contrast" and "centers" become Centricus;
+  - "a record" becomes Aircore;
+  - "credit business" becomes Credit Suisse;
+  - "also and" becomes Alejandra.
+  - In planning, "okay for" scored 0.04 against `Okafor`. The 1934 list lacks "okay", which is why
+    F1 also asks the spell checker.
+- **A name swallows its neighbours:** "to Duncan Gibbs" became "Duncan Gibbs" (F0), and possessives
+  are dropped ("ArcIT's" becomes "Arqit", F1).
+- **One person becomes another (F1).** Soundex keeps the first letter and three consonant codes, so
+  "Duncan Hughes" and "Duncan Gibbs" share D525, and Duncan Hughes becomes Duncan Gibbs. "Europe
+  and" becomes Eurobonds.
+- **F2 changes nothing it shouldn't, but it fixes little.** It misses ARCIT → Arqit, because one edit
+  in five letters scores 0.20, just over the 0.18 threshold.
+
+**Against the rules agreed before the runs:**
+- **Hotwords at 2.0 pass all three.**
+  - Names right rise with an interval that excludes 0.
+  - WER on `earnings22` and `ami-ihm` doesn't rise.
+  - Speed is within 10% of greedy.
+- **Fuzzy fails.** F1 changes 6 reference words, and F2, the only arm that changes none, gains a
+  third as much as hotwords.
+
+**Where this departs from the plan:**
+- **Tokenising:** names were split by BPE merge order, not into the fewest pieces, so the hotword's
+  path is the one the model itself writes.
+- **Guard:** F1's guard also consults the macOS spell checker.
+- **Arms:** F2 was added after F1 failed.
+- **Fitting to the test set:**
+  - F1 and F2 were written after F0's changes to these same references had been seen, which flatters
+    their clean results. `ami-sdm` was the held-out set, but even F0 changes nothing there, so it
+    can't tell the arms apart.
+  - Strength 2.0 is likewise the best of three on the calls it was scored on, one step below a cliff.
+- **List size:** 30 names, not the ~60 planned. That's what was left after pruning.
+- **Runs:** every strength ran on all three sets, not just the best one.
+
+**Recommendation: build hotwords for bare words.**
+- **Decoding:** when the vocabulary has bare words, decode with beam 4 and pass a hotwords file,
+  generated from both vocabulary files and tokenised against the model's `tokens.txt`.
+- **Strength:** at 1.5–2.0, leaving margin below the cliff. Before fixing the value, measure 1.5 and
+  2.0 with a longer list, about 100 names, since a longer list may move the cliff.
+- **Vocabulary page:** let it add a name with no "Folio hears" form. That's a UI change, so
+  prototype it first.
+- **Names hotwords can't reach** (Arqit here) still need a `heard => written` fix. "Also fix in future
+  transcripts" ([PR #66](https://github.com/KindTechUK/folio/pull/66)) makes that one step once the
+  mistake has been seen.
+- **Fuzzy matching isn't built.** Revisit F2 only with a held-out set of real Folio transcripts.
+
 ## 2. How v2t's vocabulary works
 
 One file, `~/.v2t/dictionary.txt` (mode 0600), shared by the Mac app, CLI and iOS app (App Group).
@@ -378,7 +516,8 @@ Supporting details worth copying:
   `OfflineRecognizerConfig`. Hotwords need `modified_beam_search`, but our engine sets
   `greedy_search` (`engine/src/sherpa.rs:195`). Whether hotwords work with the `nemo_transducer`
   (TDT) model type is **unverified**: that's a spike, measuring the cost to speed and to WER on
-  ordinary words.
+  ordinary words. (D5, 2026-12-20, section 1b: they work, but only for names split into the
+  model's tokens.)
 - `OfflineQwen3ASRModelConfig.hotwords` is a prompt-based bias, if Qwen3-ASR earns a place.
 - Deterministic `heard => written` replacements can sit after the ASR either way. In the editor they
   should show as changed words, so the reviewer sees what the dictionary did. That matters more for a
@@ -449,7 +588,10 @@ after user testing. A clickable prototype of B–E exists for that testing.
 4. Vocabulary: adopt v2t's file format (`Term` / `heard => written`, plus acronym joining) and add
    deterministic replacements after ASR. Both are in
    [PR #26](https://github.com/KindTechUK/folio/pull/26), with acronyms joined only when an entry asks
-   for it. Next comes the D5 hotwords spike.
+   for it. Your own fixes and "Also fix in future transcripts" followed in
+   [PR #66](https://github.com/KindTechUK/folio/pull/66). The D5 spike (2026-12-20, section 1b) found
+   hotwords worth building for bare words, and fuzzy matching not. Next is the hotwords build, with
+   its own plan.
 5. Prototype the suggestion UX (B + C + D) against the review editor.
 6. Device tiers, modelled on v2t's `Recommendation`: see
    [`windows-device-tiers-2026-11.md`](windows-device-tiers-2026-11.md). Run the bench on its
