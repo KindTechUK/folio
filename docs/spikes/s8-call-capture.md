@@ -401,7 +401,7 @@ minutes.
 
 ### On the Windows laptop
 
-1. Install `Folio-test-s8-7c20943_x64-setup.exe` over the current Folio.
+1. Install `Folio-test-s8-cb57e41_x64-setup.exe` over the current Folio.
    - This is a spike build: every recording also records the call audio.
    - Reinstall the normal release when you've finished.
 2. **Speakers.** Take a Teams call on the laptop's speakers.
