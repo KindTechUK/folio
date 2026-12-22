@@ -306,7 +306,7 @@ describe("Editor (jsdom)", () => {
         state={loadTranscript(FIXTURE)}
         setState={() => {}}
         diarized
-        openFind={{ text: "OBJECT", seq: 1 }}
+        openFind="OBJECT"
       />,
     );
 
@@ -322,7 +322,7 @@ describe("Editor (jsdom)", () => {
       <Editor
         state={loadTranscript({ segments: [{ start: 0, end: 0.5, text: "Yes.", words }] })}
         setState={() => {}}
-        openFind={{ text: "Yes.", seq: 1 }}
+        openFind="Yes."
       />,
     );
 

@@ -42,6 +42,12 @@ pub struct Microphone {
     pub processing: Processing,
 }
 
+/// The name of the system's current default microphone.
+pub(crate) fn default_name() -> Option<String> {
+    let device = cpal::default_host().default_input_device()?;
+    device.description().ok().map(|d| d.name().to_string())
+}
+
 /// Look at the default input device. Never fails: what can't be read is
 /// `None` or [`Processing::Unknown`].
 pub fn default_microphone() -> Microphone {
@@ -73,6 +79,13 @@ pub(crate) enum Pick {
     Chosen(usize),
     /// The chosen one isn't connected, so the system default stands in.
     NotConnected,
+}
+
+impl Pick {
+    /// Whether recording uses the system default, and so follows it as it changes.
+    pub(crate) fn follows_default(self) -> bool {
+        !matches!(self, Pick::Chosen(_))
+    }
 }
 
 /// Find the `saved` choice among the connected `devices`: by id, else by
@@ -116,7 +129,7 @@ pub struct Microphones {
 pub async fn list_microphones(app: AppHandle) -> Result<Microphones, String> {
     let chosen = crate::preferences::load(&app).microphone;
     tauri::async_runtime::spawn_blocking(move || Microphones {
-        default_name: default_microphone().name,
+        default_name: default_name(),
         connected: connected().into_iter().map(|(_, device)| device).collect(),
         chosen,
     })

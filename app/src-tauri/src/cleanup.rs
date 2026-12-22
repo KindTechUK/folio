@@ -16,7 +16,8 @@ use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 
 use crate::recorder::{
-    files_beside, notes_lock, recordings_dir, recordings_with_a_transcript, unsaved_addition,
+    discard_recording_in, own_recordings_in, recordings_dir, recordings_with_a_transcript,
+    unsaved_addition,
 };
 
 /// In the recordings folder: each recording deleted automatically, by file
@@ -39,10 +40,7 @@ impl DeletedRecordings {
     /// A missing or unreadable list means none were deleted.
     pub(crate) fn of(library: &Path) -> Self {
         let dir = recordings_dir(library);
-        let names = std::fs::read(dir.join(DELETED))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let names = crate::json_file::read_or_default(&dir.join(DELETED));
         DeletedRecordings { dir: dir.canonicalize().ok(), names }
     }
 
@@ -50,22 +48,16 @@ impl DeletedRecordings {
     /// was and is still gone.
     pub(crate) fn at(&self, audio_path: &str) -> Option<&str> {
         let path = Path::new(audio_path);
-        if audio_path.is_empty() || std::fs::symlink_metadata(path).is_ok() {
-            return None;
-        }
-        if path.parent()?.canonicalize().ok() != self.dir {
-            return None;
-        }
-        self.names.get(path.file_name()?.to_str()?).map(String::as_str)
+        // Looked up first: a listing asks about every transcript, and the
+        // disk only matters for the few names in the list.
+        let when = self.names.get(path.file_name()?.to_str()?)?;
+        let gone = std::fs::symlink_metadata(path).is_err();
+        (gone && path.parent()?.canonicalize().ok() == self.dir).then_some(when)
     }
 
     fn save(&self, library: &Path) -> Result<(), String> {
-        let fail = |e: String| format!("cannot save the list of deleted recordings: {e}");
-        let dir = recordings_dir(library);
-        let json = serde_json::to_vec_pretty(&self.names).map_err(|e| fail(e.to_string()))?;
-        let tmp = dir.join(format!("{DELETED}.tmp"));
-        std::fs::write(&tmp, json).map_err(|e| fail(e.to_string()))?;
-        std::fs::rename(&tmp, dir.join(DELETED)).map_err(|e| fail(e.to_string()))
+        crate::json_file::write(&recordings_dir(library).join(DELETED), &self.names)
+            .map_err(|e| format!("cannot save the list of deleted recordings: {e}"))
     }
 }
 
@@ -81,46 +73,33 @@ fn old_recordings_in(
     keep: Option<&str>,
     active: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(recordings_dir(library)) else { return Vec::new() };
     let Some(cutoff) = now.checked_sub(DAY * days) else { return Vec::new() };
+    let is_old = |recording: &PathBuf| {
+        std::fs::metadata(recording)
+            .and_then(|m| m.modified())
+            .is_ok_and(|written| written < cutoff)
+    };
+    // Usually there are none, which saves reading every transcript.
+    let mut old = own_recordings_in(library);
+    old.retain(is_old);
+    if old.is_empty() {
+        return old;
+    }
     let used = recordings_with_a_transcript(library);
     let active = active.and_then(|p| p.canonicalize().ok());
-    let mut old = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
-        if !is_file || path.extension().and_then(|e| e.to_str()) != Some("wav") {
-            continue;
-        }
-        let Ok(canonical) = path.canonicalize() else { continue };
-        let Some(sessions) = used.get(&canonical) else { continue };
-        let written = entry.metadata().and_then(|m| m.modified());
+    old.retain(|recording| {
+        let Some(sessions) = used.get(recording) else { return false };
         let in_use = |session: &crate::library::SessionRecording| {
             keep == Some(session.session_id.as_str())
-                || unsaved_addition(&canonical, session).is_some()
+                || unsaved_addition(recording, session).is_some()
         };
-        if !written.is_ok_and(|written| written < cutoff)
-            || active.as_ref() == Some(&canonical)
-            || sessions.iter().any(in_use)
-            || crate::record_log::hold(&canonical).is_err()
-        {
-            continue;
-        }
-        old.push(canonical);
-    }
-    old.sort();
+        // Its age again: it may have been added to while the transcripts were read.
+        is_old(recording)
+            && active.as_ref() != Some(recording)
+            && !sessions.iter().any(in_use)
+            && crate::record_log::hold(recording).is_ok()
+    });
     old
-}
-
-/// How many recordings [`sweep_old_recordings_in`] would delete now.
-pub(crate) fn count_old_recordings_in(
-    library: &Path,
-    days: u32,
-    now: SystemTime,
-    keep: Option<&str>,
-    active: Option<&Path>,
-) -> usize {
-    old_recordings_in(library, days, now, keep, active).len()
 }
 
 /// Delete the recordings older than `days` (see [`old_recordings_in`]), with
@@ -150,17 +129,11 @@ pub(crate) fn sweep_old_recordings_in(
     }
     deleted.save(library)?;
 
-    let _notes = notes_lock();
     let mut count = 0;
     for recording in old {
-        let mut paths = vec![recording.to_string_lossy().into_owned()];
-        paths.extend(files_beside(library, &recording).iter().map(|p| p.to_string_lossy().into_owned()));
-        for failure in crate::system::delete_paths(&paths).failed {
-            eprintln!("deleting old recordings: cannot delete {}: {}", failure.path, failure.error);
-        }
-        if std::fs::symlink_metadata(&recording).is_err() {
-            crate::system::forget_approved_recording_in(library, &recording);
-            count += 1;
+        match discard_recording_in(library, &recording) {
+            Ok(()) => count += 1,
+            Err(e) => eprintln!("deleting old recordings: {e}"),
         }
     }
     Ok(count)
@@ -184,7 +157,7 @@ pub async fn count_old_recordings(
     let library = crate::library::library_dir(&app)?;
     let active = crate::recorder::active_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        count_old_recordings_in(&library, days, SystemTime::now(), keep.as_deref(), active.as_deref())
+        old_recordings_in(&library, days, SystemTime::now(), keep.as_deref(), active.as_deref()).len()
     })
     .await
     .map_err(|e| format!("cannot count old recordings: {e}"))
@@ -221,16 +194,9 @@ pub async fn sweep_old_recordings(app: AppHandle, keep: Option<String>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::tests::unique_tmp;
     use serde_json::json;
     use std::time::UNIX_EPOCH;
-
-    fn unique_tmp(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "folio-cleanup-{tag}-{}-{:?}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ))
-    }
 
     /// A recording last written `days_ago` days before `now`.
     fn recording(path: &Path, now: SystemTime, days_ago: u64) {
@@ -271,7 +237,7 @@ mod tests {
         transcript(&library, "open", &open);
         transcript(&library, "imported", &imported);
 
-        assert_eq!(count_old_recordings_in(&library, 30, now, Some("open"), None), 1);
+        assert_eq!(old_recordings_in(&library, 30, now, Some("open"), None).len(), 1);
         assert_eq!(sweep_old_recordings_in(&library, 30, now, Some("open"), None), Ok(1));
 
         assert!(!old.exists());

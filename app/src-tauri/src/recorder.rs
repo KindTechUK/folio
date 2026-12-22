@@ -440,19 +440,14 @@ pub(crate) fn interrupted_recordings_in(
     library: &Path,
     active: Option<&Path>,
 ) -> Result<Vec<InterruptedRecording>, String> {
-    let Ok(entries) = std::fs::read_dir(recordings_dir(library)) else {
+    let recordings = own_recordings_in(library);
+    if recordings.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let used = recordings_with_a_transcript(library);
     let active = active.and_then(|p| p.canonicalize().ok());
     let mut found = Vec::new();
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
-        if !is_file || path.extension().and_then(|e| e.to_str()) != Some("wav") {
-            continue;
-        }
-        let Ok(canonical) = path.canonicalize() else { continue };
+    for canonical in recordings {
         if active.as_ref() == Some(&canonical) || hold(&canonical).is_err() {
             continue;
         }
@@ -483,6 +478,20 @@ pub(crate) fn interrupted_recordings_in(
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
+}
+
+/// The recordings (resolved) in Folio's recordings folder; none when it isn't
+/// there. Links are left out: they aren't recordings Folio made.
+pub(crate) fn own_recordings_in(library: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(recordings_dir(library))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("wav"))
+        .filter_map(|path| path.canonicalize().ok())
+        .collect()
 }
 
 /// The recordings (resolved) that saved transcripts use, each with those
@@ -1081,12 +1090,6 @@ fn mic_error(e: cpal::Error) -> String {
     format!("Cannot use the microphone: {e}.{hint}")
 }
 
-/// The name of the system's current default microphone.
-fn default_input_name() -> Option<String> {
-    let device = cpal::default_host().default_input_device()?;
-    device.description().ok().map(|d| d.name().to_string())
-}
-
 /// Tell the UI which microphone is recording.
 fn announce_device(app: &AppHandle, name: &str) {
     let _ = app.emit("record-device", name);
@@ -1137,7 +1140,7 @@ fn capture_thread(
                 if let Some(message) = standing_in(pick, &name) {
                     status(&app, Some(message), false);
                 }
-                (Some(stream), name, !matches!(pick, Pick::Chosen(_)))
+                (Some(stream), name, pick.follows_default())
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -1172,7 +1175,7 @@ fn capture_thread(
                 if !paused && stream.is_some() && quiet >= STALL.as_millis() as u64 {
                     Control::Lost
                 } else if (gave_up || (stream.is_some() && follows_default))
-                    && default_input_name().is_some_and(|name| name != device_name)
+                    && microphone::default_name().is_some_and(|name| name != device_name)
                 {
                     Control::Switch
                 } else {
@@ -1207,7 +1210,7 @@ fn capture_thread(
                     Ok((s, input, pick)) => {
                         let gap = if paused { 0.0 } else { switched_at.elapsed().as_secs_f64() };
                         device_name = input.name.clone();
-                        follows_default = !matches!(pick, Pick::Chosen(_));
+                        follows_default = pick.follows_default();
                         let _ = tx.send(Audio::Reopened(input, gap));
                         if !paused && start(&s).is_err() {
                             let _ = control_tx.send(Control::Lost);
@@ -1257,7 +1260,7 @@ fn capture_thread(
                         // Announce the new format before any of its frames are queued.
                         let name = input.name.clone();
                         device_name = name.clone();
-                        follows_default = !matches!(pick, Pick::Chosen(_));
+                        follows_default = pick.follows_default();
                         let now = Instant::now();
                         let _ = tx.send(Audio::Reopened(input, outage.gap(now).as_secs_f64()));
                         // That gap is now in the recording; count afresh if this attempt fails.

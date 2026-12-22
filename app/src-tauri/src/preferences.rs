@@ -34,10 +34,7 @@ fn lock() -> MutexGuard<'static, ()> {
 /// The saved preferences. A missing or unreadable file gives the defaults:
 /// a bad file must never stop Folio from recording.
 pub(crate) fn load_in(data: &Path) -> Preferences {
-    std::fs::read(data.join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    crate::json_file::read_or_default(&data.join(FILE))
 }
 
 pub(crate) fn load(app: &AppHandle) -> Preferences {
@@ -50,12 +47,8 @@ pub(crate) fn update_in(data: &Path, change: impl FnOnce(&mut Preferences)) -> R
     let _held = lock();
     let mut preferences = load_in(data);
     change(&mut preferences);
-    let fail = |e: String| format!("cannot save your preferences: {e}");
-    std::fs::create_dir_all(data).map_err(|e| fail(e.to_string()))?;
-    let json = serde_json::to_vec_pretty(&preferences).map_err(|e| fail(e.to_string()))?;
-    let tmp = data.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, json).map_err(|e| fail(e.to_string()))?;
-    std::fs::rename(&tmp, data.join(FILE)).map_err(|e| fail(e.to_string()))
+    crate::json_file::write(&data.join(FILE), &preferences)
+        .map_err(|e| format!("cannot save your preferences: {e}"))
 }
 
 pub(crate) fn update(app: &AppHandle, change: impl FnOnce(&mut Preferences)) -> Result<(), String> {

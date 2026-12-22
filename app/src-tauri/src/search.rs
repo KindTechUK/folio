@@ -9,6 +9,7 @@
 //! opens.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,14 +74,16 @@ struct SpokenWord {
 }
 
 /// The saved transcripts in `dir` whose words or notes hold `query`, in no
-/// particular order. A blank query finds nothing.
-pub fn search_sessions_in(dir: &Path, query: &str) -> Vec<SearchHit> {
+/// particular order. A blank query finds nothing. Stops early, with only some
+/// of them, once `wanted` says no.
+pub fn search_sessions_in(dir: &Path, query: &str, wanted: impl Fn() -> bool) -> Vec<SearchHit> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
     let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
     stored(dir)
+        .take_while(|_| wanted())
         .filter_map(|session: Searchable| search(&session, &needle))
         .collect()
 }
@@ -166,32 +169,27 @@ fn snippet(text: &str, start: usize, end: usize, at: Option<f64>) -> Snippet {
 }
 
 /// Search the saved transcripts' words and notes for `query`. Reading every
-/// transcript touches the disk, so it runs off the main thread.
+/// transcript touches the disk, so it runs off the main thread, and a search
+/// gives up when a newer one starts: the page has no more use for it.
 #[tauri::command]
 pub async fn search_sessions(app: tauri::AppHandle, query: String) -> Result<Vec<SearchHit>, String> {
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    let search = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let wanted = move || LATEST.load(Ordering::Relaxed) == search;
     let dir = library_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || search_sessions_in(&dir, &query))
+    let hits = tauri::async_runtime::spawn_blocking(move || search_sessions_in(&dir, &query, wanted))
         .await
-        .map_err(|error| format!("search task failed: {error}"))
+        .map_err(|error| format!("search task failed: {error}"))?;
+    // Never passed off as a whole answer when it may have stopped part way.
+    if wanted() { Ok(hits) } else { Err("a newer search replaced this one".into()) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::tests::unique_tmp;
     use serde_json::json;
     use std::fs;
-    use std::path::PathBuf;
-
-    fn unique_tmp(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "folio-search-{tag}-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
 
     /// A saved session with one sentence per `(start, words)`, each word a
     /// second after the one before.
@@ -213,7 +211,7 @@ mod tests {
     }
 
     fn hits(dir: &Path, query: &str) -> Vec<SearchHit> {
-        let mut hits = search_sessions_in(dir, query);
+        let mut hits = search_sessions_in(dir, query, || true);
         hits.sort_by(|a, b| a.id.cmp(&b.id));
         hits
     }

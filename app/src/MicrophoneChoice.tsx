@@ -28,25 +28,23 @@ const LIST_EVERY_MS = 3000;
  */
 export default function MicrophoneChoice({ disabled = false }: { disabled?: boolean }) {
   const [microphones, setMicrophones] = useState<Microphones | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Why they couldn't be listed: shown only until there's a list to keep.
+  const [listError, setListError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
-    let listed = false;
     let timer: number | undefined;
     const list = async () => {
       try {
         const found = await invoke<Microphones>("list_microphones");
         if (!current) return;
-        if (!listed) setError(null);
-        listed = true;
         // The choice is changed only here, so a list asked for before a change
         // must not put the old one back.
         setMicrophones((m) => (m ? { ...found, chosen: m.chosen } : found));
       } catch (e) {
         if (!current) return;
-        // Once there's a list, keep showing it: the next read may work.
-        if (!listed) setError(`Couldn't list the microphones. Details: ${String(e)}`);
+        setListError(`Couldn't list the microphones. Details: ${String(e)}`);
       }
       timer = window.setTimeout(() => void list(), LIST_EVERY_MS);
     };
@@ -58,26 +56,26 @@ export default function MicrophoneChoice({ disabled = false }: { disabled?: bool
   }, []);
 
   if (!microphones) {
-    return error ? <Banner variant="warning" role="alert">{error}</Banner> : null;
+    return listError ? <Banner variant="warning" role="alert">{listError}</Banner> : null;
   }
   const { defaultName, connected, chosen } = microphones;
   // Found by id, else by name, as recording finds it.
   const present = chosen
     ? (connected.find((m) => m.id === chosen.id) ?? connected.find((m) => m.name === chosen.name))
     : undefined;
-  const missing = chosen && !present ? chosen : null;
-  const value = present?.id ?? missing?.id ?? SYSTEM_DEFAULT;
+  const missing = present ? null : chosen;
+  const value = (present ?? chosen)?.id ?? SYSTEM_DEFAULT;
   const systemDefault = defaultName ? `the system default, ${defaultName}` : "the system default";
 
   async function choose(id: string) {
     const microphone =
       id === SYSTEM_DEFAULT ? null : (connected.find((m) => m.id === id) ?? missing ?? null);
-    setError(null);
+    setSaveError(null);
     try {
       await invoke("set_microphone", { microphone });
       setMicrophones((m) => m && { ...m, chosen: microphone });
     } catch (e) {
-      setError(`Couldn't save your choice of microphone. Details: ${String(e)}`);
+      setSaveError(`Couldn't save your choice of microphone. Details: ${String(e)}`);
     }
   }
 
@@ -108,9 +106,9 @@ export default function MicrophoneChoice({ disabled = false }: { disabled?: bool
           it again; Folio keeps your choice.
         </Banner>
       )}
-      {error && (
+      {saveError && (
         <Banner variant="warning" role="alert" style={{ marginBottom: 0 }}>
-          {error}
+          {saveError}
         </Banner>
       )}
       <p className="microphone-hint">

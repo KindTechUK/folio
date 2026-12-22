@@ -65,13 +65,13 @@ export default function DeletingRecordings({
     try {
       const deleted = await invoke<number>("set_recording_cleanup", { days: next, keep });
       setDays(next);
-      setDeletedNow(next === null ? null : deleted);
+      setDeletedNow(deleted);
       if (deleted > 0) onDeleted();
     } catch (e) {
       // The limit is saved before the older recordings are deleted, so it may
       // have been saved even though deleting failed: show what's saved.
       const saved = await invoke<number | null>("get_recording_cleanup").catch(() => undefined);
-      if (saved !== undefined && (saved ?? null) === next) {
+      if (saved === next) {
         setDays(next);
         setDeletedNow(null);
         setError(
@@ -138,7 +138,7 @@ export default function DeletingRecordings({
             </option>
           ))}
           {shown !== null && !PERIODS.some((p) => p.days === shown) && (
-            <option value={String(shown)}>Older than {shown} days</option>
+            <option value={String(shown)}>Older than {periodWords(shown)}</option>
           )}
         </select>
       </div>

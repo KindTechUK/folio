@@ -339,7 +339,7 @@ function findPattern(find: string, opts: ReplaceOptions): RegExp {
 }
 
 /** A sentence's words as find reads them, so a phrase matches across word gaps. */
-function sentenceText(sentence: EditorSentence): string {
+export function sentenceText(sentence: EditorSentence): string {
   return sentence.words.map((w) => w.text).join(" ");
 }
 

@@ -11,6 +11,7 @@ mod anywhere;
 mod cleanup;
 mod commands;
 mod device;
+mod json_file;
 mod keep_awake;
 mod microphone;
 mod library;

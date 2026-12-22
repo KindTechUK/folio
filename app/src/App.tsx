@@ -176,7 +176,7 @@ function transcriptName(meta: OpenSessionMeta): string {
 function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
   if (loaded.audioAvailable) return null;
   if (loaded.audioDeletedAt) {
-    return { kind: "deleted", path: loaded.session.audioPath, deletedAt: loaded.audioDeletedAt };
+    return { kind: "deleted", deletedAt: loaded.audioDeletedAt };
   }
   return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
 }
@@ -292,7 +292,7 @@ export default function App() {
   const additionRef = useRef<{ id: string } | null>(null);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
   // Find holding the words a search found, for a transcript opened from it.
-  const [openFind, setOpenFind] = useState<{ text: string; seq: number } | null>(null);
+  const [openFind, setOpenFind] = useState<string | null>(null);
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
   const notesFileRef = useRef<string | null>(null);
@@ -636,7 +636,7 @@ export default function App() {
       notesRef.current = savedNotesRef.current;
       setNotes(savedNotesRef.current);
       setReviewTab(found?.notesOnly ? "notes" : "transcript");
-      setOpenFind(found && !found.notesOnly ? { text: found.text, seq: Date.now() } : null);
+      setOpenFind(found && !found.notesOnly ? found.text : null);
       setTranscriptNote(note);
       setTranscriptNews(null);
       setHistory(initHistory(res.session.editorState));

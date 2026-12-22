@@ -16,6 +16,7 @@ import {
   replaceAll,
   countMatches,
   countReplacements,
+  sentenceText,
   tokenize,
 } from "@core/editor";
 import type { EditorState, EditorSentence } from "@core/editor";
@@ -44,14 +45,12 @@ const ANNOUNCE_AFTER_FOCUS_MS = 900;
  * Why a transcript's recording can't be played, known before trying to load it.
  * `missing`: nothing is at the saved path any more. `notApproved`: the file is
  * there, but an earlier version of Folio saved it without approving it for
- * playback. Both are fixed by finding the file again.
+ * playback. Both are fixed by finding the file again. `deleted`: it's gone for good.
  */
-export interface AudioProblem {
-  kind: "missing" | "notApproved" | "deleted";
-  path: string;
-  /** When Folio deleted it, for `deleted` (RFC 3339). */
-  deletedAt?: string;
-}
+export type AudioProblem =
+  | { kind: "missing" | "notApproved"; path: string }
+  /** `deletedAt`: when Folio deleted it, as set in Models & settings (RFC 3339). */
+  | { kind: "deleted"; deletedAt: string };
 
 /** What the player says in place of its controls when it can't play. */
 interface PlaybackProblem {
@@ -68,18 +67,14 @@ function shownPath(path: string): string {
 
 function knownProblem(problem: AudioProblem): PlaybackProblem {
   if (problem.kind === "deleted") {
-    const day = problem.deletedAt
-      ? new Date(problem.deletedAt).toLocaleDateString(undefined, {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        })
-      : null;
+    const day = new Date(problem.deletedAt).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
     return {
       title: "This recording was deleted",
-      detail: day
-        ? `Folio deleted it on ${day}, as set in Models & settings.`
-        : "Folio deleted it, as set in Models & settings.",
+      detail: `Folio deleted it on ${day}, as set in Models & settings.`,
       action: null,
     };
   }
@@ -185,10 +180,10 @@ export interface EditorProps {
   canUndo?: boolean;
   canRedo?: boolean;
   /**
-   * Open Find holding `text`, and focus the first row with it: the transcript
-   * was opened from a search. A new `seq` asks again.
+   * Open Find holding these words, and focus the first row with them: the
+   * transcript was opened from a search.
    */
-  openFind?: { text: string; seq: number } | null;
+  openFind?: string | null;
   /**
    * `openFind` was done. The request is for one opening, so drop it: the
    * editor mounts again for the next transcript, and must not repeat it there.
@@ -333,10 +328,10 @@ export default function Editor({
   useEffect(() => {
     if (!openFind) return;
     setFindOpen(true);
-    setFindText(openFind.text);
-    const words = openFind.text.toLowerCase();
+    setFindText(openFind);
+    const words = openFind.toLowerCase();
     const row = rows.findIndex((r) =>
-      r.some((s) => s.words.map((w) => w.text).join(" ").toLowerCase().includes(words)),
+      r.some((s) => sentenceText(s).toLowerCase().includes(words)),
     );
     if (row >= 0) {
       setTabStop({ row, col: textCol });
@@ -344,7 +339,7 @@ export default function Editor({
     }
     onFindOpened?.();
     // Only a new request: not every edit to the transcript.
-  }, [openFind?.seq]);
+  }, [openFind]);
 
   // Focus a cell an edit asked for, once its row is on screen.
   useEffect(() => {
