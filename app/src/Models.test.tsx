@@ -392,20 +392,44 @@ describe("Deleting recordings", () => {
     expect(onRecordingsDeleted).toHaveBeenCalled();
   });
 
-  it("takes no other choice while it counts the older recordings", async () => {
+  it("drops a count answered after another choice, and never disables the list", async () => {
+    let answer = (_count: number) => {};
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "list_model_packs") return Promise.resolve([]);
       if (cmd === "get_settings") return Promise.resolve(null);
-      if (cmd === "get_recording_cleanup") return Promise.resolve(null);
-      if (cmd === "count_old_recordings") return new Promise(() => {});
+      if (cmd === "get_recording_cleanup") return Promise.resolve(90);
+      if (cmd === "count_old_recordings") return new Promise<number>((resolve) => (answer = resolve));
+      if (cmd === "set_recording_cleanup") return Promise.resolve(0);
       throw new Error(`unexpected command ${cmd}`);
     });
     render(<Models />);
-
     const limit = await screen.findByRole("combobox", { name: "Delete recordings" });
-    fireEvent.change(limit, { target: { value: "30" } });
+    await waitFor(() => expect(limit).toHaveDisplayValue("Older than 90 days"));
 
-    await waitFor(() => expect(limit).toBeDisabled());
+    fireEvent.change(limit, { target: { value: "30" } });
+    expect(limit).toHaveDisplayValue("Older than 30 days");
+    // Disabling it would lose the keyboard's place on the page.
+    expect(limit).toBeEnabled();
+    fireEvent.change(limit, { target: { value: "never" } });
+    await waitFor(() => expect(limit).toHaveDisplayValue("Never (keep them)"));
+    await act(async () => answer(0));
+
+    expect(limit).toHaveDisplayValue("Never (keep them)");
+    const saved = invokeMock.mock.calls.filter(([cmd]) => cmd === "set_recording_cleanup");
+    expect(saved).toEqual([["set_recording_cleanup", { days: null, keep: null }]]);
+  });
+
+  it("words the question for one recording", async () => {
+    keepsRecordings(1);
+    render(<Models />);
+
+    fireEvent.change(await screen.findByRole("combobox", { name: "Delete recordings" }), {
+      target: { value: "30" },
+    });
+
+    expect(await screen.findByRole("alertdialog", { name: "Delete 1 recording now?" })).toHaveTextContent(
+      "Its transcript and your notes stay, but you won't be able to play it or record more into it. This can't be undone.",
+    );
   });
 
   it("shows the limit as saved when only deleting the older recordings failed", async () => {

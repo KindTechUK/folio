@@ -102,6 +102,38 @@ describe("Library", () => {
     expect(onOpen).toHaveBeenCalledWith("transcript-2", { text: "deposit", notesOnly: false });
   });
 
+  it("keeps the last results while a longer search runs, and says none match only once it has", async () => {
+    const hit = {
+      id: "transcript-2",
+      count: 1,
+      notesCount: 0,
+      first: { at: 19.4, before: "", hit: "deposit", after: "" },
+    };
+    let answer = (_hits: SearchHit[]) => {};
+    invokeMock.mockImplementation((command: string) =>
+      command === "search_sessions"
+        ? new Promise<SearchHit[]>((resolve) => (answer = resolve))
+        : Promise.resolve(sessions),
+    );
+    const searches = () => invokeMock.mock.calls.filter(([c]) => c === "search_sessions").length;
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
+    await screen.findByText("client-interview.m4a");
+    const box = screen.getByRole("searchbox", { name: "Search transcripts" });
+
+    fireEvent.change(box, { target: { value: "deposit" } });
+    expect(screen.queryByText(/No transcripts match/)).not.toBeInTheDocument();
+    await waitFor(() => expect(searches()).toBe(1));
+    answer([hit]);
+    expect(await screen.findByText("At 0:19")).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: "deposits" } });
+    expect(screen.getByText("At 0:19")).toBeInTheDocument();
+    expect(screen.queryByText(/No transcripts match/)).not.toBeInTheDocument();
+    await waitFor(() => expect(searches()).toBe(2));
+    answer([]);
+    expect(await screen.findByText(/No transcripts match “deposits”/)).toBeInTheDocument();
+  });
+
   it("asks in the row before removing, with the focus on Keep", async () => {
     const onRemove = vi.fn(async () => {});
     render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);

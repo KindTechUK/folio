@@ -34,6 +34,9 @@ export default function DeletingRecordings({
   onDeleted: () => void;
 }) {
   const [days, setDays] = useState<number | null>(null);
+  // The limit just chosen, while the recordings already past it are counted.
+  const [counting, setCounting] = useState<number | null>(null);
+  const lastChoice = useRef(0);
   // Asking whether to delete the recordings already past `days`.
   const [asking, setAsking] = useState<{ days: number; count: number } | null>(null);
   // How many the last change deleted; null when nothing was changed here.
@@ -87,24 +90,36 @@ export default function DeletingRecordings({
   }
 
   async function choose(value: string) {
-    if (value === NEVER) return save(null);
-    const next = Number(value);
+    // The list isn't disabled while a choice is saved, which would lose the
+    // keyboard's place: it just doesn't take another until then.
+    if (busy) return;
+    // A count answered after another choice must not save the one before it.
+    const choice = ++lastChoice.current;
+    const next = value === NEVER ? null : Number(value);
     setError(null);
-    // No other choice while counting: a count answered late must not save a
-    // limit the person has since changed.
-    setBusy(true);
-    try {
-      const count = await invoke<number>("count_old_recordings", { days: next, keep });
-      if (count === 0) await save(next);
-      else setAsking({ days: next, count });
-    } catch (e) {
-      setError(`Couldn't check which recordings are older. Details: ${String(e)}`);
-    } finally {
-      setBusy(false);
+    setCounting(next);
+    if (next !== null) {
+      let count: number;
+      try {
+        count = await invoke<number>("count_old_recordings", { days: next, keep });
+      } catch (e) {
+        if (choice !== lastChoice.current) return;
+        setCounting(null);
+        setError(`Couldn't check which recordings are older. Details: ${String(e)}`);
+        return;
+      }
+      if (choice !== lastChoice.current) return;
+      if (count > 0) {
+        setCounting(null);
+        setAsking({ days: next, count });
+        return;
+      }
     }
+    await save(next);
+    setCounting(null);
   }
 
-  const shown = asking?.days ?? days;
+  const shown = asking?.days ?? counting ?? days;
   const status =
     days === null
       ? "Off. Recordings are kept until you delete them."
@@ -129,7 +144,6 @@ export default function DeletingRecordings({
           id="delete-recordings"
           value={shown === null ? NEVER : String(shown)}
           onChange={(e) => void choose(e.target.value)}
-          disabled={busy}
         >
           <option value={NEVER}>Never (keep them)</option>
           {PERIODS.map((p) => (
@@ -221,8 +235,10 @@ function ConfirmDelete({
             {recordings(count)} made in Folio {count === 1 ? "is" : "are"} older than {olderThan}.
           </p>
           <p>
-            Their transcripts and your notes stay, but you won't be able to play them or record
-            more into them. This can't be undone.
+            {count === 1
+              ? "Its transcript and your notes stay, but you won't be able to play it or record more into it."
+              : "Their transcripts and your notes stay, but you won't be able to play them or record more into them."}{" "}
+            This can't be undone.
           </p>
         </div>
         <div className="quit-actions">

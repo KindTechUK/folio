@@ -10,6 +10,9 @@ import { Button, Chip } from "./ui";
 /** How long typing pauses before the transcripts are searched. */
 const SEARCH_DELAY_MS = 150;
 
+/** What a search found, by transcript, and the query it was for. */
+const NOTHING_FOUND = { query: "", hits: new Map<string, SearchHit>() };
+
 interface LibraryProps {
   /** Open a transcript; `found` when a search found words in it. */
   onOpen: (id: string, found?: FoundIn) => void;
@@ -27,10 +30,7 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   const [query, setQuery] = useState("");
   // What the last search found, and for which query: a slower, older search
   // never replaces a newer one's results.
-  const [found, setFound] = useState<{ query: string; hits: Map<string, SearchHit> }>({
-    query: "",
-    hits: new Map(),
-  });
+  const [found, setFound] = useState(NOTHING_FOUND);
   const removeConfirm = useInlineConfirm();
   // Each row's Open, where the focus goes when the row before it is removed.
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -59,7 +59,10 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   // Search the words said and the notes once typing pauses, and again when a
   // transcript is saved, so the results stay current.
   useEffect(() => {
-    if (searched === "") return;
+    if (searched === "") {
+      setFound(NOTHING_FOUND);
+      return;
+    }
     let current = true;
     const timer = window.setTimeout(() => {
       invoke<SearchHit[]>("search_sessions", { query: searched })
@@ -68,6 +71,7 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
         })
         .catch((e) => {
           if (!current) return;
+          setFound({ ...NOTHING_FOUND, query: searched });
           setStatus({
             text: `Couldn't search inside your transcripts. Details: ${String(e)}`,
             failed: true,
@@ -81,7 +85,10 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   }, [searched, changes]);
 
   const normalizedQuery = searched.toLocaleLowerCase();
-  const hits = found.query === searched ? found.hits : new Map<string, SearchHit>();
+  // Until this search answers, the last one's results stay, so the list
+  // doesn't empty and fill again at every letter.
+  const hits = searched === "" ? NOTHING_FOUND.hits : found.hits;
+  const searching = found.query !== searched;
   const visibleSessions = normalizedQuery
     ? sessions.filter(
         (session) =>
@@ -193,8 +200,9 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
             borderRadius: "var(--radius)",
           }}
         >
-          No transcripts match “{searched}”. Folio searches what was said, so try a word
-          someone used.
+          {searching
+            ? "Searching…"
+            : `No transcripts match “${searched}”. Folio searches what was said, so try a word someone used.`}
         </div>
       ) : (
         <div className="transcript-list">
@@ -261,7 +269,7 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                           onClick={() =>
                             onOpen(
                               s.id,
-                              hit && { text: searched, notesOnly: hit.notesCount === hit.count },
+                              hit && { text: found.query, notesOnly: hit.notesCount === hit.count },
                             )
                           }
                         >
