@@ -10,6 +10,7 @@ import { mmss } from "./format";
 import { useInlineConfirm } from "./inlineConfirm";
 import { withProgress } from "./progress";
 import type { ProgressView } from "./progress";
+import MicrophoneChoice from "./MicrophoneChoice";
 import SpeakerBar, { requestedSpeakers } from "./SpeakerBar";
 import Tabs, { VIEW_TABS } from "./Tabs";
 import { Banner, Button } from "./ui";
@@ -590,6 +591,7 @@ export default function Record({
                 </div>
               </div>
             )}
+            <MicrophoneChoice disabled={starting} />
             <SpeakerBar
               labelSpeakers={detectSpeakers}
               onLabelSpeakers={onDetectSpeakers}

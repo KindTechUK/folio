@@ -52,6 +52,7 @@ use crate::commands::{
 };
 use crate::keep_awake::KeepAwake;
 use crate::library::SessionRecording;
+use crate::microphone::{self, Pick};
 use crate::record_log::{
     addition, cut_back, hold, read_record_log, record_log_path, Join, RecordLog, RecordLogWriter,
 };
@@ -439,19 +440,14 @@ pub(crate) fn interrupted_recordings_in(
     library: &Path,
     active: Option<&Path>,
 ) -> Result<Vec<InterruptedRecording>, String> {
-    let Ok(entries) = std::fs::read_dir(recordings_dir(library)) else {
+    let recordings = own_recordings_in(library);
+    if recordings.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let used = recordings_with_a_transcript(library);
     let active = active.and_then(|p| p.canonicalize().ok());
     let mut found = Vec::new();
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
-        if !is_file || path.extension().and_then(|e| e.to_str()) != Some("wav") {
-            continue;
-        }
-        let Ok(canonical) = path.canonicalize() else { continue };
+    for canonical in recordings {
         if active.as_ref() == Some(&canonical) || hold(&canonical).is_err() {
             continue;
         }
@@ -484,9 +480,23 @@ pub(crate) fn interrupted_recordings_in(
     Ok(found)
 }
 
+/// The recordings (resolved) in Folio's recordings folder; none when it isn't
+/// there. Links are left out: they aren't recordings Folio made.
+pub(crate) fn own_recordings_in(library: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(recordings_dir(library))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("wav"))
+        .filter_map(|path| path.canonicalize().ok())
+        .collect()
+}
+
 /// The recordings (resolved) that saved transcripts use, each with those
 /// transcripts: there can be several, as when one is also imported.
-fn recordings_with_a_transcript(library: &Path) -> BTreeMap<PathBuf, Vec<SessionRecording>> {
+pub(crate) fn recordings_with_a_transcript(library: &Path) -> BTreeMap<PathBuf, Vec<SessionRecording>> {
     let mut used: BTreeMap<PathBuf, Vec<SessionRecording>> = BTreeMap::new();
     for session in crate::library::session_recordings_in(library) {
         if let Ok(recording) = Path::new(&session.audio_path).canonicalize() {
@@ -981,19 +991,42 @@ fn ms_since(t0: Instant) -> u64 {
     t0.elapsed().as_millis() as u64
 }
 
-/// Open the default microphone on the current thread, not yet started (call
-/// `play` once its format has been announced). Frames go to `tx`; device
-/// errors and every callback are reported for the watchdog.
+/// The microphone to record with: the `chosen` one if it's connected, else
+/// the system default. Also says which of those it is.
+fn input_device(chosen: Option<&microphone::Device>) -> Result<(cpal::Device, Pick), String> {
+    let mut connected = if chosen.is_some() { microphone::connected() } else { Vec::new() };
+    let listed: Vec<_> = connected.iter().map(|(_, device)| device.clone()).collect();
+    let pick = microphone::pick(chosen, &listed);
+    if let Pick::Chosen(i) = pick {
+        return Ok((connected.swap_remove(i).0, pick));
+    }
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| "No microphone found. Connect one and try again.".to_string())?;
+    Ok((device, pick))
+}
+
+/// What the recording page says when the system default stands in for the
+/// chosen microphone.
+fn not_connected(chosen: &microphone::Device, default: &str) -> String {
+    format!(
+        "{} isn't connected, so Folio is recording with the system default, {default}.",
+        chosen.name
+    )
+}
+
+/// Open the chosen microphone, or the system default, on the current thread,
+/// not yet started (call `play` once its format has been announced). Frames
+/// go to `tx`; device errors and every callback are reported for the watchdog.
 fn open_input(
     app: AppHandle,
     tx: Sender<Audio>,
     lost: Sender<Control>,
     last_frame: Arc<std::sync::atomic::AtomicU64>,
     t0: Instant,
-) -> Result<(cpal::Stream, Input), String> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or_else(|| "No microphone found. Connect one and try again.".to_string())?;
+    chosen: Option<&microphone::Device>,
+) -> Result<(cpal::Stream, Input, Pick), String> {
+    let (device, pick) = input_device(chosen)?;
     let description = device.description().ok();
     let name = description
         .as_ref()
@@ -1043,7 +1076,7 @@ fn open_input(
         other => return Err(format!("Unsupported microphone sample format: {other:?}")),
     }
     .map_err(mic_error)?;
-    Ok((stream, input))
+    Ok((stream, input, pick))
 }
 
 fn mic_error(e: cpal::Error) -> String {
@@ -1057,12 +1090,6 @@ fn mic_error(e: cpal::Error) -> String {
     format!("Cannot use the microphone: {e}.{hint}")
 }
 
-/// The name of the system's current default microphone.
-fn default_input_name() -> Option<String> {
-    let device = cpal::default_host().default_input_device()?;
-    device.description().ok().map(|d| d.name().to_string())
-}
-
 /// Tell the UI which microphone is recording.
 fn announce_device(app: &AppHandle, name: &str) {
     let _ = app.emit("record-device", name);
@@ -1074,7 +1101,9 @@ fn status(app: &AppHandle, message: Option<String>, transient: bool) {
 
 /// Capture thread: owns the stream (not `Send` on every platform), turns
 /// control messages into stream pause/play plus markers in the audio queue,
-/// and reopens the default microphone when the device fails or goes quiet.
+/// and reopens the microphone when the device fails or goes quiet. It records
+/// from the microphone chosen when it starts; when that one isn't connected,
+/// or there's no choice, it follows the system default as that changes.
 /// While it runs it keeps the computer awake, reports any stretch the
 /// computer slept through anyway, and returns them all when it ends.
 fn capture_thread(
@@ -1089,18 +1118,29 @@ fn capture_thread(
     let mut awake = KeepAwake::begin();
     let t0 = Instant::now();
     let last_frame = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let open = || open_input(app.clone(), tx.clone(), control_tx.clone(), last_frame.clone(), t0);
+    let chosen = crate::preferences::load(&app).microphone;
+    let open = || {
+        open_input(app.clone(), tx.clone(), control_tx.clone(), last_frame.clone(), t0, chosen.as_ref())
+    };
+    // Said when the system default stands in for the chosen microphone.
+    let standing_in = |pick: Pick, name: &str| match (pick, &chosen) {
+        (Pick::NotConnected, Some(chosen)) => Some(not_connected(chosen, name)),
+        _ => None,
+    };
     let start = |s: &cpal::Stream| {
         last_frame.store(ms_since(t0), Ordering::Relaxed);
         s.play().map_err(mic_error)
     };
-    let (mut stream, mut device_name) =
-        match open().and_then(|(s, input)| start(&s).map(|()| (s, input))) {
-            Ok((stream, input)) => {
+    let (mut stream, mut device_name, mut follows_default) =
+        match open().and_then(|(s, input, pick)| start(&s).map(|()| (s, input, pick))) {
+            Ok((stream, input, pick)) => {
                 let name = input.name.clone();
                 let _ = ready.send(Ok((input, awake.is_some())));
                 announce_device(&app, &name);
-                (Some(stream), name)
+                if let Some(message) = standing_in(pick, &name) {
+                    status(&app, Some(message), false);
+                }
+                (Some(stream), name, pick.follows_default())
             }
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -1134,8 +1174,8 @@ fn capture_thread(
                 let quiet = ms_since(t0).saturating_sub(last_frame.load(Ordering::Relaxed));
                 if !paused && stream.is_some() && quiet >= STALL.as_millis() as u64 {
                     Control::Lost
-                } else if (stream.is_some() || gave_up)
-                    && default_input_name().is_some_and(|name| name != device_name)
+                } else if (gave_up || (stream.is_some() && follows_default))
+                    && microphone::default_name().is_some_and(|name| name != device_name)
                 {
                     Control::Switch
                 } else {
@@ -1167,9 +1207,10 @@ fn capture_thread(
                 stream = None;
                 let switched_at = Instant::now();
                 match open() {
-                    Ok((s, input)) => {
+                    Ok((s, input, pick)) => {
                         let gap = if paused { 0.0 } else { switched_at.elapsed().as_secs_f64() };
                         device_name = input.name.clone();
+                        follows_default = pick.follows_default();
                         let _ = tx.send(Audio::Reopened(input, gap));
                         if !paused && start(&s).is_err() {
                             let _ = control_tx.send(Control::Lost);
@@ -1215,10 +1256,11 @@ fn capture_thread(
                         }
                         _ => {}
                     }
-                    if let Ok((s, input)) = open() {
+                    if let Ok((s, input, pick)) = open() {
                         // Announce the new format before any of its frames are queued.
                         let name = input.name.clone();
                         device_name = name.clone();
+                        follows_default = pick.follows_default();
                         let now = Instant::now();
                         let _ = tx.send(Audio::Reopened(input, outage.gap(now).as_secs_f64()));
                         // That gap is now in the recording; count afresh if this attempt fails.
@@ -1227,7 +1269,10 @@ fn capture_thread(
                             continue;
                         }
                         announce_device(&app, &name);
-                        status(&app, Some(format!("Reconnected to {name}.")), true);
+                        match standing_in(pick, &name) {
+                            Some(message) => status(&app, Some(message), false),
+                            None => status(&app, Some(format!("Reconnected to {name}.")), true),
+                        }
                         gave_up = false;
                         stream = Some(s);
                         break;
@@ -1648,9 +1693,10 @@ fn prepare_to_continue(
     Ok(Prepared { file, path, writer, log, resumed: Some(resumed), untranscribed })
 }
 
-/// Start recording from the default microphone. Checks the model is there,
-/// opens the device, and returns the path of the new recording as soon as it
-/// records; the model loads meanwhile (`record-live-ready` once it has).
+/// Start recording from the chosen microphone, or the system default. Checks
+/// the model is there, opens the device, and returns the path of the new
+/// recording as soon as it records; the model loads meanwhile
+/// (`record-live-ready` once it has).
 ///
 /// With `continue_from`, one of Folio's own recordings, it records on at the
 /// end of that one, for the saved transcript `add_to` if given: see [`prepare_to_continue`].
@@ -1684,7 +1730,11 @@ pub async fn start_recording(
         let (input, keeps_awake) = ready_rx
             .recv()
             .map_err(|_| "The microphone thread stopped unexpectedly.".to_string())??;
-        eprintln!("recording from {:?}", crate::microphone::default_microphone());
+        eprintln!(
+            "recording from {:?}; the system default is {:?}",
+            input.name,
+            crate::microphone::default_microphone()
+        );
 
         let prepared = SherpaEngine::new(&cfg).map_err(|e| e.to_string()).and_then(|engine| {
             let prepared = match &continue_from {
@@ -2066,7 +2116,8 @@ pub async fn discard_recording(app: AppHandle) -> Result<(), String> {
     .map_err(|e| format!("recording task failed: {e}"))?
 }
 
-fn active_path(app: &AppHandle) -> Option<PathBuf> {
+/// The recording in progress, if there is one.
+pub(crate) fn active_path(app: &AppHandle) -> Option<PathBuf> {
     app.state::<RecorderState>().active.lock().unwrap().as_ref().map(|a| a.path.clone())
 }
 

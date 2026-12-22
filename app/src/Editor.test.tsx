@@ -333,6 +333,36 @@ describe("Editor (jsdom)", () => {
     expect(latest.sentences.every((s) => s.words[0]!.text === "a")).toBe(true);
   });
 
+  it("opened from a search: Find holds the words and the row with them takes focus", async () => {
+    render(
+      <Editor
+        state={loadTranscript(FIXTURE)}
+        setState={() => {}}
+        diarized
+        openFind="OBJECT"
+      />,
+    );
+
+    expect(screen.getByTestId("find-input")).toHaveValue("OBJECT");
+    expect(screen.getByTestId("find-count")).toHaveTextContent("1 match");
+    // The second sentence's text cell (row 1, column 2: time, speaker, text).
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("data-cell", "1:2"));
+  });
+
+  it("Find counts a match that is a whole sentence, which Replace all can't empty", () => {
+    const words = [{ word: "Yes.", start: 0, end: 0.5 }];
+    render(
+      <Editor
+        state={loadTranscript({ segments: [{ start: 0, end: 0.5, text: "Yes.", words }] })}
+        setState={() => {}}
+        openFind="Yes."
+      />,
+    );
+
+    expect(screen.getByTestId("find-count")).toHaveTextContent("1 match");
+    expect(screen.getByTestId("replace-all")).toBeDisabled();
+  });
+
   it("undo button: disabled when canUndo=false, calls onUndo when enabled", () => {
     const onUndo = vi.fn();
     function H({ can }: { can: boolean }) {

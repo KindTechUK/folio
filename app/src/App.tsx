@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadTranscript } from "@core/editor";
@@ -14,7 +14,7 @@ import {
 } from "./history";
 import type { History } from "./history";
 import { basename, buildSession, newId } from "./session";
-import type { SessionJson } from "./session";
+import type { FoundIn, SessionJson } from "./session";
 import Editor from "./Editor";
 import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
@@ -85,6 +85,9 @@ const MODEL_LABELS: Record<string, string> = {
 };
 
 type SaveStatus = "saved" | "saving" | "error";
+
+/** How often old recordings are looked for while Folio runs. */
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The key held to choose several files in the picker.
 const MULTI_SELECT_KEY =
@@ -185,6 +188,8 @@ interface LoadedSession {
   ownRecording?: boolean;
   /** Folio closed while adding to it, and what was added isn't in the transcript yet. */
   unsavedAddition?: boolean;
+  /** When Folio deleted the recording, as chosen in Models & settings. */
+  audioDeletedAt?: string | null;
 }
 
 /** Good or neutral news about the transcript just opened. */
@@ -201,6 +206,9 @@ function transcriptName(meta: OpenSessionMeta): string {
 /** Why a loaded transcript's recording can't be played, or null when it can. */
 function audioProblemOf(loaded: LoadedSession): AudioProblem | null {
   if (loaded.audioAvailable) return null;
+  if (loaded.audioDeletedAt) {
+    return { kind: "deleted", deletedAt: loaded.audioDeletedAt };
+  }
   return { kind: loaded.audioExists ? "notApproved" : "missing", path: loaded.session.audioPath };
 }
 
@@ -317,6 +325,8 @@ export default function App() {
   // the screen.
   const additionRef = useRef<{ id: string } | null>(null);
   const [reviewTab, setReviewTab] = useState<"transcript" | "notes">("transcript");
+  // Find holding the words a search found, for a transcript opened from it.
+  const [openFind, setOpenFind] = useState<string | null>(null);
   // A new recording's notes file, kept for crash safety until the transcript
   // holding its notes has been saved once.
   const notesFileRef = useRef<string | null>(null);
@@ -349,6 +359,21 @@ export default function App() {
     setInstalledAsrModel(selectAsrModel(packs));
     setModelsChecked(true);
   }
+
+  // Delete recordings older than the limit chosen in Models & settings, if
+  // there is one: now, and once a day while Folio runs. Never the open one.
+  useEffect(() => {
+    const sweep = () =>
+      invoke<number>("sweep_old_recordings", { keep: metaRef.current?.id ?? null }).then(
+        (deleted) => {
+          if (deleted > 0) setLibrarySaves((n) => n + 1);
+        },
+        (e) => console.error("deleting old recordings:", e),
+      );
+    void sweep();
+    const daily = setInterval(() => void sweep(), DAY_MS);
+    return () => clearInterval(daily);
+  }, []);
 
   // Soft advisory on mount: the backend checks the drive holding the library;
   // non-Windows builds report `unknown`.
@@ -409,7 +434,9 @@ export default function App() {
   useEffect(refreshInterrupted, []);
 
   // A transcript opens at its top, not where the page before it was scrolled to.
-  useEffect(() => {
+  // A layout effect, so it runs before the editor's effects: one opened from a
+  // search then focuses the row with the words, scrolling down to it.
+  useLayoutEffect(() => {
     if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
   }, [view, currentSessionMeta?.id]);
 
@@ -645,8 +672,9 @@ export default function App() {
   // played (moved or deleted, or saved by an older version without approval),
   // the player says so and offers "Find the file…". `note` is shown above it,
   // as when a transcript has just been created: a queue opens its transcripts
-  // with why they have no speakers.
-  async function openSession(id: string, note: string | null = null) {
+  // with why they have no speakers. `found`: it was opened from a search, so
+  // Find holds the words, or the notes open when they hold every match.
+  async function openSession(id: string, note: string | null = null, found?: FoundIn) {
     const opening = ++openingRef.current;
     setContinuing(null);
     if (additionRef.current?.id === id && metaRef.current?.id === id) {
@@ -666,7 +694,8 @@ export default function App() {
       savedNotesRef.current = res.session.notes ?? "";
       notesRef.current = savedNotesRef.current;
       setNotes(savedNotesRef.current);
-      setReviewTab("transcript");
+      setReviewTab(found?.notesOnly ? "notes" : "transcript");
+      setOpenFind(found && !found.notesOnly ? found.text : null);
       setTranscriptNote(note);
       setTranscriptNews(null);
       setHistory(initHistory(res.session.editorState));
@@ -1522,6 +1551,8 @@ export default function App() {
                       onRedo={onRedo}
                       canUndo={history ? canUndo(history) : false}
                       canRedo={history ? canRedo(history) : false}
+                      openFind={openFind}
+                      onFindOpened={() => setOpenFind(null)}
                       onAddFix={async (heard, written) => {
                         await invoke("add_vocabulary_fix", {
                           heard,
@@ -1566,12 +1597,18 @@ export default function App() {
               onProgress={setStopProgress}
             />
           ) : view === "models" ? (
-            <Models onPacksChanged={updateModelStatus} device={device} onRecord={() => navigate("record")} />
+            <Models
+              onPacksChanged={updateModelStatus}
+              device={device}
+              onRecord={() => navigate("record")}
+              openSessionId={currentSessionMeta?.id ?? null}
+              onRecordingsDeleted={() => setLibrarySaves((n) => n + 1)}
+            />
           ) : view === "vocabulary" ? (
             <Vocabulary />
           ) : (
             <Library
-              onOpen={(id) => void openSession(id)}
+              onOpen={(id, found) => void openSession(id, null, found)}
               onImport={() => void startImport()}
               onRemove={removeTranscript}
               changes={librarySaves}

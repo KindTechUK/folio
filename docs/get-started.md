@@ -165,6 +165,33 @@ it in the tray.
 
 This isn't available on Linux.
 
+## Finding a transcript
+
+Type in the search box on **Transcripts**. Folio searches the transcripts' names, the words said in
+them and your notes, on this computer. Each transcript it finds shows where the first match is,
+such as **At 0:19**, and how many matches there are. Click **Open** to go there: **Find & replace**
+opens with your words in it.
+
+## Choosing the microphone
+
+On **Record**, choose one in the **Microphone** list. **System default** uses the microphone chosen
+in Windows or macOS settings. Folio remembers your choice, and recording from the Folio icon or with
+the shortcut uses it too.
+
+If the microphone you chose isn't connected when you record, or is unplugged while you record,
+Folio records with the system default and says so.
+
+## Deleting old recordings
+
+Recordings take space: an hour is about 115 MB. Folio can delete the audio of recordings made in
+Folio once they're old enough. In **Models & settings**, find **Deleting recordings** and choose how
+old they may get. Their transcripts and your notes stay, but you can't play them or record more
+into them. Files you imported are never deleted this way.
+
+If some recordings are older than that already, Folio asks before deleting them. After that, it
+deletes old recordings when it starts and once a day while it runs. In **Transcripts**, the Audio
+of a deleted recording shows **Deleted**.
+
 ## Teaching Folio names and terms
 
 Folio may write a name or a term the way it sounds, such as "Ocafor" for Okafor. You can tell it

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button, Chip } from "./ui";
 import { ThisComputer } from "./Device";
+import DeletingRecordings from "./DeletingRecordings";
 import RecordFromAnywhere from "./RecordFromAnywhere";
 import { basename } from "./session";
 import type { DeviceProfile } from "./Device";
@@ -163,12 +164,18 @@ export default function Models({
   onPacksChanged,
   device,
   onRecord,
+  openSessionId = null,
+  onRecordingsDeleted = () => {},
 }: {
   onPacksChanged?: (packs: PackStatus[]) => void;
   /** This computer's tier; null while the check is still running. */
   device?: DeviceProfile | null;
   /** Go to Record, once the speech model is added. */
   onRecord?: () => void;
+  /** The transcript open in the editor, whose recording is never deleted. */
+  openSessionId?: string | null;
+  /** Old recordings were deleted. */
+  onRecordingsDeleted?: () => void;
 }) {
   const [packs, setPacks] = useState<PackStatus[]>([]);
   // Whether the first look at the installed packs has answered.
@@ -353,6 +360,8 @@ export default function Models({
         {speakerJob && !speakerJob.outcome && <Progress job={speakerJob} />}
         {speakerJob && <Refused job={speakerJob} />}
       </section>
+
+      <DeletingRecordings keep={openSessionId} onDeleted={onRecordingsDeleted} />
 
       <RecordFromAnywhere />
 

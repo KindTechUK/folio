@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { mmss } from "./format";
 import { useInlineConfirm } from "./inlineConfirm";
-import type { SessionMeta } from "./session";
+import type { FoundIn, SearchHit, SessionMeta } from "./session";
 import { Button, Chip } from "./ui";
 
 // Saved-transcript list from Rust `list_sessions` (newest first), with per-row Open/Remove.
 
+/** How long typing pauses before the transcripts are searched. */
+const SEARCH_DELAY_MS = 150;
+
+/** What a search found, by transcript, and the query it was for. */
+const NOTHING_FOUND = { query: "", hits: new Map<string, SearchHit>() };
+
 interface LibraryProps {
-  onOpen: (id: string) => void;
+  /** Open a transcript; `found` when a search found words in it. */
+  onOpen: (id: string, found?: FoundIn) => void;
   onImport: () => void;
   /** Remove a saved transcript, not its recording. Rejects with why it couldn't. */
   onRemove: (id: string) => Promise<void>;
@@ -20,6 +28,9 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   // What happened last: a failure, or a transcript removed.
   const [status, setStatus] = useState<{ text: string; failed: boolean } | null>(null);
   const [query, setQuery] = useState("");
+  // What the last search found, and for which query: a slower, older search
+  // never replaces a newer one's results.
+  const [found, setFound] = useState(NOTHING_FOUND);
   const removeConfirm = useInlineConfirm();
   // Each row's Open, where the focus goes when the row before it is removed.
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -44,10 +55,45 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
     void refresh();
   }, [changes]);
 
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const searched = query.trim();
+  // Search the words said and the notes once typing pauses, and again when a
+  // transcript is saved, so the results stay current.
+  useEffect(() => {
+    if (searched === "") {
+      setFound(NOTHING_FOUND);
+      return;
+    }
+    let current = true;
+    const timer = window.setTimeout(() => {
+      invoke<SearchHit[]>("search_sessions", { query: searched })
+        .then((hits) => {
+          if (current) setFound({ query: searched, hits: new Map(hits.map((hit) => [hit.id, hit])) });
+        })
+        .catch((e) => {
+          if (!current) return;
+          setFound({ ...NOTHING_FOUND, query: searched });
+          setStatus({
+            text: `Couldn't search inside your transcripts. Details: ${String(e)}`,
+            failed: true,
+          });
+        });
+    }, SEARCH_DELAY_MS);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [searched, changes]);
+
+  const normalizedQuery = searched.toLocaleLowerCase();
+  // Until this search answers, the last one's results stay, so the list
+  // doesn't empty and fill again at every letter.
+  const hits = searched === "" ? NOTHING_FOUND.hits : found.hits;
+  const searching = found.query !== searched;
   const visibleSessions = normalizedQuery
-    ? sessions.filter((session) =>
-        session.audioFilename.toLocaleLowerCase().includes(normalizedQuery),
+    ? sessions.filter(
+        (session) =>
+          session.audioFilename.toLocaleLowerCase().includes(normalizedQuery) ||
+          hits.has(session.id),
       )
     : sessions;
 
@@ -81,16 +127,22 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
   return (
     <section className="transcript-library">
       <div className="library-toolbar">
-        <label className="library-search-label">
-          <span className="sr-only">Search transcripts</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search transcripts"
-            style={{ width: "100%", padding: "8px 10px" }}
-          />
-        </label>
+        <div className="library-search-label">
+          <label>
+            <span className="sr-only">Search transcripts</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search transcripts"
+              aria-describedby="library-search-hint"
+              style={{ width: "100%", padding: "8px 10px" }}
+            />
+          </label>
+          <span id="library-search-hint" className="library-search-hint">
+            Searches the names, the words said, and your notes.
+          </span>
+        </div>
         <Button variant="ghost" onClick={() => void refresh()}>
           Refresh list
         </Button>
@@ -148,7 +200,9 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
             borderRadius: "var(--radius)",
           }}
         >
-          No transcripts match “{query.trim()}”.
+          {searching
+            ? "Searching…"
+            : `No transcripts match “${searched}”. Folio searches what was said, so try a word someone used.`}
         </div>
       ) : (
         <div className="transcript-list">
@@ -163,10 +217,13 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
               </tr>
             </thead>
             <tbody>
-              {visibleSessions.map((s) => (
+              {visibleSessions.map((s) => {
+                const hit = hits.get(s.id);
+                return (
                 <tr key={s.id}>
                   <td style={{ color: "var(--ink)", fontWeight: 600 }}>
                     {s.audioFilename}
+                    {hit && <FoundWords hit={hit} />}
                   </td>
                   <td className="tabular" style={{ whiteSpace: "nowrap" }}>
                     {new Date(s.updatedAt).toLocaleString()}
@@ -177,9 +234,13 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                     </Chip>
                   </td>
                   <td>
-                    <Chip tone={s.audioAvailable ? "privacy" : "danger"}>
-                      {s.audioAvailable ? "Available" : s.audioExists ? "Can’t play" : "Missing"}
-                    </Chip>
+                    {s.audioDeleted ? (
+                      <Chip tone="neutral">Deleted</Chip>
+                    ) : (
+                      <Chip tone={s.audioAvailable ? "privacy" : "danger"}>
+                        {s.audioAvailable ? "Available" : s.audioExists ? "Can’t play" : "Missing"}
+                      </Chip>
+                    )}
                   </td>
                   <td>
                     {removeConfirm.confirming === s.id ? (
@@ -187,7 +248,7 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                         <span>
                           {s.audioExists
                             ? "Remove this transcript? The recording stays on this computer."
-                            : "Remove this transcript? Its recording is missing, so this is the only copy of what was said."}
+                            : `Remove this transcript? Its recording ${s.audioDeleted ? "was deleted" : "is missing"}, so this is the only copy of what was said.`}
                         </span>
                         <Button size="sm" ref={removeConfirm.keepRef} onClick={removeConfirm.keep}>
                           Keep
@@ -205,7 +266,12 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                             if (el) openButtons.current.set(s.id, el);
                             else openButtons.current.delete(s.id);
                           }}
-                          onClick={() => onOpen(s.id)}
+                          onClick={() =>
+                            onOpen(
+                              s.id,
+                              hit && { text: found.query, notesOnly: hit.notesCount === hit.count },
+                            )
+                          }
                         >
                           Open
                         </Button>
@@ -225,11 +291,33 @@ export default function Library({ onOpen, onImport, onRemove, changes }: Library
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
     </section>
+  );
+}
+
+/** Where a search found its words in a transcript, and how often. */
+function FoundWords({ hit }: { hit: SearchHit }) {
+  const { at, before, hit: words, after } = hit.first;
+  // Only worth saying when the matches are split between the words and the notes.
+  const inNotes =
+    hit.notesCount > 0 && hit.count > hit.notesCount ? `, ${hit.notesCount} in your notes` : "";
+  return (
+    <span className="found-words">
+      <span className="found-snippet">
+        <strong>{at === null ? "In your notes" : `At ${mmss(at)}`}</strong> “{before}
+        <mark>{words}</mark>
+        {after}”
+      </span>
+      <span className="found-count">
+        {hit.count === 1 ? "1 match" : `${hit.count} matches`}
+        {inNotes}
+      </span>
+    </span>
   );
 }

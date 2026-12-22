@@ -40,22 +40,15 @@ impl Default for Settings {
 /// settings file must never stop Folio from opening.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn load_settings_in(data: &Path) -> Settings {
-    std::fs::read(data.join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    crate::json_file::read_or_default(&data.join(FILE))
 }
 
 /// Save the settings, replacing the file in one step so a crash leaves either
 /// the old ones or the new ones.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn save_settings_in(data: &Path, settings: &Settings) -> Result<(), String> {
-    let fail = |e: String| format!("cannot save Folio's settings: {e}");
-    std::fs::create_dir_all(data).map_err(|e| fail(e.to_string()))?;
-    let json = serde_json::to_vec_pretty(settings).map_err(|e| fail(e.to_string()))?;
-    let tmp = data.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, json).map_err(|e| fail(e.to_string()))?;
-    std::fs::rename(&tmp, data.join(FILE)).map_err(|e| fail(e.to_string()))
+    crate::json_file::write(&data.join(FILE), settings)
+        .map_err(|e| format!("cannot save Folio's settings: {e}"))
 }
 
 /// What the settings card shows.

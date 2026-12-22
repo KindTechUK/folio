@@ -14,7 +14,9 @@ import {
   reassignSentenceSpeaker,
   groupParagraphs,
   replaceAll,
+  countMatches,
   countReplacements,
+  sentenceText,
   tokenize,
 } from "@core/editor";
 import type { EditorState, EditorSentence } from "@core/editor";
@@ -44,18 +46,18 @@ const ANNOUNCE_AFTER_FOCUS_MS = 900;
  * Why a transcript's recording can't be played, known before trying to load it.
  * `missing`: nothing is at the saved path any more. `notApproved`: the file is
  * there, but an earlier version of Folio saved it without approving it for
- * playback. Both are fixed by finding the file again.
+ * playback. Both are fixed by finding the file again. `deleted`: it's gone for good.
  */
-export interface AudioProblem {
-  kind: "missing" | "notApproved";
-  path: string;
-}
+export type AudioProblem =
+  | { kind: "missing" | "notApproved"; path: string }
+  /** `deletedAt`: when Folio deleted it, as set in Models & settings (RFC 3339). */
+  | { kind: "deleted"; deletedAt: string };
 
 /** What the player says in place of its controls when it can't play. */
 interface PlaybackProblem {
   title: string;
   detail: string;
-  action: "find" | "show";
+  action: "find" | "show" | null;
 }
 
 /** A saved path as people know it: without Windows' `\\?\` prefix. */
@@ -65,6 +67,18 @@ function shownPath(path: string): string {
 }
 
 function knownProblem(problem: AudioProblem): PlaybackProblem {
+  if (problem.kind === "deleted") {
+    const day = new Date(problem.deletedAt).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+    return {
+      title: "This recording was deleted",
+      detail: `Folio deleted it on ${day}, as set in Models & settings.`,
+      action: null,
+    };
+  }
   const path = shownPath(problem.path);
   return {
     title: "Can't play this recording",
@@ -179,6 +193,16 @@ export interface EditorProps {
   canUndo?: boolean;
   canRedo?: boolean;
   /**
+   * Open Find holding these words, and focus the first row with them: the
+   * transcript was opened from a search.
+   */
+  openFind?: string | null;
+  /**
+   * `openFind` was done. The request is for one opening, so drop it: the
+   * editor mounts again for the next transcript, and must not repeat it there.
+   */
+  onFindOpened?: () => void;
+  /**
    * Find & replace's "Also fix in future transcripts": save the pair as a
    * vocabulary fix. Rejects with why it wasn't saved. Without it, the box
    * isn't shown.
@@ -232,6 +256,8 @@ export default function Editor({
   onRedo,
   canUndo = false,
   canRedo = false,
+  openFind = null,
+  onFindOpened,
   onAddFix,
   onRemoveFix,
   onOpenVocabulary,
@@ -368,6 +394,24 @@ export default function Editor({
       ? { row: activeWordIndex(rowStarts, activeIdx), col: textCol }
       : clampCell(tabStop);
 
+  // Opened from a search: Find holds the words, and the first row with them
+  // takes focus, which brings it on screen.
+  useEffect(() => {
+    if (!openFind) return;
+    setFindOpen(true);
+    setFindText(openFind);
+    const words = openFind.toLowerCase();
+    const row = rows.findIndex((r) =>
+      r.some((s) => sentenceText(s).toLowerCase().includes(words)),
+    );
+    if (row >= 0) {
+      setTabStop({ row, col: textCol });
+      focusWanted.current = { row, col: textCol };
+    }
+    onFindOpened?.();
+    // Only a new request: not every edit to the transcript.
+  }, [openFind]);
+
   // Focus a cell an edit asked for, once its row is on screen.
   useEffect(() => {
     const want = focusWanted.current;
@@ -377,13 +421,17 @@ export default function Editor({
     if (cell !== document.activeElement) cell?.focus();
   });
 
-  // Live match count without building the replaced state; the real replace runs on
-  // "Replace all".
+  // Live counts without building the replaced state; the real replace runs on
+  // "Replace all". It never empties a sentence, so it can replace fewer than are found.
   const findOpts = useMemo(
     () => ({ caseSensitive: findCase, wholeWord: findWhole }),
     [findCase, findWhole],
   );
   const findCount = useMemo(
+    () => countMatches(state, findText, findOpts),
+    [state, findText, findOpts],
+  );
+  const replaceCount = useMemo(
     () => countReplacements(state, findText, replaceText, findOpts),
     [state, findText, replaceText, findOpts],
   );
@@ -1124,7 +1172,7 @@ export default function Editor({
             size="sm"
             variant="primary"
             data-testid="replace-all"
-            disabled={findText === "" || findCount === 0}
+            disabled={findText === "" || replaceCount === 0}
             onClick={() => void replaceEverywhere()}
           >
             Replace all
