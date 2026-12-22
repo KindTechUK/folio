@@ -3,7 +3,7 @@
 //! sends transcripts' text, which can be over a megabyte each.
 //!
 //! A transcript's matches are counted as the editor's Find counts them
-//! (`countReplacements` in `core/src/editor.ts`, with Match case and Whole
+//! (`countMatches` in `core/src/editor.ts`, with Match case and Whole
 //! word off): each sentence's words joined by spaces, any case, matches not
 //! overlapping. So the count beside a result is the count Find shows when it
 //! opens.

@@ -331,6 +331,32 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** What `find` matches as `opts` say, literally; `find` is not empty. */
+function findPattern(find: string, opts: ReplaceOptions): RegExp {
+  const escaped = escapeRegExp(find);
+  const pattern = opts.wholeWord ? `\\b${escaped}\\b` : escaped;
+  return new RegExp(pattern, opts.caseSensitive ? "g" : "gi");
+}
+
+/** A sentence's words as find reads them, so a phrase matches across word gaps. */
+function sentenceText(sentence: EditorSentence): string {
+  return sentence.words.map((w) => w.text).join(" ");
+}
+
+/** How many times `find` occurs in the transcript, whether or not it can be replaced. */
+export function countMatches(
+  state: EditorState,
+  find: string,
+  opts: ReplaceOptions = {},
+): number {
+  if (find === "") return 0;
+  const regex = findPattern(find, opts);
+  return state.sentences.reduce(
+    (sum, sentence) => sum + (sentenceText(sentence).match(regex)?.length ?? 0),
+    0,
+  );
+}
+
 /**
  * The sentences a replace-all changes: each one's index, its number of matches and
  * its words after replacing. A replacement that would empty a sentence is skipped.
@@ -343,21 +369,13 @@ function replacements(
 ): Array<{ index: number; matches: number; toks: string[] }> {
   if (find === "") return [];
 
-  const escaped = escapeRegExp(find);
-  const pattern = opts.wholeWord ? `\\b${escaped}\\b` : escaped;
-  const flags = opts.caseSensitive ? "g" : "gi";
-  const regex = new RegExp(pattern, flags);
+  const regex = findPattern(find, opts);
   const replacer = (): string => replace;
 
   const changed: Array<{ index: number; matches: number; toks: string[] }> = [];
   sentences.forEach((sentence, index) => {
-    const joined = sentence.words.map((w) => w.text).join(" ");
-
-    regex.lastIndex = 0;
-    let matches = 0;
-    while (regex.exec(joined) !== null) {
-      matches++;
-    }
+    const joined = sentenceText(sentence);
+    const matches = joined.match(regex)?.length ?? 0;
     if (matches === 0) return;
 
     const toks = tokenize(joined.replace(regex, replacer));
@@ -392,7 +410,10 @@ export function replaceAll(
   return { state: next, count };
 }
 
-/** The `count` that `replaceAll` would return, without building the new state. */
+/**
+ * The `count` that `replaceAll` would return, without building the new state. Less than
+ * `countMatches` when a replacement would empty a sentence.
+ */
 export function countReplacements(
   state: EditorState,
   find: string,

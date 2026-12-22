@@ -19,6 +19,9 @@ interface Microphones {
 /** The option for the system default. Device ids are never empty. */
 const SYSTEM_DEFAULT = "";
 
+/** How often the list is read again, so one plugged in or unplugged shows. */
+const LIST_EVERY_MS = 3000;
+
 /**
  * Which microphone recording uses. Listing them doesn't open one: the
  * microphone stays off until recording starts.
@@ -29,12 +32,28 @@ export default function MicrophoneChoice({ disabled = false }: { disabled?: bool
 
   useEffect(() => {
     let current = true;
-    invoke<Microphones>("list_microphones").then(
-      (found) => current && setMicrophones(found),
-      (e) => current && setError(`Couldn't list the microphones. Details: ${String(e)}`),
-    );
+    let listed = false;
+    let timer: number | undefined;
+    const list = async () => {
+      try {
+        const found = await invoke<Microphones>("list_microphones");
+        if (!current) return;
+        if (!listed) setError(null);
+        listed = true;
+        // The choice is changed only here, so a list asked for before a change
+        // must not put the old one back.
+        setMicrophones((m) => (m ? { ...found, chosen: m.chosen } : found));
+      } catch (e) {
+        if (!current) return;
+        // Once there's a list, keep showing it: the next read may work.
+        if (!listed) setError(`Couldn't list the microphones. Details: ${String(e)}`);
+      }
+      timer = window.setTimeout(() => void list(), LIST_EVERY_MS);
+    };
+    void list();
     return () => {
       current = false;
+      window.clearTimeout(timer);
     };
   }, []);
 

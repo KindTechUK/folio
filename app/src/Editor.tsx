@@ -14,6 +14,7 @@ import {
   reassignSentenceSpeaker,
   groupParagraphs,
   replaceAll,
+  countMatches,
   countReplacements,
   tokenize,
 } from "@core/editor";
@@ -354,13 +355,17 @@ export default function Editor({
     if (cell !== document.activeElement) cell?.focus();
   });
 
-  // Live match count without building the replaced state; the real replace runs on
-  // "Replace all".
+  // Live counts without building the replaced state; the real replace runs on
+  // "Replace all". It never empties a sentence, so it can replace fewer than are found.
   const findOpts = useMemo(
     () => ({ caseSensitive: findCase, wholeWord: findWhole }),
     [findCase, findWhole],
   );
   const findCount = useMemo(
+    () => countMatches(state, findText, findOpts),
+    [state, findText, findOpts],
+  );
+  const replaceCount = useMemo(
     () => countReplacements(state, findText, replaceText, findOpts),
     [state, findText, replaceText, findOpts],
   );
@@ -1011,7 +1016,7 @@ export default function Editor({
             size="sm"
             variant="primary"
             data-testid="replace-all"
-            disabled={findText === "" || findCount === 0}
+            disabled={findText === "" || replaceCount === 0}
             onClick={() =>
               setState(replaceAll(state, findText, replaceText, findOpts).state)
             }
