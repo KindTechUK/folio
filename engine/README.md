@@ -84,8 +84,11 @@ export SHERPA_ONNX_LIB_DIR=/abs/path/to/vendored/sherpa-onnx/lib
 cargo build --offline
 ```
 
-The network-crate gate runs in CI (job `gate` in `.github/workflows/ci.yml`); CI does
-not yet vendor the libs, so CI builds perform the one-time build-time fetch.
+The network-crate gate runs in CI (job `gate` in `.github/workflows/ci.yml`). CI's
+main Rust jobs fetch the pinned archive themselves, check its SHA-256 and set
+`SHERPA_ONNX_LIB_DIR` (`.github/actions/sherpa-onnx-libs`), so their build scripts
+download nothing. `docs/assurance/airplane-mode-verification.md` names those jobs and
+the builds that still fetch.
 
 ### Windows-CPU target
 

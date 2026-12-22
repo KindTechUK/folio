@@ -76,6 +76,11 @@ pub fn run() {
         .invoke_handler(anywhere::main_window_only(tauri::generate_handler![
             settings::get_settings,
             settings::set_settings,
+            vocab::get_vocabulary,
+            vocab::add_vocabulary_fix,
+            vocab::remove_vocabulary_fix,
+            vocab::import_vocabulary,
+            vocab::export_vocabulary,
             settings::choose_shortcut,
             commands::transcribe,
             commands::debug_asr_model_override,

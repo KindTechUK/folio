@@ -20,6 +20,7 @@ import type { AudioProblem } from "./Editor";
 import Models, { selectAsrModel } from "./Models";
 import type { PackStatus } from "./Models";
 import Library from "./Library";
+import Vocabulary from "./Vocabulary";
 import Record from "./Record";
 import { ImportEstimate, UNCHECKED } from "./Device";
 import type { DeviceProfile } from "./Device";
@@ -34,8 +35,9 @@ import {
 import type { Continuing, RecordedTranscript } from "./continued";
 import { clockTime, mmss, recordingLabel } from "./format";
 import QuitDialog from "./QuitDialog";
-import SpeakerOptions, { requestedSpeakers } from "./SpeakerOptions";
+import SpeakerBar, { requestedSpeakers } from "./SpeakerBar";
 import Sidebar from "./Sidebar";
+import Tabs, { VIEW_TABS } from "./Tabs";
 import TitleBar from "./TitleBar";
 import type { View } from "./Sidebar";
 import { Banner, Button } from "./ui";
@@ -68,6 +70,11 @@ const HEADINGS: Record<View, { title: string; subtitle: string }> = {
   models: {
     title: "Models & settings",
     subtitle: "Folio's speech model turns speech into text on this computer.",
+  },
+  vocabulary: {
+    title: "Vocabulary",
+    subtitle:
+      "Folio fixes these in every new transcript, after it transcribes. It can’t be taught a name in advance, so each fix says how Folio hears a word and how to write it. Transcripts you already have don’t change.",
   },
 };
 
@@ -112,6 +119,30 @@ const SAVE_LABELS: Record<SaveStatus, string> = {
   error:
     "Local save failed. Your edits are still on screen, and Folio tries again after your next edit.",
 };
+
+// The header's badge: the failure's own line says the rest.
+const BADGE_LABELS: Record<SaveStatus, string> = { ...SAVE_LABELS, error: "Not saved" };
+
+// `at`: when this window last saved the open transcript. `data-widest` is the
+// badge's widest routine state, which theme.css keeps room for, so the header's
+// buttons stay put as autosave comes and goes.
+function SaveBadge({ status, at }: { status: SaveStatus; at: string | null }) {
+  return (
+    <span
+      className={`save-badge save-badge-${status}`}
+      data-testid="save-status"
+      data-widest={`${SAVE_LABELS.saved} · 00:00`}
+    >
+      <span className="save-badge-label">
+        {status === "saved" && <CheckIcon />}
+        <span>
+          {BADGE_LABELS[status]}
+          {status === "saved" && at && <span className="tabular"> · {clockTime(at)}</span>}
+        </span>
+      </span>
+    </span>
+  );
+}
 
 // What screen readers hear about saving: only a failure, and the first save
 // that works after one. Routine saves stay quiet. A component of its own, so
@@ -236,6 +267,8 @@ export default function App() {
   // Where the recording has got to, for the quit dialog.
   const recordingRef = useRef({ active: false, finishing: false, elapsedS: 0 });
   const mainRef = useRef<HTMLElement>(null);
+  // The page's title: a transcript's name, or the page's own heading.
+  const headingRef = useRef<HTMLHeadingElement>(null);
   // What the Record page is asked to do from outside it.
   const [recordRequest, setRecordRequest] = useState<RecordRequest | null>(null);
   const requestIdRef = useRef(0);
@@ -260,6 +293,10 @@ export default function App() {
   const [modelsChecked, setModelsChecked] = useState(false);
   const asrModel = debugAsrModel ?? installedAsrModel;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  // When a transcript was last saved from this window, for the header's badge.
+  // Set anew after each successful write, so the autosave effect re-checks the
+  // screen against disk (an undo can land while a write is in flight).
+  const [savedAt, setSavedAt] = useState<{ id: string; at: string } | null>(null);
   // Metadata for the currently loaded library session (null = unsaved/none).
   // Drives debounced auto-save and ties a loaded transcript to its saved entry.
   const [currentSessionMeta, setSessionMetaState] = useState<OpenSessionMeta | null>(null);
@@ -273,9 +310,6 @@ export default function App() {
   // The last snapshot written to disk, and the one on screen now (async saves
   // read it to decide whether they are still the latest).
   const savedStateRef = useRef<EditorState | null>(null);
-  // Bumped after each successful write so the autosave effect re-checks the
-  // screen against disk (an undo can land while a write is in flight).
-  const [saveCount, setSaveCount] = useState(0);
   const stateRef = useRef<EditorState | null>(null);
   stateRef.current = state;
   // The open transcript's private notes, saved alongside it (undo doesn't cover them).
@@ -406,6 +440,12 @@ export default function App() {
     if (view === "transcribe" && mainRef.current) mainRef.current.scrollTop = 0;
   }, [view, currentSessionMeta?.id]);
 
+  // The page that held the focus has gone: start from the transcript's title.
+  const openedId = view === "transcribe" && state !== null ? currentSessionMeta?.id : undefined;
+  useEffect(() => {
+    if (openedId) headingRef.current?.focus({ preventScroll: true });
+  }, [openedId]);
+
   // Folio is being quit while it records (Quit in its icon's menu, ⌘Q, Quit
   // in the Dock): the backend holds it open, so ask.
   useEffect(() => {
@@ -534,12 +574,13 @@ export default function App() {
         return true;
       }
       setSaveStatus("saving");
+      const updatedAt = new Date().toISOString();
       try {
         await invoke("save_session", {
           session: buildSession({
             id: live.id,
             createdAt: live.createdAt,
-            updatedAt: new Date().toISOString(),
+            updatedAt,
             audioPath: live.audioPath,
             diarized: live.diarized,
             state: snapshot,
@@ -557,7 +598,7 @@ export default function App() {
             // leftover file is removed with the recording.
             await invoke("forget_recording_notes", { audioPath: meta.audioPath }).catch(() => {});
           }
-          setSaveCount((n) => n + 1);
+          setSavedAt({ id: meta.id, at: updatedAt });
         }
         return true;
       } catch {
@@ -606,7 +647,7 @@ export default function App() {
     const meta = currentSessionMeta;
     const timer = setTimeout(() => void persist(meta, state, notes), 800);
     return () => clearTimeout(timer);
-  }, [state, notes, currentSessionMeta, saveCount]);
+  }, [state, notes, currentSessionMeta, savedAt]);
 
   // Open a saved session from the Library: load its JSON, restore the editor
   // and audio, and switch to the review view. When the recording can't be
@@ -1194,19 +1235,18 @@ export default function App() {
         {reviewing ? (
           <header className="draft-header">
             <div style={{ minWidth: 0 }}>
-              <h1 title={transcriptTitle}>{transcriptTitle}</h1>
-              <div className="draft-meta">
-                <span>Draft transcript</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  data-testid="save-status"
-                  className={saveStatus === "error" ? "save-error" : undefined}
-                >
-                  {SAVE_LABELS[saveStatus]}
-                </span>
-              </div>
+              <h1 ref={headingRef} tabIndex={-1} title={transcriptTitle}>
+                {transcriptTitle}
+              </h1>
+              <div className="draft-meta">Draft transcript</div>
             </div>
+            {/* The save badge leads the header's actions, where you look before
+                leaving, and wraps with them. */}
             <div className="draft-header-actions">
+              <SaveBadge
+                status={saveStatus}
+                at={savedAt && savedAt.id === currentSessionMeta?.id ? savedAt.at : null}
+              />
               {currentSessionMeta?.ownRecording && !audioProblem && (
                 <Button onClick={() => void recordMore()}>
                   <MicrophoneIcon /> Record more
@@ -1221,10 +1261,19 @@ export default function App() {
                 Delete transcript and audio
               </Button>
             </div>
+            {/* A failure says what happens next on a line of its own, under the
+                title and actions. Screen readers hear it from SaveAnnouncer. */}
+            {saveStatus === "error" && (
+              <p className="save-error" data-testid="save-error">
+                {SAVE_LABELS.error}
+              </p>
+            )}
           </header>
         ) : (
           <header className="page-header">
-            <h1>{heading.title}</h1>
+            <h1 ref={headingRef} tabIndex={-1}>
+              {heading.title}
+            </h1>
             <p>{heading.subtitle}</p>
           </header>
         )}
@@ -1254,6 +1303,7 @@ export default function App() {
           onOpen={(r) => void recoverRecording(r)}
           onContinue={(r) => void continueInterrupted(r)}
           onDelete={(r) => void deleteInterrupted(r)}
+          onNoneLeft={() => headingRef.current?.focus()}
         />
 
         <div className="page-content">
@@ -1351,9 +1401,10 @@ export default function App() {
                     </div>
                   )}
 
-                  <SpeakerOptions
-                    detectSpeakers={detectSpeakers}
-                    onDetectSpeakers={setDetectSpeakers}
+                  <SpeakerBar
+                    when="transcribe"
+                    labelSpeakers={detectSpeakers}
+                    onLabelSpeakers={setDetectSpeakers}
                     speakerCount={speakerCount}
                     onSpeakerCount={setSpeakerCount}
                   />
@@ -1435,33 +1486,14 @@ export default function App() {
                       {transcriptNote}
                     </Banner>
                   )}
-                  <div
-                    className="recording-tabs"
-                    role="tablist"
-                    aria-label="Transcript view"
+                  <Tabs
+                    label="Transcript view"
+                    idPrefix="review-"
+                    tabs={VIEW_TABS}
+                    selected={reviewTab}
+                    onSelect={setReviewTab}
                     style={{ marginTop: "var(--space-3)" }}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      id="review-tab-transcript"
-                      aria-selected={reviewTab === "transcript"}
-                      aria-controls="review-panel-transcript"
-                      onClick={() => setReviewTab("transcript")}
-                    >
-                      Transcript
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      id="review-tab-notes"
-                      aria-selected={reviewTab === "notes"}
-                      aria-controls="review-panel-notes"
-                      onClick={() => setReviewTab("notes")}
-                    >
-                      Your notes
-                    </button>
-                  </div>
+                  />
                   <div
                     className="notes-panel review-notes"
                     role="tabpanel"
@@ -1502,6 +1534,17 @@ export default function App() {
                       canRedo={history ? canRedo(history) : false}
                       openFind={openFind}
                       onFindOpened={() => setOpenFind(null)}
+                      onAddFix={async (heard, written) => {
+                        await invoke("add_vocabulary_fix", {
+                          heard,
+                          written,
+                          source: `Find & replace in “${transcriptTitle}”`,
+                        });
+                      }}
+                      onRemoveFix={async (heard) => {
+                        await invoke("remove_vocabulary_fix", { heard });
+                      }}
+                      onOpenVocabulary={() => navigate("vocabulary")}
                     />
                   </div>
                 </>
@@ -1542,6 +1585,8 @@ export default function App() {
               openSessionId={currentSessionMeta?.id ?? null}
               onRecordingsDeleted={() => setLibrarySaves((n) => n + 1)}
             />
+          ) : view === "vocabulary" ? (
+            <Vocabulary />
           ) : (
             <Library
               onOpen={(id, found) => void openSession(id, null, found)}
@@ -1567,6 +1612,24 @@ export default function App() {
       />
     )}
     </>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 8.5l3.2 3L13 4.5" />
+    </svg>
   );
 }
 

@@ -60,7 +60,7 @@ export default function RecordFromAnywhere() {
   const [settings, setSettingsState] = useState<SettingsView | null>(null);
   // The settings as last saved, and the change being saved now.
   const latest = useRef<SettingsView | null>(null);
-  const saving = useRef<Promise<void>>(Promise.resolve());
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const setSettings = (view: SettingsView) => {
     latest.current = view;
     setSettingsState(view);
@@ -69,7 +69,11 @@ export default function RecordFromAnywhere() {
   // Waiting for the keys of a new shortcut.
   const [choosing, setChoosing] = useState(false);
   const [unusable, setUnusable] = useState(false);
+  // Said once a new shortcut is in force.
+  const [changedTo, setChangedTo] = useState("");
   const windows = isWindows();
+  // How a screen reader should say it: words on a Mac, where the symbols are easy to mix up.
+  const spoken = (shortcut: string) => (windows ? shortcutText(shortcut) : macShortcutName(shortcut));
 
   useEffect(() => {
     let left = false;
@@ -86,18 +90,26 @@ export default function RecordFromAnywhere() {
     };
   }, []);
 
-  /** One change at a time, each on top of the last, so a quick second one keeps the first. */
-  function change(changed: Partial<Settings>) {
+  /**
+   * One change at a time, each on top of the last, so a quick second one keeps
+   * the first. Resolves to whether it was saved.
+   */
+  function change(changed: Partial<Settings>): Promise<boolean> {
     setError("");
-    saving.current = saving.current.then(async () => {
-      if (!latest.current) return;
+    setChangedTo("");
+    const saved: Promise<boolean> = saving.current.then(async () => {
+      if (!latest.current) return false;
       const { shortcutTaken: _, ...current } = latest.current;
       try {
         setSettings(await invoke<SettingsView>("set_settings", { settings: { ...current, ...changed } }));
+        return true;
       } catch (e) {
         setError(String(e));
+        return false;
       }
     });
+    saving.current = saved;
+    return saved;
   }
 
   useEffect(() => {
@@ -118,7 +130,14 @@ export default function RecordFromAnywhere() {
       setUnusable(shortcut === null);
       if (shortcut && shortcut !== "incomplete") {
         stop();
-        void change({ shortcut });
+        void change({ shortcut }).then((saved) => {
+          // Not when another app has them (the note below says so), even keys
+          // that were already the shortcut, nor when it couldn't be saved.
+          const now = latest.current;
+          if (saved && now?.shortcut === shortcut && !now.shortcutTaken) {
+            setChangedTo(`Shortcut is now ${spoken(shortcut)}`);
+          }
+        });
       }
     };
     window.addEventListener("keydown", press, true);
@@ -161,7 +180,7 @@ export default function RecordFromAnywhere() {
           {choosing ? (
             <span role="status">Press the new keys…</span>
           ) : (
-            <span aria-label={windows ? shortcutText(settings.shortcut) : macShortcutName(settings.shortcut)}>
+            <span>
               {shortcutKeys(settings.shortcut).map((key, i) => (
                 <span key={key}>
                   {i > 0 && (windows ? " + " : " ")}
@@ -187,9 +206,13 @@ export default function RecordFromAnywhere() {
         )}
         {!choosing && settings.shortcutTaken && (
           <span className="anywhere-problem" role="alert">
-            Another app already uses {shortcutText(settings.shortcutTaken)}
+            Another app already uses {spoken(settings.shortcutTaken)}. Choose other keys with
+            Change…
           </span>
         )}
+        <span className="sr-only" role="status">
+          {changedTo}
+        </span>
         <span className="anywhere-note">
           {windows
             ? "Works in any app while Folio is running. If another app already uses it, Folio says so here."

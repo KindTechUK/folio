@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SearchHit, SessionMeta } from "./session";
 
 const invokeMock = vi.fn();
@@ -100,6 +100,76 @@ describe("Library", () => {
 
     fireEvent.click(screen.getByTestId("open-transcript-2"));
     expect(onOpen).toHaveBeenCalledWith("transcript-2", { text: "deposit", notesOnly: false });
+  });
+
+  it("asks in the row before removing, with the focus on Keep", async () => {
+    const onRemove = vi.fn(async () => {});
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-1"));
+    const keep = screen.getByRole("button", { name: "Keep" });
+    expect(keep).toHaveFocus();
+
+    fireEvent.click(keep);
+    expect(onRemove).not.toHaveBeenCalled();
+    expect(screen.getByTestId("delete-transcript-1")).toHaveFocus();
+  });
+
+  it("removes on Remove, says so, and puts the focus on the next transcript", async () => {
+    const onRemove = vi.fn(async () => {
+      invokeMock.mockResolvedValue([sessions[1]]);
+    });
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-1"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(screen.queryByText("client-interview.m4a")).not.toBeInTheDocument());
+    expect(onRemove).toHaveBeenCalledWith("transcript-1");
+    expect(screen.getByTestId("open-transcript-2")).toHaveFocus();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Removed client-interview.m4a. Its recording is still on this computer.",
+    );
+  });
+
+  it("doesn't promise a missing recording is still on this computer", async () => {
+    const onRemove = vi.fn(async () => {
+      invokeMock.mockResolvedValue([sessions[0]]);
+    });
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-2"));
+    expect(screen.getByRole("group", { name: "Confirm remove" })).toHaveTextContent(
+      "Remove this transcript? Its recording is missing, so this is the only copy of what was said.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(screen.queryByText("witness-statement.wav")).not.toBeInTheDocument());
+    expect(screen.getByRole("status")).toHaveTextContent(/^Removed witness-statement\.wav\.$/);
+  });
+
+  it("says the list couldn't be loaded when it fails after a removal", async () => {
+    const onRemove = vi.fn(async () => {
+      invokeMock.mockRejectedValue("disk unavailable");
+    });
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={onRemove} />);
+
+    fireEvent.click(await screen.findByTestId("delete-transcript-1"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith("transcript-1"));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Couldn't load your transcripts. Select Refresh list to try again. Details: disk unavailable",
+      ),
+    );
+  });
+
+  it("keeps its status in the accessibility tree while it is empty, so a new message is read out", async () => {
+    render(<Library onOpen={() => {}} onImport={() => {}} onRemove={async () => {}} />);
+    await screen.findByText("client-interview.m4a");
+
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("starts the import flow from the primary action", async () => {

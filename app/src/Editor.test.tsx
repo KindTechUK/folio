@@ -36,6 +36,36 @@ const FIXTURE: Transcript = {
   ],
 };
 
+// SPEAKER_00 says two sentences in one turn, then SPEAKER_01 answers.
+const TURN: Transcript = {
+  segments: [
+    {
+      start: 0,
+      end: 3,
+      text: "The witness arrived. She sat down.",
+      speaker: "SPEAKER_00",
+      words: [
+        { word: "The", start: 0, end: 0.4, speaker: "SPEAKER_00" },
+        { word: "witness", start: 0.4, end: 1, speaker: "SPEAKER_00" },
+        { word: "arrived.", start: 1, end: 1.6, speaker: "SPEAKER_00" },
+        { word: "She", start: 1.6, end: 2, speaker: "SPEAKER_00" },
+        { word: "sat", start: 2, end: 2.4, speaker: "SPEAKER_00" },
+        { word: "down.", start: 2.4, end: 3, speaker: "SPEAKER_00" },
+      ],
+    },
+    {
+      start: 3,
+      end: 4,
+      text: "I object.",
+      speaker: "SPEAKER_01",
+      words: [
+        { word: "I", start: 3, end: 3.3, speaker: "SPEAKER_01" },
+        { word: "object.", start: 3.3, end: 4, speaker: "SPEAKER_01" },
+      ],
+    },
+  ],
+};
+
 // Three paragraphs, a second's pause between each. The middle one holds two sentences.
 const w = (word: string, start: number, end: number) => ({ word, start, end });
 const PARAS: Transcript = {
@@ -123,11 +153,13 @@ function Harness({
   diarized = true,
   transcript = FIXTURE,
   audioSrc,
+  onAddFix,
 }: {
   onState: (s: EditorState) => void;
   diarized?: boolean;
   transcript?: Transcript;
   audioSrc?: string;
+  onAddFix?: (heard: string, written: string) => Promise<void>;
 }) {
   const [history, setHistory] = useState(() => initHistory(loadTranscript(transcript)));
   const state = history.present;
@@ -143,6 +175,7 @@ function Harness({
       }}
       onUndo={() => setHistory(undo)}
       canUndo={canUndo(history)}
+      onAddFix={onAddFix}
     />
   );
 }
@@ -449,6 +482,126 @@ describe("Editor (jsdom)", () => {
 
     fireEvent.change(find, { target: { value: "the" } });
     expect(screen.getByRole("status")).toHaveTextContent("2 matches");
+  });
+
+  it("find & replace: “Also fix in future transcripts” saves the pair with Replace all, then unticks", async () => {
+    const t: Transcript = {
+      segments: [
+        {
+          start: 0,
+          end: 3,
+          text: "Thanks, Ms Ocafor. Ocafor signed.",
+          words: [
+            { word: "Thanks,", start: 0, end: 0.5 },
+            { word: "Ms", start: 0.5, end: 0.8 },
+            { word: "Ocafor.", start: 0.8, end: 1.5 },
+            { word: "Ocafor", start: 1.5, end: 2.2 },
+            { word: "signed.", start: 2.2, end: 3 },
+          ],
+        },
+      ],
+    };
+    const onAddFix = vi.fn().mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} transcript={t} onAddFix={onAddFix} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    expect(box).not.toBeChecked();
+    expect(box).toBeDisabled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), {
+      target: { value: "Ocafor" },
+    });
+    expect(box).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Okafor" },
+    });
+    expect(box).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
+
+    fireEvent.click(box);
+    fireEvent.click(screen.getByTestId("replace-all"));
+
+    expect(onAddFix).toHaveBeenCalledTimes(1);
+    expect(onAddFix).toHaveBeenCalledWith("Ocafor", "Okafor");
+    expect(
+      await screen.findByText("Replaced 2. Added “Ocafor → Okafor” to your vocabulary."),
+    ).toBeInTheDocument();
+    expect(box).not.toBeChecked();
+  });
+
+  it("find & replace: a fix written with a full stop is reported without a second one", async () => {
+    render(<Harness onState={capture} diarized={false} onAddFix={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), { target: { value: "witness" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Witness." },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Also fix in future transcripts" }));
+    fireEvent.click(screen.getByTestId("replace-all"));
+
+    expect(
+      await screen.findByText("Replaced 1. Added “witness → Witness.” to your vocabulary."),
+    ).toBeInTheDocument();
+  });
+
+  it("find & replace: clearing a field unticks “Also fix in future transcripts” for good", async () => {
+    const onAddFix = vi.fn().mockResolvedValue(undefined);
+    render(<Harness onState={capture} diarized={false} onAddFix={onAddFix} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    const find = screen.getByRole("textbox", { name: "Find" });
+    const replace = screen.getByRole("textbox", { name: "Replace with" });
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    fireEvent.change(find, { target: { value: "witness" } });
+    fireEvent.change(replace, { target: { value: "Witness" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Whole word" }));
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+
+    fireEvent.change(replace, { target: { value: "" } });
+    expect(box).not.toBeChecked();
+    fireEvent.change(replace, { target: { value: "witnesses" } });
+    expect(box).not.toBeChecked();
+
+    fireEvent.click(screen.getByTestId("replace-all"));
+    expect(await screen.findByText("Replaced 1 in this transcript.")).toBeInTheDocument();
+    expect(onAddFix).not.toHaveBeenCalled();
+  });
+
+  it("find & replace: “Also fix in future transcripts” needs Whole word on and Match case off, as new transcripts match that way", () => {
+    render(<Harness onState={capture} diarized={false} onAddFix={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.click(screen.getByTestId("toggle-find"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find" }), { target: { value: "witness" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "Witness" },
+    });
+    const box = screen.getByRole("checkbox", { name: "Also fix in future transcripts" });
+    const whole = screen.getByRole("checkbox", { name: "Whole word" });
+    const matchCase = screen.getByRole("checkbox", { name: "Match case" });
+    expect(box).toBeDisabled();
+    expect(box).toHaveAccessibleDescription(
+      "New transcripts match whole words and ignore capitals, so to save this pair, turn on Whole word.",
+    );
+
+    fireEvent.click(whole);
+    expect(box).toBeEnabled();
+    expect(box).toHaveAccessibleDescription(
+      "Adds “witness → Witness” to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals.",
+    );
+
+    fireEvent.click(box);
+    fireEvent.click(matchCase);
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(
+      "New transcripts match whole words and ignore capitals, so to save this pair, turn off Match case.",
+    );
+
+    fireEvent.click(matchCase);
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
   });
 
   it("the playback slider says its position as minutes and seconds", async () => {
@@ -780,6 +933,24 @@ describe("Editor speaker labels", () => {
     vi.restoreAllMocks();
   });
 
+  it("gives speakers their colours in order: blue first, then ochre", () => {
+    render(<Harness onState={capture} />);
+
+    expect(screen.getByRole("button", { name: "SPEAKER_00" })).toHaveStyle({
+      backgroundColor: "#2B5C9E",
+    });
+    expect(screen.getByRole("button", { name: "SPEAKER_01" })).toHaveStyle({
+      backgroundColor: "#8A6300",
+    });
+  });
+
+  it("names a turn's later sentence after its speaker, with no ditto mark", () => {
+    render(<Harness onState={capture} transcript={TURN} />);
+
+    expect(screen.getAllByRole("button", { name: "SPEAKER_00" })).toHaveLength(2);
+    expect(screen.queryByText("″")).toBeNull();
+  });
+
   it("the speaker menu gives one sentence to another speaker and says so", () => {
     vi.useFakeTimers();
     render(<Harness onState={capture} />);
@@ -910,5 +1081,22 @@ describe("Editor speaker labels", () => {
     aSecondLater();
     expect(announced()).toBe("Renamed to Counsel");
     expect(document.activeElement).toBe(within(rows[0]!).getByRole("button", { name: "Counsel" }));
+  });
+});
+
+describe("Export", () => {
+  it("opens on Word document, moves with the arrow keys, and closes back to Export", () => {
+    render(<Editor state={loadTranscript(PARAS)} setState={() => {}} />);
+    const exportButton = screen.getByRole("button", { name: "Export" });
+
+    fireEvent.click(exportButton);
+    expect(screen.getByRole("menuitem", { name: "Word document (.docx)" })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(screen.getByRole("menuitem", { name: "Plain text (.txt)" })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(exportButton).toHaveFocus();
   });
 });

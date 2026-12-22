@@ -31,6 +31,7 @@
   /* Semantic */
   --privacy: #2f6b4f;        /* quiet, confident green — the trust signal */
   --privacy-soft: #e8f1ec;
+  --privacy-border: #b9d5c5;
   --warning: #8a5f00;        /* amber — reserved for genuine warnings only */
   --warning-soft: #fdf3df;
   --warning-border: #d8a64a;
@@ -662,6 +663,7 @@ td {
 
 .page-header p {
   margin: var(--space-2) 0 0;
+  max-width: 72ch;
   color: var(--slate-500);
 }
 
@@ -694,17 +696,12 @@ td {
   flex: 1 1 360px;
 }
 
-.draft-meta {
-  white-space: nowrap;
-}
-
 .draft-header h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.draft-meta,
 .draft-header-actions {
   display: flex;
   align-items: center;
@@ -730,13 +727,61 @@ td {
   margin-top: 3px;
   color: var(--slate-500);
   font-size: var(--text-xs);
+  white-space: nowrap;
 }
 
-.save-error {
-  color: var(--danger);
+/* As wide as its widest routine state, under an invisible copy of it, so the
+   header's buttons don't wrap and unwrap as each autosave comes and goes. */
+.save-badge {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--slate-200);
+  border-radius: 999px;
+  background: var(--slate-100);
+  color: var(--slate-600);
+  font-size: var(--text-sm);
   font-weight: 600;
-  /* The failure says what to do next, so it may wrap. */
-  white-space: normal;
+  white-space: nowrap;
+}
+
+.save-badge-label {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The check and its gap, then the widest label (App.tsx's SaveBadge). */
+.save-badge::after {
+  content: attr(data-widest);
+  grid-area: 1 / 1;
+  padding-left: 20px;
+  font-variant-numeric: tabular-nums;
+  visibility: hidden;
+}
+
+.save-badge-saved {
+  border-color: var(--privacy-border);
+  background: var(--privacy-soft);
+  color: var(--privacy);
+}
+
+.save-badge-error {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Under the title and actions, the header's full width. */
+.save-error {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .transcript-library {
@@ -809,6 +854,28 @@ td {
 
 .transcript-list tbody tr:hover {
   background: var(--slate-50);
+}
+
+.library-actions {
+  display: flex;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+/* Remove's question, in place of the row's buttons: the words above, the
+   choices under them, so the column keeps its width. */
+.library-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 300px;
+  font-size: var(--text-sm);
+  color: var(--slate-700);
+}
+
+.library-confirm > span {
+  flex-basis: 100%;
 }
 
 .transcript-library {
@@ -1595,32 +1662,92 @@ td {
   padding-top: 2px;
 }
 
-/* The speaker's name where their turn starts; white on its colour. */
-.spk {
-  max-width: 100%;
+/* Full height, so a turn's rail reaches the next row however its text wraps. */
+.speaker-row .grid-speaker {
+  align-self: stretch;
+}
+
+/* A sentence that isn't the last of its turn: no line under it. */
+.speaker-row.in-turn {
+  border-bottom-color: transparent;
+}
+
+/* A turn's rail, in the speaker's colour: from under the chip, through the
+   row padding into the next row, to the turn's last sentence. A border, not a
+   background, so High Contrast keeps it as a line. */
+.spk-rail {
+  position: absolute;
+  top: calc(-1 * var(--space-2) - 1px);
+  bottom: calc(-1 * var(--space-2) - 1px);
+  left: 9px;
+  border-left: 3px solid var(--slate-500);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.spk-rail-start {
+  top: 30px;
+}
+
+.spk-rail-end {
+  bottom: auto;
+  height: calc(var(--space-2) + 1px + 22px);
+}
+
+/* The chip and its menu, laid over the rail. The cell runs the row's full
+   height, so the menu is placed from here to open under the chip. */
+.spk-anchor {
+  position: relative;
+}
+
+/* A speaker's name: as a chip where their turn starts, or beside the rail. */
+.spk,
+.spk-cont {
   min-height: 24px;
   overflow: hidden;
-  padding: 2px 10px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 6px;
-  color: #fff;
   cursor: pointer;
   font: inherit;
-  font-size: var(--text-sm);
-  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The same speaker again: a quiet mark, named for screen readers. */
-.spk-same {
-  background: transparent;
-  color: var(--slate-500);
-  font-weight: 400;
+/* The speaker's name where their turn starts; white on its colour. The
+   transparent border shows as an outline in High Contrast, which drops the
+   colour. */
+.spk {
+  max-width: 100%;
+  padding: 1px 9px;
+  color: #fff;
+  font-size: var(--text-sm);
+  font-weight: 700;
 }
 
-.spk-same:hover {
-  background: var(--slate-100);
+/* A speaker Folio couldn't tell: outlined, not a colour of its own. */
+.spk-unknown {
+  background: transparent;
+  color: var(--slate-700);
+  border: 1px dashed var(--slate-500);
+}
+
+/* A turn's later sentence: its speaker's name beside the rail, shown when the
+   row is pointed at or focused (screen readers always hear it). */
+.spk-cont {
+  max-width: calc(100% - 18px);
+  margin-left: 18px;
+  padding: 1px 8px;
+  background: transparent;
+  color: var(--slate-600);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  opacity: 0;
+}
+
+.grid-row:hover .spk-cont,
+.grid-row:focus-within .spk-cont,
+.spk-cont[aria-expanded="true"] {
+  opacity: 1;
 }
 
 .speaker-rename {
@@ -1726,6 +1853,70 @@ td {
   color: var(--slate-600);
 }
 
+/* "Also fix in future transcripts", and what the last Replace all did. */
+.find-more {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+}
+
+.find-future {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--slate-100);
+}
+
+.find-future-label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.find-future-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.find-future-hint {
+  padding-left: 24px;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
+.find-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--privacy-soft);
+  color: var(--privacy);
+  font-size: var(--text-sm);
+}
+
+.find-done--bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.find-done-action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Windows High Contrast: system colours replace ours. Keep the playing word
    marked, and keep boxes outlined. */
 @media (forced-colors: active) {
@@ -1739,6 +1930,29 @@ td {
   .chip,
   .join-chip {
     border-color: CanvasText;
+  }
+
+  /* Windows drops background colours here, which would leave the input level
+     empty: give it an edge and draw its fill. The edge tab's bars are below,
+     after their own rules. */
+  .level-meter {
+    border: 1px solid CanvasText;
+  }
+
+  .level-meter > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  /* The pair of tabs is otherwise bare text, and the selected one is told
+     apart only by its background. Focus draws its own ring, outside. */
+  .recording-tabs {
+    border: 1px solid ButtonText;
+  }
+
+  .recording-tabs > button[aria-selected="true"]:not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 
@@ -1995,6 +2209,137 @@ td {
   display: block;
   margin-top: var(--space-1);
   font-weight: 600;
+}
+
+/* Vocabulary: the add form, your fixes, and your organisation's. */
+.vocab-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 820px;
+}
+
+.vocab-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.vocab-files .vocab-note {
+  flex: 1 1 260px;
+}
+
+.vocab-card {
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-lg);
+}
+
+.vocab-card h2 {
+  margin: 0;
+  padding: 14px 20px 6px;
+  font-size: var(--text-lg);
+}
+
+.vocab-count {
+  color: var(--slate-600);
+  font-size: var(--text-base);
+  font-weight: 400;
+}
+
+.vocab-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+}
+
+.vocab-add h2 {
+  padding: 0;
+}
+
+.vocab-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+}
+
+.vocab-field {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--slate-700);
+  font-size: var(--text-sm);
+}
+
+.vocab-field input {
+  padding: 7px 10px;
+  font-size: var(--text-base);
+}
+
+.vocab-note {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--privacy);
+  font-size: var(--text-sm);
+}
+
+.vocab-note--bad {
+  color: var(--danger);
+}
+
+.vocab-card-text,
+.vocab-empty {
+  margin: 0;
+  padding: 0 20px 10px;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
+.vocab-empty {
+  padding-bottom: 16px;
+  color: var(--slate-600);
+}
+
+.vocab-scroll {
+  overflow-x: auto;
+}
+
+.vocab-table th,
+.vocab-table td {
+  padding: 10px 16px;
+  vertical-align: top;
+}
+
+/* Row headers get the border every td has. */
+.vocab-table tbody th {
+  border-bottom: 1px solid var(--slate-100);
+}
+
+.vocab-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.vocab-table tbody th {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.vocab-heard {
+  color: var(--slate-600);
+  font-size: 14px;
+}
+
+.vocab-source {
+  color: var(--slate-600);
+}
+
+.vocab-remove {
+  color: var(--danger);
 }
 
 /* Models & settings: the speech model and speaker labels cards, above the
@@ -2703,6 +3048,25 @@ td {
 .indicator-text {
   color: var(--slate-700);
   font-size: var(--text-sm);
+}
+
+/* High Contrast drops background colours, which would leave the level and
+   saving bars empty and the › button bare: give each an edge, and draw the
+   bars' fill. After the rules above, which it overrides. */
+@media (forced-colors: active) {
+  .indicator-bar {
+    border: 1px solid CanvasText;
+  }
+
+  .indicator-bar > div,
+  .indicator-bar.saving > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .indicator-hide {
+    border: 1px solid ButtonText;
+  }
 }
 
 /* Windows: rounded, with room for its shadow in a see-through window. */
