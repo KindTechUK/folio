@@ -663,6 +663,7 @@ td {
 
 .page-header p {
   margin: var(--space-2) 0 0;
+  max-width: 72ch;
   color: var(--slate-500);
 }
 
@@ -815,6 +816,28 @@ td {
 
 .transcript-list tbody tr:hover {
   background: var(--slate-50);
+}
+
+.library-actions {
+  display: flex;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+/* Remove's question, in place of the row's buttons: the words above, the
+   choices under them, so the column keeps its width. */
+.library-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 300px;
+  font-size: var(--text-sm);
+  color: var(--slate-700);
+}
+
+.library-confirm > span {
+  flex-basis: 100%;
 }
 
 .transcript-library {
@@ -1756,6 +1779,70 @@ td {
   color: var(--slate-600);
 }
 
+/* "Also fix in future transcripts", and what the last Replace all did. */
+.find-more {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+}
+
+.find-future {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--slate-100);
+}
+
+.find-future-label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.find-future-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.find-future-hint {
+  padding-left: 24px;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
+.find-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--privacy-soft);
+  color: var(--privacy);
+  font-size: var(--text-sm);
+}
+
+.find-done--bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.find-done-action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Windows High Contrast: system colours replace ours. Keep the playing word
    marked, and keep boxes outlined. */
 @media (forced-colors: active) {
@@ -1769,6 +1856,29 @@ td {
   .chip,
   .join-chip {
     border-color: CanvasText;
+  }
+
+  /* Windows drops background colours here, which would leave the input level
+     empty: give it an edge and draw its fill. The edge tab's bars are below,
+     after their own rules. */
+  .level-meter {
+    border: 1px solid CanvasText;
+  }
+
+  .level-meter > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  /* The pair of tabs is otherwise bare text, and the selected one is told
+     apart only by its background. Focus draws its own ring, outside. */
+  .recording-tabs {
+    border: 1px solid ButtonText;
+  }
+
+  .recording-tabs > button[aria-selected="true"]:not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 
@@ -2025,6 +2135,137 @@ td {
   display: block;
   margin-top: var(--space-1);
   font-weight: 600;
+}
+
+/* Vocabulary: the add form, your fixes, and your organisation's. */
+.vocab-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 820px;
+}
+
+.vocab-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.vocab-files .vocab-note {
+  flex: 1 1 260px;
+}
+
+.vocab-card {
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-lg);
+}
+
+.vocab-card h2 {
+  margin: 0;
+  padding: 14px 20px 6px;
+  font-size: var(--text-lg);
+}
+
+.vocab-count {
+  color: var(--slate-600);
+  font-size: var(--text-base);
+  font-weight: 400;
+}
+
+.vocab-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+}
+
+.vocab-add h2 {
+  padding: 0;
+}
+
+.vocab-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+}
+
+.vocab-field {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--slate-700);
+  font-size: var(--text-sm);
+}
+
+.vocab-field input {
+  padding: 7px 10px;
+  font-size: var(--text-base);
+}
+
+.vocab-note {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--privacy);
+  font-size: var(--text-sm);
+}
+
+.vocab-note--bad {
+  color: var(--danger);
+}
+
+.vocab-card-text,
+.vocab-empty {
+  margin: 0;
+  padding: 0 20px 10px;
+  color: var(--slate-500);
+  font-size: var(--text-sm);
+}
+
+.vocab-empty {
+  padding-bottom: 16px;
+  color: var(--slate-600);
+}
+
+.vocab-scroll {
+  overflow-x: auto;
+}
+
+.vocab-table th,
+.vocab-table td {
+  padding: 10px 16px;
+  vertical-align: top;
+}
+
+/* Row headers get the border every td has. */
+.vocab-table tbody th {
+  border-bottom: 1px solid var(--slate-100);
+}
+
+.vocab-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.vocab-table tbody th {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.vocab-heard {
+  color: var(--slate-600);
+  font-size: 14px;
+}
+
+.vocab-source {
+  color: var(--slate-600);
+}
+
+.vocab-remove {
+  color: var(--danger);
 }
 
 /* Models & settings: the speech model and speaker labels cards, above the
@@ -2686,6 +2927,25 @@ td {
 .indicator-text {
   color: var(--slate-700);
   font-size: var(--text-sm);
+}
+
+/* High Contrast drops background colours, which would leave the level and
+   saving bars empty and the › button bare: give each an edge, and draw the
+   bars' fill. After the rules above, which it overrides. */
+@media (forced-colors: active) {
+  .indicator-bar {
+    border: 1px solid CanvasText;
+  }
+
+  .indicator-bar > div,
+  .indicator-bar.saving > div {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .indicator-hide {
+    border: 1px solid ButtonText;
+  }
 }
 
 /* Windows: rounded, with room for its shadow in a see-through window. */

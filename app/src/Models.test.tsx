@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PackStatus } from "./Models";
 
 // Mock the Tauri IPC + dialog so the component can be exercised in jsdom. The
@@ -290,10 +290,50 @@ describe("Recording from anywhere", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("choose_shortcut", { choosing: false });
   });
 
+  it("says the new shortcut once it is set", async () => {
+    holdsSettings();
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    );
+    render(<Models />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change…" }));
+    fireEvent.keyDown(window, { code: "KeyK", key: "k", ctrlKey: true, altKey: true });
+
+    expect(await screen.findByText("Shortcut is now Control-Option-K")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
+  it("doesn't say a shortcut another app still has is now in use", async () => {
+    holdsSettings("Ctrl+Alt+R");
+    const commands = invokeMock.getMockImplementation()!;
+    // The same keys again: another app still has them, and the backend keeps the one before.
+    invokeMock.mockImplementation((cmd: string, args?: unknown) =>
+      cmd === "set_settings"
+        ? Promise.resolve({ ...settings, shortcutTaken: "Ctrl+Alt+R" })
+        : commands(cmd, args),
+    );
+    render(<Models />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change…" }));
+    fireEvent.keyDown(window, { code: "KeyR", key: "r", ctrlKey: true, altKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_settings", { settings }),
+    );
+    // Let the save's reply land.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(screen.queryByText(/Shortcut is now/)).not.toBeInTheDocument();
+  });
+
   it("says when another app already uses the shortcut", async () => {
     holdsSettings("Ctrl+Alt+R");
     render(<Models />);
 
-    expect(await screen.findByText("Another app already uses Ctrl+Alt+R")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Another app already uses Ctrl+Alt+R. Choose other keys with Change…"),
+    ).toBeInTheDocument();
   });
 });

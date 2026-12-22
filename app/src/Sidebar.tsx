@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { isWindows } from "./TitleBar";
 
-export type View = "library" | "record" | "transcribe" | "models";
+export type View = "library" | "record" | "transcribe" | "models" | "vocabulary";
 
 interface NavItem {
   id: View;
@@ -58,6 +58,17 @@ const SETTINGS_NAV: NavItem[] = [
         <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
         <circle cx="15" cy="7" r="2" />
         <circle cx="9" cy="17" r="2" />
+      </>
+    ),
+  },
+  {
+    id: "vocabulary",
+    label: "Vocabulary",
+    hint: "Names and terms",
+    icon: (
+      <>
+        <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z" />
+        <path d="M5 17a3 3 0 0 1 3-3h11M9 8h6" />
       </>
     ),
   },

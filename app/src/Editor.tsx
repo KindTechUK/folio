@@ -28,6 +28,7 @@ import {
 import { saveDocx } from "./docx";
 import { joinLabel } from "./continued";
 import { displayName, mmss } from "./format";
+import { menuItems, menuKeyDown } from "./menuKeys";
 import { Banner, Button } from "./ui";
 import { Toolbar, ToolbarGroup } from "./ui/Toolbar";
 
@@ -177,6 +178,45 @@ export interface EditorProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  /**
+   * Find & replace's "Also fix in future transcripts": save the pair as a
+   * vocabulary fix. Rejects with why it wasn't saved. Without it, the box
+   * isn't shown.
+   */
+  onAddFix?: (heard: string, written: string) => Promise<void>;
+  /** Take back a fix `onAddFix` saved. Rejects with why it couldn't. */
+  onRemoveFix?: (heard: string) => Promise<void>;
+  /** Show the Vocabulary page. */
+  onOpenVocabulary?: () => void;
+}
+
+/** What the last Replace all did, and what became of its vocabulary fix. */
+type Replaced = {
+  count: number;
+  fix?: {
+    heard: string;
+    written: string;
+    outcome: "added" | "removed" | "refused";
+    error?: string;
+  };
+};
+
+function ReplacedNote({ replaced }: { replaced: Replaced }) {
+  const { count, fix } = replaced;
+  if (!fix) return <span>Replaced {count} in this transcript.</span>;
+  if (fix.outcome === "added")
+    return (
+      <span>
+        Replaced {count}. Added “{fix.heard} → {fix.written}” to your vocabulary.
+      </span>
+    );
+  if (fix.outcome === "removed")
+    return <span>Removed from your vocabulary. This transcript keeps “{fix.written}”.</span>;
+  return (
+    <span>
+      Replaced {count}. {fix.error}
+    </span>
+  );
 }
 
 export default function Editor({
@@ -192,6 +232,9 @@ export default function Editor({
   onRedo,
   canUndo = false,
   canRedo = false,
+  onAddFix,
+  onRemoveFix,
+  onOpenVocabulary,
 }: EditorProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -228,7 +271,12 @@ export default function Editor({
   const [replaceText, setReplaceText] = useState("");
   const [findCase, setFindCase] = useState(false);
   const [findWhole, setFindWhole] = useState(false);
+  const [alsoFix, setAlsoFix] = useState(false);
+  const [replaced, setReplaced] = useState<Replaced | null>(null);
+  const alsoFixBox = useRef<HTMLInputElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const exportButton = useRef<HTMLButtonElement | null>(null);
+  const exportMenu = useRef<HTMLDivElement | null>(null);
   const [follow, setFollow] = useState(true);
   // The source the player gave up on, and why. Tied to the source so a new one
   // (after "Find the file…") gets a fresh try.
@@ -339,6 +387,59 @@ export default function Editor({
     () => countReplacements(state, findText, replaceText, findOpts),
     [state, findText, replaceText, findOpts],
   );
+  const heard = findText.trim();
+  const written = replaceText.trim();
+  const filled = heard !== "" && written !== "";
+  // A vocabulary fix matches whole words and ignores capitals, so it's only
+  // saved from a search that matches the same way.
+  const canAddFix = filled && findWhole && !findCase;
+  // Whenever the pair can't be saved, the box is unticked for real, so it
+  // never ticks itself again for the next pair.
+  if (alsoFix && !canAddFix) setAlsoFix(false);
+  const alsoFixHint = !filled
+    ? "Adds the pair to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals."
+    : !canAddFix
+      ? `New transcripts match whole words and ignore capitals, so to save this pair, ${[
+          !findWhole && "turn on Whole word",
+          findCase && "turn off Match case",
+        ]
+          .filter(Boolean)
+          .join(" and ")}.`
+      : alsoFix
+        ? `From now on, Folio will write “${written}” wherever it hears “${heard}” as a whole word, in any capitals. Transcripts you already have don’t change.`
+        : `Adds “${heard} → ${written}” to your vocabulary, so new transcripts get it right. They match whole words and ignore capitals.`;
+
+  // Replace all; with the box ticked, the pair is also saved as a vocabulary
+  // fix. The box is unticked after every Replace all too, so it never carries
+  // on to the next pair unseen.
+  async function replaceEverywhere() {
+    const { state: next, count } = replaceAll(state, findText, replaceText, findOpts);
+    setState(next);
+    const saving = alsoFix && onAddFix;
+    setAlsoFix(false);
+    if (!saving) {
+      setReplaced({ count });
+      return;
+    }
+    try {
+      await onAddFix(heard, written);
+      setReplaced({ count, fix: { heard, written, outcome: "added" } });
+    } catch (e) {
+      setReplaced({ count, fix: { heard, written, outcome: "refused", error: String(e) } });
+    }
+  }
+
+  async function takeBackFix() {
+    const fix = replaced?.fix;
+    if (!fix || !onRemoveFix) return;
+    try {
+      await onRemoveFix(fix.heard);
+      setReplaced({ ...replaced, fix: { ...fix, outcome: "removed" } });
+    } catch (e) {
+      setReplaced({ ...replaced, fix: { ...fix, outcome: "refused", error: String(e) } });
+    }
+    alsoFixBox.current?.focus();
+  }
 
   // rAF playback-highlight loop; the highlight is frozen while a sentence is being edited.
   useEffect(() => {
@@ -415,6 +516,7 @@ export default function Editor({
 
   useEffect(() => {
     if (!exportOpen) return;
+    menuItems(exportMenu.current)[0]?.focus();
     function onPointerDown(e: PointerEvent): void {
       if (!(e.target as Element | null)?.closest(".export-menu")) setExportOpen(false);
     }
@@ -428,6 +530,12 @@ export default function Editor({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [exportOpen]);
+
+  /** Closes Export's menu, its focus going back to Export. */
+  function closeExport(): void {
+    setExportOpen(false);
+    exportButton.current?.focus();
+  }
 
   // Clamped to [0, duration]; duration is NaN until metadata loads.
   function seek(t: number): void {
@@ -892,17 +1000,32 @@ export default function Editor({
               data-testid="export-menu"
               aria-haspopup="menu"
               aria-expanded={exportOpen}
+              ref={exportButton}
               onClick={() => setExportOpen((open) => !open)}
+              onKeyDown={(e) => {
+                // Enter and Space open it as a click does; ↓ too.
+                if (e.key === "ArrowDown" && !exportOpen) {
+                  e.preventDefault();
+                  setExportOpen(true);
+                }
+              }}
             >
               Export
             </Button>
             {exportOpen && (
-              <div className="export-menu-popover" role="menu">
+              <div
+                ref={exportMenu}
+                className="export-menu-popover"
+                role="menu"
+                aria-label="Export"
+                onKeyDown={(e) => menuKeyDown(e, closeExport)}
+              >
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-docx"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     void saveDocx(state, { diarized });
                   }}
                 >
@@ -910,9 +1033,10 @@ export default function Editor({
                 </button>
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-text"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     download(
                       exportTextWithDisclaimer(state, diarized),
                       "transcript_edited.txt",
@@ -924,9 +1048,10 @@ export default function Editor({
                 </button>
                 <button
                   role="menuitem"
+                  tabIndex={-1}
                   data-testid="export-json"
                   onClick={() => {
-                    setExportOpen(false);
+                    closeExport();
                     download(
                       JSON.stringify(exportJSONWithDisclaimer(state, diarized), null, 2),
                       "transcript_edited.json",
@@ -953,7 +1078,10 @@ export default function Editor({
             <input
               data-testid="find-input"
               value={findText}
-              onChange={(e) => setFindText(e.target.value)}
+              onChange={(e) => {
+                setFindText(e.target.value);
+                setReplaced(null);
+              }}
             />
           </label>
           <label className="find-field">
@@ -961,7 +1089,10 @@ export default function Editor({
             <input
               data-testid="replace-input"
               value={replaceText}
-              onChange={(e) => setReplaceText(e.target.value)}
+              onChange={(e) => {
+                setReplaceText(e.target.value);
+                setReplaced(null);
+              }}
             />
           </label>
           <label className="find-option">
@@ -994,12 +1125,57 @@ export default function Editor({
             variant="primary"
             data-testid="replace-all"
             disabled={findText === "" || findCount === 0}
-            onClick={() =>
-              setState(replaceAll(state, findText, replaceText, findOpts).state)
-            }
+            onClick={() => void replaceEverywhere()}
           >
             Replace all
           </Button>
+          <div className="find-more">
+            {onAddFix && (
+              <div className="find-future">
+                <label className="find-future-label">
+                  <input
+                    ref={alsoFixBox}
+                    type="checkbox"
+                    data-testid="also-fix"
+                    checked={alsoFix}
+                    disabled={!canAddFix}
+                    aria-describedby="find-future-hint"
+                    onChange={(e) => setAlsoFix(e.target.checked)}
+                  />
+                  Also fix in future transcripts
+                </label>
+                <span id="find-future-hint" className="find-future-hint">
+                  {alsoFixHint}
+                </span>
+              </div>
+            )}
+            {/* Always there, so what it says is announced when it appears. */}
+            <div aria-live="polite" data-testid="find-done">
+              {replaced && (
+                <div
+                  className={
+                    replaced.fix?.outcome === "refused" ? "find-done find-done--bad" : "find-done"
+                  }
+                >
+                  <ReplacedNote replaced={replaced} />
+                  {replaced.fix?.outcome === "added" && onRemoveFix && (
+                    <button
+                      type="button"
+                      className="find-done-action"
+                      onClick={() => void takeBackFix()}
+                    >
+                      Remove from vocabulary
+                    </button>
+                  )}
+                  {replaced.fix?.outcome === "added" && onOpenVocabulary && (
+                    <button type="button" className="find-done-action" onClick={onOpenVocabulary}>
+                      Open vocabulary
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1370,11 +1546,9 @@ function SpeakerMenu({
 }) {
   const menu = useRef<HTMLDivElement | null>(null);
   const groupId = useId();
-  const items = (): HTMLElement[] =>
-    Array.from(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
 
   useEffect(() => {
-    items()[1]?.focus();
+    menuItems(menu.current)[1]?.focus();
     // A click outside the menu and its button closes it.
     function onPointerDown(e: PointerEvent): void {
       const cell = menu.current?.parentElement;
@@ -1391,23 +1565,7 @@ function SpeakerMenu({
       aria-label="Speaker for this sentence"
       className="speaker-menu"
       onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        const all = items();
-        const at = all.indexOf(document.activeElement as HTMLElement);
-        let next = -1;
-        if (e.key === "ArrowDown") next = (at + 1) % all.length;
-        else if (e.key === "ArrowUp") next = (at - 1 + all.length) % all.length;
-        else if (e.key === "Home") next = 0;
-        else if (e.key === "End") next = all.length - 1;
-        else if (e.key === "Escape" || e.key === "Tab") {
-          // Back to the speaker button, so focus is never lost with the menu.
-          e.preventDefault();
-          onClose(true);
-          return;
-        } else return;
-        e.preventDefault();
-        all[next]?.focus();
-      }}
+      onKeyDown={(e) => menuKeyDown(e, () => onClose(true))}
     >
       <button type="button" role="menuitem" tabIndex={-1} onClick={onRename}>
         Rename {nameOf(current)}…

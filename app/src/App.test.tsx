@@ -743,7 +743,7 @@ describe("Importing several recordings", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe 3 recordings" }));
 
     expect(
@@ -809,8 +809,8 @@ describe("speaker count", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
-    fireEvent.change(screen.getByTestId("speaker-count"), { target: { value: "2" } });
+    fireEvent.click(await screen.findByTestId("label-speakers"));
+    fireEvent.click(screen.getByRole("button", { name: "More speakers" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
     await waitFor(() =>
@@ -818,7 +818,7 @@ describe("speaker count", () => {
     );
     expect(invokeMock).toHaveBeenCalledWith(
       "transcribe",
-      expect.objectContaining({ numSpeakers: 2 }),
+      expect.objectContaining({ diarize: true, numSpeakers: 2 }),
     );
   });
 
@@ -833,7 +833,7 @@ describe("speaker count", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
     fireEvent.click(await screen.findByRole("button", { name: "Create transcript" }));
 
     expect(
@@ -1052,6 +1052,16 @@ describe("Record", () => {
     ).toHaveLength(1);
   });
 
+  it("puts the focus on Keep recording when Discard asks, and back on Discard after", async () => {
+    await startRecordingFromSidebar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByRole("button", { name: "Keep recording" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep recording" }));
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+  });
+
   it("warns while the microphone delivers no sound, and clears when it does", async () => {
     await startRecordingFromSidebar();
 
@@ -1078,6 +1088,30 @@ describe("Record", () => {
 
     emit("record-level", { level: 0.2, speaking: false, elapsedS: 61, backlogS: 2 });
     expect(screen.queryByText(/Live text is catching up/)).not.toBeInTheDocument();
+  });
+
+  it("reads out what was said, not that Folio is listening", async () => {
+    await startRecordingFromSidebar();
+
+    emit("record-level", { level: 0.5, speaking: true, elapsedS: 3, backlogS: 0 });
+
+    expect(screen.getByText("Listening…")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("says once, not every second, that live text is catching up", async () => {
+    await startRecordingFromSidebar();
+    const told = () =>
+      Array.from(document.querySelectorAll('[role="status"], [role="alert"], [aria-live]'))
+        .map((region) => region.textContent)
+        .join(" | ");
+
+    emit("record-level", { level: 0.2, speaking: false, elapsedS: 60, backlogS: 40 });
+    const first = told();
+    expect(first).toContain("Live text is catching up. The recording itself is safe.");
+
+    emit("record-level", { level: 0.2, speaking: false, elapsedS: 65, backlogS: 45 });
+    expect(told()).toBe(first);
+    expect(screen.getByText(/about 45 s behind/)).toBeInTheDocument();
   });
 
   it("shows which microphone is recording, and follows a switch", async () => {
@@ -1257,7 +1291,39 @@ describe("Your notes", () => {
   });
 });
 
+describe("Transcript and Your notes", () => {
+  it("are one Tab stop, moved along with the arrow keys", async () => {
+    render(<App />);
+    await importAndCreate();
+    const transcriptTab = screen.getByRole("tab", { name: "Transcript" });
+    const notesTab = screen.getByRole("tab", { name: "Your notes" });
+    expect(transcriptTab).toHaveAttribute("tabindex", "0");
+    expect(notesTab).toHaveAttribute("tabindex", "-1");
+
+    transcriptTab.focus();
+    fireEvent.keyDown(transcriptTab, { key: "ArrowRight" });
+    expect(notesTab).toHaveFocus();
+    expect(notesTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Your notes" })).toBeVisible();
+
+    fireEvent.keyDown(notesTab, { key: "Home" });
+    expect(transcriptTab).toHaveFocus();
+    expect(transcriptTab).toHaveAttribute("aria-selected", "true");
+  });
+});
+
 describe("Opening a transcript", () => {
+  it("puts the focus on the title of a transcript opened from Transcripts", async () => {
+    sessions = [{ ...SECOND_SESSION, audioAvailable: true }];
+    render(<App />);
+
+    fireEvent.click(await screen.findByTestId("open-second"));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "second" })).toHaveFocus(),
+    );
+  });
+
   it("keeps the transcript opened last when one opened before it loads later", async () => {
     const FIRST = {
       ...SECOND_SESSION,
@@ -1421,7 +1487,7 @@ describe("Recordings without a transcript", () => {
     await screen.findByText("Import your first recording");
     fireEvent.click(screen.getAllByRole("button", { name: /Import recording/ })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Choose recordings…" }));
-    fireEvent.click(await screen.findByTestId("detect-speakers"));
+    fireEvent.click(await screen.findByTestId("label-speakers"));
 
     fireEvent.click(screen.getByRole("button", { name: "Recover transcript" }));
 
@@ -1502,6 +1568,36 @@ describe("Recordings without a transcript", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
     expect(await within(notice).findByText(/permission denied/)).toBeInTheDocument();
+  });
+
+  it("puts the focus on Keep when Delete asks, and back on Delete after Keep", async () => {
+    interrupted = [LEFT];
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+  });
+
+  it("puts the focus on the next notice when one is deleted", async () => {
+    interrupted = [
+      LEFT,
+      {
+        ...LEFT,
+        audioPath: "/library/recordings/Recording 2026-11-13 09-30-12.wav",
+        name: "Recording 2026-11-13 09-30-12",
+      },
+    ];
+    render(<App />);
+    const [first, second] = await screen.findAllByTestId("interrupted-recording");
+
+    fireEvent.click(within(first!).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(first!).getByRole("button", { name: "Delete permanently" }));
+
+    await waitFor(() => expect(screen.getAllByTestId("interrupted-recording")).toHaveLength(1));
+    expect(within(second!).getByRole("button", { name: "Recover transcript" })).toHaveFocus();
   });
 
   it("deletes one only after confirmation", async () => {
@@ -2011,10 +2107,9 @@ describe("Record more", () => {
   it("doesn't bring back a transcript removed while its interrupted addition was transcribed", async () => {
     const { transcribed } = await openClosedWhileAdding();
     fireEvent.click(screen.getByRole("button", { name: /^Transcripts/ }));
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(await screen.findByTestId("delete-second"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(called("delete_session")).toHaveLength(1));
-    confirm.mockRestore();
 
     await transcribed();
 

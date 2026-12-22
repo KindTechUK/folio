@@ -165,6 +165,24 @@ it in the tray.
 
 This isn't available on Linux.
 
+## Teaching Folio names and terms
+
+Folio may write a name or a term the way it sounds, such as "Ocafor" for Okafor. You can tell it
+how to write that word in every new transcript. Transcripts you already have don't change.
+
+- **From a transcript.** Open **Find & replace**, find the word as Folio wrote it, and type how
+  it should be written. Turn on **Whole word** (and leave **Match case** off), tick **Also fix in
+  future transcripts**, then press **Replace all**.
+- **On the Vocabulary page.** Fill in **Folio hears** and **Write it as**, then press **Add**.
+  Your fixes are listed there, with where you added each one, and **Remove** takes one out.
+
+Folio matches whole words and ignores capital letters, so "ocafor" also fixes "Ocafor".
+
+If your IT team installed a vocabulary for your organisation, the Vocabulary page lists it too.
+You can't change those fixes, but one of your own for the same words wins. **Export…** saves
+your fixes as a file that your IT team can install for everyone. **Import…** adds the fixes in
+such a file to yours.
+
 ## Updating Folio
 
 Folio keeps its speech model when you update it, so the smaller app-only installer is enough:
