@@ -169,6 +169,8 @@ beforeEach(() => {
         return Promise.resolve(deleteTranscriptReport);
       case "delete_session":
         return Promise.resolve();
+      case "prepare_speech_model":
+        return Promise.resolve();
       case "start_recording":
         return startRecording();
       case "pause_recording":
@@ -890,6 +892,14 @@ describe("Record", () => {
     await startRecordingFromSidebar();
 
     await waitFor(() => expect(screen.getByText("Recording")).toHaveFocus());
+  });
+
+  it("asks for the speech model to be got ready as soon as the Record page opens", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Record/ }));
+
+    await screen.findByRole("button", { name: "Start recording" });
+    expect(invokeMock).toHaveBeenCalledWith("prepare_speech_model", { model: "small.en" });
   });
 
   it("says live text is on its way until the speech model has loaded", async () => {

@@ -53,6 +53,7 @@ use crate::commands::{
 use crate::keep_awake::KeepAwake;
 use crate::library::SessionRecording;
 use crate::microphone::{self, Pick};
+use crate::ready_model::{ReadyModel, Taken};
 use crate::record_log::{
     addition, cut_back, hold, read_record_log, record_log_path, Join, RecordLog, RecordLogWriter,
 };
@@ -67,6 +68,26 @@ const LEVEL_EVERY: usize = SAMPLE_RATE as usize / 10;
 /// Rebuild the recognizer after this long, at a quiet moment: memory grows
 /// slowly when one recognizer decodes hundreds of utterances (spike S1 soak).
 const RECOGNIZER_REFRESH: Duration = Duration::from_secs(30 * 60);
+/// How long a speech model got ready, or left by a recording, stays loaded
+/// unused: long enough for the next recording to start with live text, without
+/// holding hundreds of MB all day (docs/research/model-loading-2026-12.md).
+const KEEP_MODEL: Duration = Duration::from_secs(5 * 60);
+
+/// Which speech model, from which folder.
+type ModelKey = (engine::AsrModel, PathBuf);
+
+/// A loaded speech model, and when it was loaded ([`RECOGNIZER_REFRESH`]
+/// counts from then).
+struct Built {
+    recognizer: engine::Recognizer,
+    at: Instant,
+}
+
+impl Built {
+    fn load(engine: &SherpaEngine) -> anyhow::Result<Self> {
+        Ok(Self { recognizer: engine.recognizer()?, at: Instant::now() })
+    }
+}
 
 /// How long that many samples last.
 fn seconds(samples: usize) -> f64 {
@@ -914,13 +935,55 @@ struct Active {
     joins: Vec<Join>,
 }
 
-#[derive(Default)]
 pub struct RecorderState {
     active: Mutex<Option<Active>>,
     /// Held by [`finish`] until the last of the audio is in the WAV.
     writing: Mutex<()>,
     /// Stop was pressed, and the transcript is still being made.
     finishing: AtomicBool,
+    /// The speech model for the next recording, while it is kept.
+    model: ReadyModel<ModelKey, Built>,
+}
+
+impl Default for RecorderState {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            writing: Mutex::default(),
+            finishing: AtomicBool::default(),
+            model: ReadyModel::new(KEEP_MODEL),
+        }
+    }
+}
+
+/// Release the speech model kept for the next recording: something else is
+/// about to load one, and two would be held at once.
+pub(crate) fn release_ready_model(app: &AppHandle) {
+    app.state::<RecorderState>().model.release();
+}
+
+/// Start loading speech model `model` for the next recording, as the Record
+/// page opens, so live text needn't wait for it. Returns once it is loading.
+/// Recording takes it over, waiting for it if it is still loading; unused, it
+/// is released after [`KEEP_MODEL`]. Nothing happens while recording.
+#[tauri::command]
+pub async fn prepare_speech_model(app: AppHandle, model: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_recording(&app) {
+            return Ok(());
+        }
+        let mut cfg = EngineConfig::new("");
+        cfg.asr_model = crate::commands::parse_asr_model(model.as_deref());
+        cfg.models_dir = resolve_models_dir(&app, cfg.asr_model)?;
+        let engine = SherpaEngine::new(&cfg).map_err(|e| e.to_string())?;
+        let key = (cfg.asr_model, cfg.models_dir);
+        app.state::<RecorderState>()
+            .model
+            .get_ready(key, move || Built::load(&engine).map_err(|e| e.to_string()));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("preparing the speech model failed: {e}"))?
 }
 
 /// Whether a recording is running, or still being turned into its transcript.
@@ -938,6 +1001,8 @@ pub struct StartedRecording {
     keeps_awake: bool,
     /// Where in the recording it was picked up again, when it was.
     resumed_at_sec: Option<f64>,
+    /// The speech model was ready, so live text is too.
+    live_ready: bool,
 }
 
 /// A point where a recording was picked up again.
@@ -1511,15 +1576,19 @@ impl Processor {
 /// the record. Each piece of the record goes into `log` as it is decoded.
 /// Record audio that can't be read back is counted in `unread`.
 ///
-/// It loads the speech model first, while recording has already started, and
-/// works through what queued meanwhile. If the model can't be loaded it says
-/// so (`record-live-failed`), only empties the queue from then on, and returns
-/// why when it ends. It returns the log too, which holds the recording for
-/// this Folio until its transcript is made.
+/// It takes the speech model `ready`, waiting for it if it is still loading,
+/// or else loads it, while recording has already started, and works through
+/// what queued meanwhile. If the model can't be loaded it says so
+/// (`record-live-failed`), only empties the queue from then on, and returns
+/// why when it ends. It returns the log too, which holds the recording for this
+/// Folio until its transcript is made. At the end the model is handed back
+/// for the next recording ([`stop_recording`] may release it).
 #[allow(clippy::too_many_arguments)]
 fn decode_thread(
     app: AppHandle,
     engine: SherpaEngine,
+    key: ModelKey,
+    ready: Taken<Built>,
     path: PathBuf,
     jobs: Receiver<Job>,
     segments: Arc<Mutex<Vec<AsrSegment>>>,
@@ -1530,10 +1599,14 @@ fn decode_thread(
     stopping: Arc<AtomicBool>,
     mut log: RecordLogWriter,
 ) -> (Option<String>, RecordLogWriter) {
-    let (mut recognizer, model_failed) = match engine.recognizer() {
-        Ok(recognizer) => {
+    let loaded = match ready.into_model() {
+        Some(built) => Ok(built),
+        None => Built::load(&engine),
+    };
+    let (built, model_failed) = match loaded {
+        Ok(built) => {
             let _ = app.emit("record-live-ready", ());
-            (Some(recognizer), None)
+            (Some(built), None)
         }
         Err(e) => {
             let _ = app.emit("record-live-failed", ());
@@ -1546,7 +1619,8 @@ fn decode_thread(
             (None, Some(e.to_string()))
         }
     };
-    let mut built = Instant::now();
+    let mut built_at = built.as_ref().map_or_else(Instant::now, |b| b.at);
+    let mut recognizer = built.map(|b| b.recognizer);
     // Samples transcribed since Stop, for the drain progress bar.
     let mut drained = 0usize;
     let mut captions: VecDeque<Utterance> = VecDeque::new();
@@ -1624,13 +1698,15 @@ fn decode_thread(
         } else if !open {
             break;
         }
-        if recognizer.is_some() && built.elapsed() >= RECOGNIZER_REFRESH {
+        if recognizer.is_some() && built_at.elapsed() >= RECOGNIZER_REFRESH {
             if let Ok(fresh) = engine.recognizer() {
                 recognizer = Some(fresh);
             }
-            built = Instant::now();
+            built_at = Instant::now();
         }
     }
+    let kept = recognizer.map(|recognizer| Built { recognizer, at: built_at });
+    app.state::<RecorderState>().model.hand_back(key, kept);
     (model_failed, log)
 }
 
@@ -1695,8 +1771,9 @@ fn prepare_to_continue(
 
 /// Start recording from the chosen microphone, or the system default. Checks
 /// the model is there, opens the device, and returns the path of the new
-/// recording as soon as it records; the model loads meanwhile
-/// (`record-live-ready` once it has).
+/// recording as soon as it records. It takes over the model got ready for it
+/// ([`prepare_speech_model`]), or the model loads meanwhile (`record-live-ready`
+/// once it has).
 ///
 /// With `continue_from`, one of Folio's own recordings, it records on at the
 /// end of that one, for the saved transcript `add_to` if given: see [`prepare_to_continue`].
@@ -1761,6 +1838,10 @@ pub async fn start_recording(
         let record_backlog = Arc::new(AtomicUsize::new(0));
         let unread = Arc::new(AtomicUsize::new(0));
         let in_pieces = cfg.asr_model.decodes_pieces();
+        // Last, as nothing can fail from here: the recording holds the model.
+        let key = (cfg.asr_model, cfg.models_dir.clone());
+        let ready = state.model.take(&key);
+        let live_ready = matches!(ready, Taken::Ready(_));
         let decode = {
             let (app, path, segments) = (app.clone(), path.clone(), segments.clone());
             let (backlog, record_backlog) = (backlog.clone(), record_backlog.clone());
@@ -1768,8 +1849,8 @@ pub async fn start_recording(
             let (cancel, stopping) = (cancel.clone(), stopping.clone());
             std::thread::spawn(move || {
                 decode_thread(
-                    app, decode_engine, path, job_rx, segments, backlog, record_backlog, unread,
-                    cancel, stopping, writer,
+                    app, decode_engine, key, ready, path, job_rx, segments, backlog,
+                    record_backlog, unread, cancel, stopping, writer,
                 )
             })
         };
@@ -1818,6 +1899,7 @@ pub async fn start_recording(
             audio_path: path.to_string_lossy().into_owned(),
             keeps_awake,
             resumed_at_sec,
+            live_ready,
         })
     })
     .await
@@ -1928,7 +2010,8 @@ impl Drop for Finishing<'_> {
 
 /// Stop recording and build the transcript from the record's pieces, with
 /// speaker labels from diarizing the whole recording if `diarize` is set. If labelling
-/// fails, the transcript is returned without labels and with a note.
+/// fails, the transcript is returned without labels and with a note. The speech
+/// model is kept for the next recording, unless speakers are labelled.
 ///
 /// For a recording being added to a saved transcript, it is the added part,
 /// and `earlier` is that transcript's speakers, if it has them, so they carry
@@ -1967,6 +2050,10 @@ pub async fn stop_recording(
             ));
         }
         let label = diarize.unwrap_or(false).then_some(|| {
+            // Labelling an hour peaked 0.7 GB higher with the speech model
+            // still loaded: on an 8 GB laptop that matters more than the next
+            // recording's live text, so it isn't kept.
+            release_ready_model(&app);
             let (path, threads) = (&done.path, done.num_threads);
             label_recording(&app, path, threads, &done.segments, num_speakers, earlier.as_ref())
         });
@@ -2030,6 +2117,8 @@ pub async fn open_interrupted_recording(
         let joins = log.joins.clone();
         let mut cfg = EngineConfig::new("");
         cfg.asr_model = crate::commands::parse_asr_model(model.as_deref());
+        // It loads its own model.
+        release_ready_model(&app);
         let segments = record_from_log(&recording, log, |from, samples| {
             cfg.models_dir = resolve_models_dir(&app, cfg.asr_model)?;
             let progress_app = app.clone();

@@ -297,6 +297,8 @@ pub async fn transcribe(
         // pack, so a speaker pack that is missing or fails to unpack, load or
         // run doesn't cost the transcript.
         cfg.models_dir = resolve_models_dir(&resolve_app, cfg.asr_model)?;
+        // It loads its own model.
+        crate::recorder::release_ready_model(&resolve_app);
 
         // Timed from model load to the finished transcript: what the person
         // waits for, and what the Import estimate learns from.

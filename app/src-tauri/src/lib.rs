@@ -18,6 +18,7 @@ mod library;
 mod models;
 mod preferences;
 mod quit;
+mod ready_model;
 mod record_log;
 mod recorder;
 mod search;
@@ -105,6 +106,7 @@ pub fn run() {
             cleanup::set_recording_cleanup,
             cleanup::sweep_old_recordings,
             system::delete_transcript,
+            recorder::prepare_speech_model,
             recorder::start_recording,
             recorder::pause_recording,
             recorder::resume_recording,
