@@ -434,16 +434,18 @@ export default function App() {
   }, []);
 
   // Recording controlled without opening Folio: the icon in the tray or menu
-  // bar, the shortcut, or the tab on the edge of the screen ("open" is the
-  // backend's). Through a ref, so the listener always runs the latest.
+  // bar, the shortcut, the tab on the edge of the screen, or right-clicking
+  // Folio in the taskbar or the Dock ("open" is the backend's). Through a ref,
+  // so the listener always runs the latest.
   const trayCommandRef = useRef<(command: string) => void>(() => {});
   trayCommandRef.current = (command) => {
-    if (command === "start") {
-      if (!recordingActive) setStartWanted(true);
+    if (command === "start" || command === "import") {
+      // While recording, the window stays on the recording.
+      if (!recordingActive) setWanted(command);
     } else if (command === "pause" || command === "resume" || command === "stop") {
       if (command === "stop") {
         // A start asked for a moment ago that hasn't reached Record: it won't now.
-        setStartWanted(false);
+        setWanted((wanted) => (wanted === "start" ? null : wanted));
         startsRef.current += 1;
         // Stopped there rather than in the quit dialog: don't quit as well.
         if (quittingRef.current === "asking") setQuitting(null);
@@ -474,17 +476,33 @@ export default function App() {
     return () => void listening.then((off) => off());
   }, []);
 
-  // Opened at login, Folio can be asked to start before it has checked for a model.
-  const [startWanted, setStartWanted] = useState(false);
+  // A start or an import asked for from elsewhere. Opened at login, or by
+  // "Import recordings…" in the taskbar or the Dock, Folio can be asked before
+  // it has checked for a model: it waits until it has. Only the latest is kept.
+  const [wanted, setWanted] = useState<"start" | "import" | null>(null);
   useEffect(() => {
-    if (!startWanted || !modelsChecked) return;
-    setStartWanted(false);
-    void startFromElsewhere();
-  }, [startWanted, modelsChecked]);
+    if (!wanted || !modelsChecked) return;
+    setWanted(null);
+    void (wanted === "start" ? startFromElsewhere() : importFromElsewhere());
+  }, [wanted, modelsChecked]);
 
-  // Counts starts from elsewhere, and Stops: a start goes ahead only if no Stop
-  // came after it.
+  // Counts starts from elsewhere, and what cancels them (Stop, or an import
+  // from elsewhere): a start goes ahead only if neither came after it.
   const startsRef = useRef(0);
+
+  /** The import card, with the file picker open on it. */
+  async function importFromElsewhere() {
+    if (recordingActive) return;
+    // A start from elsewhere that hasn't reached Record yet: it won't now.
+    startsRef.current += 1;
+    const opening = ++openingRef.current;
+    setContinuing(null);
+    const cleared = await startImport();
+    // Something else was opened meanwhile, such as a start from elsewhere.
+    if (openingRef.current !== opening) return;
+    // Without a model, the card says how to add one instead.
+    if (cleared && asrModel) void chooseRecordings();
+  }
 
   /** Always a new recording, even with "Record more" open. */
   async function startFromElsewhere() {
@@ -865,23 +883,24 @@ export default function App() {
   // transcription keeps the screen until it finishes, and an edit that cannot be
   // saved keeps its transcript open (the header shows the failure). A queue of
   // several recordings shows instead while it runs, or while some of it
-  // wasn't saved.
-  async function startImport() {
+  // wasn't saved. Returns whether the empty card shows.
+  async function startImport(): Promise<boolean> {
     const leaving = metaRef.current?.id;
     if (progress || !(await flushPendingSave())) {
       setView("transcribe");
-      return;
+      return false;
     }
     // Another transcript was opened while the save ran; leave it alone.
-    if (metaRef.current?.id !== leaving) return;
+    if (metaRef.current?.id !== leaving) return false;
     setHistory(null);
     setAudioSrc(undefined);
     setCurrentSessionMeta(null);
     setSelection([]);
     setProgress(null);
     setStatus("idle");
-    queue.clearIfAllSaved();
+    const cleared = queue.clearIfAllSaved();
     setView("transcribe");
+    return cleared;
   }
 
   function navigate(next: View) {

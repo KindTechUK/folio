@@ -5,7 +5,7 @@ use tauri::{AppHandle, Builder, Wry};
 use super::Notice;
 use crate::settings::{Settings, SettingsView};
 
-pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
+pub fn plugins(builder: Builder<Wry>, _identifier: &str) -> Builder<Wry> {
     builder
 }
 
@@ -15,6 +15,8 @@ pub fn start(_app: &AppHandle) -> bool {
 }
 
 pub fn refresh(_app: &AppHandle) {}
+
+pub fn exiting() {}
 
 pub fn main_left(_app: &AppHandle) {}
 

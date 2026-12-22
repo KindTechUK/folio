@@ -93,6 +93,15 @@ Notifications say that recording has started, that Folio is still recording, or 
 was saved, with the recording's date, time and length. They never hold any of the transcript. The
 operating system shows them, and may keep them in its own notification list until they're cleared.
 
+The quick actions on right-clicking Folio's taskbar button are its Jump List, which Windows keeps
+on disk so it can show them while Folio isn't running: a file in
+`%APPDATA%\Microsoft\Windows\Recent\CustomDestinations` (`AppData\Roaming`, so a roaming
+profile copies it). It holds each action's name ("Start recording", "Import recordings…" and so
+on), the path to Folio's program and the argument it starts Folio with
+(`app/src-tauri/src/anywhere/desktop/quick_actions.rs`): nothing about any recording, transcript
+or person. Folio rewrites it when what it offers changes, and uninstalling Folio deletes it. The
+Dock menu on a Mac is made each time it opens and isn't stored.
+
 ## Temp-file hygiene
 
 **Intent:** working/temp files (audio decode scratch, model scratch) must

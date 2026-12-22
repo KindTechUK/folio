@@ -5,11 +5,12 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Builder, Emitter, Listener, Manager, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
-use super::{menu::MenuState, StartedWith};
+use super::{menu::MenuState, open_main, quit, StartedWith};
 use crate::settings::{load_settings_in, save_settings_in, Settings, SettingsView};
 
 mod edge_tab;
 mod notices;
+mod quick_actions;
 mod shortcut;
 mod tray;
 
@@ -34,17 +35,26 @@ struct Page {
     missed: Option<String>,
 }
 
-pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
+/// Before the app is built. `identifier` is the app's (Windows).
+pub fn plugins(builder: Builder<Wry>, _identifier: &str) -> Builder<Wry> {
+    #[cfg(windows)]
+    quick_actions::set_app_id(_identifier);
     // First, so a second copy of Folio stops before it does anything.
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-        if !args.iter().any(|arg| arg == super::HIDDEN_ARG) {
-            super::open_main(app);
+        // A task in Folio's Jump List, chosen while Folio runs (or starts).
+        if let Some(command) = super::task_command(&args) {
+            quick_actions::run(app, command);
+        } else if !args.iter().any(|arg| arg == super::HIDDEN_ARG) {
+            open_main(app);
         }
     }));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_plugin_notification::init());
     builder
+        // Before setup, which reads the settings into it: the single-instance
+        // plugin can pass a task on while Folio is still starting.
+        .manage(Desktop::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -58,7 +68,7 @@ pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
 pub fn start(app: &AppHandle) -> bool {
     let settings =
         crate::library::data_dir(app).map(|dir| load_settings_in(&dir)).unwrap_or_default();
-    app.manage(Desktop { settings: Mutex::new(settings.clone()), ..Desktop::default() });
+    app.state::<Desktop>().settings.lock().unwrap().clone_from(&settings);
     let handle = app.clone();
     app.listen("page-ready", move |_| {
         let missed = {
@@ -74,6 +84,7 @@ pub fn start(app: &AppHandle) -> bool {
     shortcut::set(app, &settings.shortcut);
     let icon = tray::create(app).inspect_err(|e| eprintln!("no Folio icon: {e}")).is_ok();
     edge_tab::start(app);
+    quick_actions::start(app);
     refresh(app);
     // A Mac app without its icon still has the Dock's.
     icon || cfg!(target_os = "macos")
@@ -87,9 +98,15 @@ pub fn keep_in_tray(app: &AppHandle) -> bool {
     settings(app).keep_in_tray
 }
 
-/// Bring the icon and the tab up to date. Only asks the main thread to do it:
-/// this is called from the recorder's threads, which must never wait for the
-/// main thread (quitting makes the main thread wait for them).
+/// Folio is quitting: leave what the taskbar offers when it isn't running.
+pub fn exiting() {
+    #[cfg(windows)]
+    quick_actions::update(super::Phase::Idle);
+}
+
+/// Bring the icon, the tab and the quick actions up to date. Only asks the main
+/// thread to do it: this is called from the recorder's threads, which must never
+/// wait for the main thread (quitting makes the main thread wait for them).
 pub fn refresh(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -101,6 +118,8 @@ pub fn refresh(app: &AppHandle) {
             MenuState { phase: status.phase, elapsed_s: status.elapsed_s, shortcut },
         );
         edge_tab::update(&handle, &status);
+        #[cfg(windows)]
+        quick_actions::update(status.phase);
     });
 }
 
@@ -115,6 +134,16 @@ pub fn raise(window: &tauri::WebviewWindow) {
             let _: () = unsafe { objc2::msg_send![window, orderFrontRegardless] };
         }
     });
+}
+
+/// Do what was chosen in Folio's menus or quick actions: `with` is where.
+fn run(app: &AppHandle, command: &str, with: StartedWith) {
+    match command {
+        "start" => ask_to_start(app, with),
+        "open" => open_main(app),
+        "quit" => quit(app),
+        _ => send(app, command),
+    }
 }
 
 /// Ask the app's page to start recording.

@@ -27,13 +27,18 @@ fn words(app: &AppHandle, notice: &Notice) -> Words {
                     format!(" Stop from this icon, or press {keys}.")
                 }
                 (StartedWith::Icon, None) if !MAC => " Stop from this icon.".into(),
+                // The taskbar button and the tray icon both offer Stop now.
+                (StartedWith::QuickAction, Some(keys)) if !MAC => {
+                    format!(" Stop from the Folio icon, or press {keys}.")
+                }
+                (StartedWith::QuickAction, None) if !MAC => " Stop from the Folio icon.".into(),
                 (_, Some(keys)) => format!(" Press {keys} again to stop."),
                 (_, None) => String::new(),
             };
             Words {
                 title: "Recording started",
                 body: format!("Tell everyone present that you are recording.{stop}"),
-                button: (*with == StartedWith::Icon).then_some("Open Folio"),
+                button: (*with != StartedWith::Shortcut).then_some("Open Folio"),
             }
         }
         Notice::StillRecording => {
