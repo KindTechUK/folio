@@ -2,8 +2,8 @@
 
 > Status: **provisional GO**. On the Mac, the call track and echo cancellation pass a real acoustic test
 > (speech played through the laptop speakers, run again on 2026-12-20 with Anarlog's code) and a
-> simulation. The pass test itself, a Teams call on speakers and on headphones, is still to run on the
-> Mac and on the Windows laptop: see
+> simulation. A real Teams call on headphones passed on the Mac on 2026-12-23. Still to run: a Teams
+> call on the Mac's speakers, and both runs on the Windows laptop. See
 > [The call test](#the-call-test-needs-a-person-and-a-real-teams-call). Recorded 2026-12-18.
 > Plan: [`next-phase-spikes.md`](next-phase-spikes.md#s8-call-capture-deferred-to-p4).
 > Prototype: `app/src-tauri/src/call_capture/`, compiled only with the dev-only Cargo feature
@@ -24,9 +24,9 @@ and our own words never twice.
 |---|---|---|
 | The call's audio is captured, in step with the microphone | **Pass.** Tap self-tests and two 3.3-minute acoustic runs, the second with Anarlog's code | Builds (cross-compiled); laptop run to do |
 | The other side's words appear once, on speakers | **Pass (acoustic):** 0.4% of their words duplicated with echo cancellation, against 86% without it (1.2% against 98% in the first run) | Laptop run to do |
-| The other side's words appear once, on headphones | Simulated pass (0.8%); Teams run to do | Laptop run to do |
+| The other side's words appear once, on headphones | **Pass (real Teams call):** no repeated phrases in 10.5 minutes, and none under the wrong name (see Results) | Laptop run to do |
 | Your own words never appear twice | Simulated pass in normal calls. Open: when your voice comes back on the call, Anarlog's filter keeps it once, but as "Other side" (see Results) | Laptop run to do |
-| A real Teams call | To do (steps below) | To do (steps below) |
+| A real Teams call | Headphones: **pass**. Speakers: to do (steps below) | To do (steps below) |
 
 The approach works. Two separate tracks, kept in step by the microphone's clock, give clean
 "You" / "Other side" labels without diarization, and WebRTC's echo canceller (AEC3) removes the call's
@@ -285,6 +285,33 @@ gone.
   silences, because a player, like a call app, can play true digital silence. It cost padding but no
   words. The prototype no longer reopens on zeros (see Risks).
 
+### Real Teams call, on headphones (Mac, 23 December)
+
+A 10.5-minute Teams call between two people, on Sony WH-1000XM5 headphones over Bluetooth. The user
+recorded it in the test Folio. Wispr Flow's notetaker transcribed the same call, which gave a second,
+independent record of who said what.
+
+| Check | Result |
+|---|---|
+| Words saved | You 710, Other side 654 |
+| Phrases of 3 or more words on both sides within 2 s | 0 |
+| 4-word phrases on the opposite side from Wispr's transcript | 0 of 709 (You), 0 of 651 (Other side) |
+| Words removed by Anarlog's filter | 0 |
+| Words that differ from Wispr's, fillers left out | You 10.6%, Other side 12.9% |
+
+- **The last row is disagreement, not an error rate.** Wispr's transcript is also a recognizer's
+  output. It covers the call from where Folio started recording, a few turns in. Many of the
+  differences are one product name that Folio misheard in several ways; others are spelling, such as
+  "every day" and "everyday".
+- **Capture:** 628.8 s received, 0.14 s of padding, nothing dropped, no errors or rebuilds. The arrival
+  rate measured 47,999 Hz against the reported 48,000 Hz.
+- **Headphones were recognized**, so AEC was bypassed for the whole call.
+- **Digital silence is normal in Teams.** 9,222 of 58,951 callbacks were all zeros, and the longest
+  silent stretch was 64 s. Reopening the tap on zeros would have misfired here too (see Risks).
+- **Your microphone clipped** in 2,035 samples (0.02%).
+- **Transcribing the call track at Stop took 59 s.** Meanwhile the user saw only their own words and
+  thought the other person hadn't been recorded. The real build must show the other side live.
+
 ### Tap self-test (silent)
 
 Folio played a 17.4 s speech clip into a tap of itself that kept the sound off the speakers.
@@ -325,13 +352,14 @@ decoder busy 13% on the Windows runner).
    communications endpoint too, or every active endpoint, mixed.
 2. **macOS, Bluetooth in call mode.** Sokki saw a tap deliver 16 kHz while it reported 48 kHz. Anarlog
    rebuilds the tap when its format changes, and so does the prototype. The arrival rate is measured
-   and logged, so a Teams call with AirPods will show whether the reported rate can still be wrong.
+   and logged. In the Teams call on Bluetooth headphones the reported rate was right, but the report
+   doesn't say which microphone was in use, so a headset in call mode is still untested.
 3. **A tap that delivers only zeros.** Anarlog's watchdog catches a tap that stops delivering. It
    doesn't catch Sokki's failure: exact zeros for the rest of a call, during Bluetooth decoding
    errors. The prototype's first version reopened the tap on exact zeros, but that also fired 11 times
    in 3 minutes during a call app's own digital silence. Following Anarlog, the prototype now only
    counts zero callbacks. The real build should warn "Folio can't hear the call" rather than rebuild
-   silently.
+   silently. A real Teams call had 64 s of exact zeros, so the warning can't rely on a short silence.
 4. **Wrongly judging the output.**
    - Speakers taken for headphones: no AEC, and de-duplication alone left 7–16% duplicated. Anarlog's
      Mac test is conservative to avoid exactly this; its Windows test counts any Bluetooth output that
@@ -392,6 +420,8 @@ The spike changed nothing in `app/src/`. A real build needs, for a clickable boa
   plays), and how to turn it on in System Settings if it was refused.
 - **"You" and "Other side" speakers**, renameable like any other speaker, with the other side's live
   captions shown too.
+- **A sign that the call is being recorded**, from the start. In the real call, seeing only their own
+  words made the user think the other person was missing.
 - **A warning when the call goes silent** for a long time while a call app plays: "Folio can't hear the
   call".
 
@@ -414,6 +444,8 @@ Before each call, ask the other person whether it's all right to record it. Each
 minutes.
 
 ### On the Mac
+
+The headphones run is done (23 December). The speakers run is still to do.
 
 1. Tell the session running the spike when you're about to take the call. It brings up the test Folio.
    That build is named Folio, but it records into a scratch library and leaves your own Folio's data
@@ -459,7 +491,7 @@ minutes.
 
 ## Environment
 
-- Apple M5 Pro (18 cores), 48 GB, macOS 27.2 (26B123). Rust 1.99.1.
+- Apple M5 Pro (18 cores), 48 GB, macOS 27.2 (26B123); 27.3 (26C62) for the Teams call. Rust 1.99.1.
 - cpal 0.18.2, objc2-core-audio 0.3.2, sonora 0.3.0, sherpa-onnx 2.0.4 (the engine).
 - Parakeet TDT 0.6B v2 int8 from `~/folio-bench-models`.
 - Bench clips from `~/folio-bench-pack`: AMI SDM and Earnings-22.
