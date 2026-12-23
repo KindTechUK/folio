@@ -312,6 +312,71 @@ independent record of who said what.
 - **Transcribing the call track at Stop took 59 s.** Meanwhile the user saw only their own words and
   thought the other person hadn't been recorded. The real build must show the other side live.
 
+### Transcription accuracy on the real call (Mac, 23 December)
+
+The Teams call's two tracks, decoded by `tools/asr-bench` and scored against Wispr Flow's transcript
+from where Folio started recording. **These figures are disagreement with another recognizer, not error
+rates.** It is one call with two tracks, so a gap of a point or two could be chance. The call's audio,
+transcripts and bench pack stay on the user's Mac and aren't in the repo.
+
+One product name comes up 16 times in Wispr's transcript, 8 on each side. "Name" counts how often each
+run wrote it correctly.
+
+**Models**, all with the bench's default `vad:0.8/120`, greedy:
+
+| Model | Differs % | Name (of 16) | Word timings |
+|---|--:|--:|---|
+| Parakeet Unified EN | 10.7 | 0 | yes |
+| Qwen3-ASR 0.6B | 10.7 | 0 | none |
+| Qwen3-ASR 0.6B, prompted with 5 names | 11.1 | 12 | none |
+| Parakeet v2 (shipped) | 11.9 | 0 | yes |
+| Parakeet Ultra | 12.0 | 0 | yes |
+| Parakeet v3 | 12.2 | 0 | yes |
+| Cohere Transcribe | 13.7 | 0 | none |
+| Parakeet Redux | 15.3 | 0 | yes |
+
+**Folio's own cuts**, `energy:15/5`:
+
+| Model | Decoding | Differs % | Name (of 16) |
+|---|---|--:|--:|
+| Parakeet v2 (shipped) | greedy | 9.9 | 0 |
+| | beam 4 | 11.1 | 0 |
+| | beam 4, hotwords at 1.5 | 11.1 | 0 |
+| | beam 4, hotwords at 3 | 111.4 | 6 |
+| | beam 4, hotwords at 5 | 362.0 | 43 written |
+| Parakeet Unified EN | greedy | 8.9 | 0 |
+| | beam 4 | 8.5 | 0 |
+| | beam 4, hotwords at 1.5 | 8.5 | 0 |
+| | beam 4, hotwords at 3 | 8.2 | 4 |
+| | beam 4, hotwords at 5 | 15.6 | 15 |
+
+- **Folio's 15 s cuts are right for calls too.** They take v2 from 11.9% to 9.9%. `energy:30/5` scores
+  the same (9.9%).
+- **Names are the clearest weakness.** No model wrote the product name correctly without being told it.
+- **Don't use hotwords with Parakeet.** Where they are strong enough to help, they invent names: at 3,
+  v2 wrote one place name 658 times, where Wispr has it once. Unified does the same at 5. This answers
+  D5 in [`voice2text-lessons-2026-11.md`](../research/voice2text-lessons-2026-11.md) for this call.
+  - Parakeet's hotwords file needs names split into the model's word pieces. Whole words are skipped,
+    with only a log line to say so.
+- **Prompting Qwen3 works better but overuses the names.** It wrote two of them 4 times each, where
+  Wispr has each once. It also has no word timings, which the editor and speaker labels need.
+- **The Vocabulary page is the best tool today.** Correcting the commonest mishearings afterwards
+  (calculated on the saved text, not run in the app) gives:
+
+  | Model | Differs % | Name (of 16) |
+  |---|--:|--:|
+  | Parakeet v2, two corrections | 9.9 → 9.3 | 8 |
+  | Parakeet Unified EN, one correction | 8.9 → 8.2 | 10 |
+
+  The corrections came from this same call, so the next call is the fair test. Some mishearings were
+  ordinary words, which can't safely be corrected.
+- **Unified EN is worth another look, but not a switch yet.** It was 1 point closer here and misheard
+  the name more consistently. It did worse than v2 on the long room meetings in the earlier bench, and
+  its licence hasn't been reviewed.
+
+**Next:** on the speakers call, correct 2–3 minutes by hand as a true reference, then compare v2 and
+Unified EN on it and on the Windows laptop. None of this blocks call capture.
+
 ### Tap self-test (silent)
 
 Folio played a 17.4 s speech clip into a tap of itself that kept the sound off the speakers.
@@ -503,6 +568,10 @@ The headphones run is done (23 December). The speakers run is still to do.
 ## Commands
 
 ```sh
+# Accuracy on a real call: a private pack with one clip per track (kept out of the repo)
+FOLIO_MODELS_DIR=~/folio-bench-models asr-bench run --pack <pack> --set call --segmenter energy:15/5 \
+  --model parakeet-unified-en-0.6b [--decoding beam:4 --hotwords <pieces.txt> --hotwords-score 3]
+
 # Gate: no network crates, with the feature too (the script now scans it and the S8 spike)
 bash scripts/check-no-network.sh
 
