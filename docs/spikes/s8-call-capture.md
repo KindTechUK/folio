@@ -1,9 +1,9 @@
 # Spike S8: call capture
 
-> Status: **provisional GO**. On the Mac, the call track and echo cancellation pass a real acoustic test
+> Status: **GO on the Mac; provisional on Windows**. On the Mac, the call track and echo cancellation pass a real acoustic test
 > (speech played through the laptop speakers, run again on 2026-12-20 with Anarlog's code) and a
-> simulation. A real Teams call on headphones passed on the Mac on 2026-12-23. Still to run: a Teams
-> call on the Mac's speakers, and both runs on the Windows laptop. See
+> simulation. Real calls on headphones and on the laptop's speakers both passed on the Mac on
+> 2026-12-23. Still to run: both runs on the Windows laptop. See
 > [The call test](#the-call-test-needs-a-person-and-a-real-teams-call). Recorded 2026-12-18.
 > Plan: [`next-phase-spikes.md`](next-phase-spikes.md#s8-call-capture-deferred-to-p4).
 > Prototype: `app/src-tauri/src/call_capture/`, compiled only with the dev-only Cargo feature
@@ -23,10 +23,10 @@ and our own words never twice.
 | Criterion | Mac | Windows |
 |---|---|---|
 | The call's audio is captured, in step with the microphone | **Pass.** Tap self-tests and two 3.3-minute acoustic runs, the second with Anarlog's code | Builds (cross-compiled); laptop run to do |
-| The other side's words appear once, on speakers | **Pass (acoustic):** 0.4% of their words duplicated with echo cancellation, against 86% without it (1.2% against 98% in the first run) | Laptop run to do |
+| The other side's words appear once, on speakers | **Pass (real call):** 0.1% of their words duplicated with echo cancellation, against 96% without it. Acoustic test: 0.4% of their words duplicated with echo cancellation, against 86% without it (1.2% against 98% in the first run) | Laptop run to do |
 | The other side's words appear once, on headphones | **Pass (real Teams call):** no repeated phrases in 10.5 minutes, and none under the wrong name (see Results) | Laptop run to do |
 | Your own words never appear twice | Simulated pass in normal calls. Open: when your voice comes back on the call, Anarlog's filter keeps it once, but as "Other side" (see Results) | Laptop run to do |
-| A real Teams call | Headphones: **pass**. Speakers: to do (steps below) | To do (steps below) |
+| A real Teams call | **Pass** on headphones and on speakers | To do (steps below) |
 
 The approach works. Two separate tracks, kept in step by the microphone's clock, give clean
 "You" / "Other side" labels without diarization, and WebRTC's echo canceller (AEC3) removes the call's
@@ -312,6 +312,34 @@ independent record of who said what.
 - **Transcribing the call track at Stop took 59 s.** Meanwhile the user saw only their own words and
   thought the other person hadn't been recorded. The real build must show the other side live.
 
+### Real call, on the laptop's speakers (Mac, 23 December)
+
+The first 20 minutes of a recording the user made during a call, on MacBook Pro speakers with the
+built-in microphone at its normal 33% input volume. The call's sound stops at about 18 minutes. The
+raw microphone track shows what would have happened without echo cancellation. An echo word is one
+in a run of two or more that also appears on the call track within 2 s.
+
+| Microphone track | Words | Echo words | % of the other side's 2,263 words |
+|---|--:|--:|--:|
+| raw | 2,746 | 2,166 | 95.7 |
+| **as saved (AEC3 live, then Anarlog's filter)** | **470** | **3** | **0.1** |
+
+- **AEC did all the work.** Anarlog's filter removed no words. The 3 echo words are one phrase.
+- **Your own words survive.** In the 4 minutes where the user spoke most, the raw track has 396 more
+  words than the call track, and the saved track has 408. There is no reference transcript of this
+  call, so its accuracy isn't measured.
+- **Level.** While the call played, AEC took the microphone from about -21 dBFS to -54 dBFS.
+- **AEC3** found a delay of 116 ms and reported 14.5 dB ERLE. It cost 10.8 ms per second of audio, 1.1%
+  of one core.
+
+**The user forgot to stop, so it ran for 272 minutes.** That tested two more things:
+- **Capture held for 4.5 hours.** No errors or rebuilds; 4.7 s padded and 4.5 s dropped in 16,337 s; the
+  arrival rate measured 48,000 Hz.
+- **Stop took 25.6 minutes** to transcribe the call track, and the user thought Folio was stuck. The
+  call track must be decoded live, and finishing needs real progress.
+- **It went on recording the room for hours after the call.** The real build needs to notice that a call
+  has ended (see The interface this needs). Everything after 20 minutes was deleted, audio and text.
+
 ### Transcription accuracy on the real call (Mac, 23 December)
 
 The Teams call's two tracks, decoded by `tools/asr-bench` and scored against Wispr Flow's transcript
@@ -374,7 +402,7 @@ run wrote it correctly.
   the name more consistently. It did worse than v2 on the long room meetings in the earlier bench, and
   its licence hasn't been reviewed.
 
-**Next:** on the speakers call, correct 2–3 minutes by hand as a true reference, then compare v2 and
+**Next:** correct 2–3 minutes of a call by hand as a true reference, then compare v2 and
 Unified EN on it and on the Windows laptop. None of this blocks call capture.
 
 ### Tap self-test (silent)
@@ -487,6 +515,14 @@ The spike changed nothing in `app/src/`. A real build needs, for a clickable boa
   captions shown too.
 - **A sign that the call is being recorded**, from the start. In the real call, seeing only their own
   words made the user think the other person was missing.
+- **A question when a call starts, and a stop when it ends.** All three projects detect a call by an app
+  taking the microphone.
+  - *Start:* ask at the edge of the screen; never start alone (Sokki, Anarlog, OpenWhispr).
+  - *End:* the app has let go of the microphone and the call's sound has also been quiet for 5 s, because
+    some apps release the microphone on mute (`OpenWhispr/openwhispr@34ff0ff:src/helpers/meetingAutoEndController.js`).
+  - Then count down 30 s before stopping (`fastrepl/anarlog@2fab7ca:apps/desktop-gpui/src/meeting/schedule/auto_stop.rs`),
+    and carry on if the call comes back (`feynnon/sokki@3b700d1:MEETINGS.md`).
+  - Nothing said after the call ended is kept, unless the user chooses to keep recording.
 - **A warning when the call goes silent** for a long time while a call app plays: "Folio can't hear the
   call".
 
@@ -510,7 +546,7 @@ minutes.
 
 ### On the Mac
 
-The headphones run is done (23 December). The speakers run is still to do.
+Both runs are done (23 December). The steps stay here for a repeat.
 
 1. Tell the session running the spike when you're about to take the call. It brings up the test Folio.
    That build is named Folio, but it records into a scratch library and leaves your own Folio's data

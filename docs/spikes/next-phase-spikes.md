@@ -175,8 +175,8 @@ would need a new runtime path.
 
 ## S8: Call capture (deferred to P4)
 
-> **Result: provisional go** (Mac: a simulation, an acoustic run through the laptop speakers, and a real
-> Teams call on headphones; a Teams call on the Mac's speakers and the Windows laptop runs are still to do): see [`s8-call-capture.md`](s8-call-capture.md).
+> **Result: go on the Mac, provisional on Windows** (Mac: a simulation, acoustic runs, and real calls on
+> headphones and on the laptop's speakers; the Windows laptop runs are still to do): see [`s8-call-capture.md`](s8-call-capture.md).
 > Prototype: `app/src-tauri/src/call_capture/` behind the `call-capture-spike` feature. Harness:
 > `spikes/s8-call-capture/`.
 
